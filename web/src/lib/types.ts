@@ -718,13 +718,28 @@ export interface ExplainerJob {
   episode_id: string;
   kind: "ai_generate" | "audition" | "build" | "bilibili_publish" | string;
   state: "queued" | "running" | "done" | "failed" | string;
+  mode?: "new" | "revise" | string;
+  episode_number?: string;
+  series_title?: string;
+  title?: string;
+  prompt?: string;
+  target_duration_sec?: number;
+  auto_build?: boolean;
+  script_ready?: boolean;
+  timeline_ready?: boolean;
+  scenes_count?: number;
+  lines_count?: number;
+  duration_sec?: number | null;
   created_at?: string;
+  updated_at?: string;
   started_at?: string;
   finished_at?: string;
   progress?: {
     stage?: string;
     current?: number;
     total?: number;
+    scene_id?: string;
+    cached?: boolean;
   };
   logs?: string[];
   error?: string;

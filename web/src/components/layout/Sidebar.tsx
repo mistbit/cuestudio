@@ -14,6 +14,11 @@ import {
   X,
 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
+import {
+  formatExplainerJobBadge,
+  getExplainerJobPercent,
+  groupSidebarItemsBySeries,
+} from "../../lib/explainer";
 import { cn } from "../../lib/format";
 import type { NewsViewId } from "../../lib/types";
 import { BrandLogo } from "../ui/BrandLogo";
@@ -34,10 +39,10 @@ export function Sidebar() {
     targets,
     tasks,
     switchChannel,
-    explainerEpisodes,
+    explainerSidebarItems,
     explainerCurrentId,
-    explainerActiveJob,
     selectExplainerEpisode,
+    dismissExplainerJob,
     triggerExplainerPrompt,
     envHealthy,
     setLogsOpen,
@@ -94,6 +99,11 @@ export function Sidebar() {
     },
   ];
 
+  const hasActiveExplainerJob = explainerSidebarItems.some((item) =>
+    Boolean(item.active_job),
+  );
+  const seriesGroups = groupSidebarItemsBySeries(explainerSidebarItems);
+
   const handleAction = (fn: () => Promise<unknown>) => {
     void fn()
       .then((res) => {
@@ -103,8 +113,6 @@ export function Sidebar() {
         if (e instanceof Error) notice(e.message);
       });
   };
-
-  let lastSeries = "";
 
   return (
     <>
@@ -191,7 +199,13 @@ export function Sidebar() {
             >
               <Sparkles className="h-3.5 w-3.5 shrink-0" />
               <span>科普动画</span>
-              {explainerEpisodes.length > 0 && (
+              {workspace !== "explainer" && hasActiveExplainerJob && (
+                <span
+                  className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent)]"
+                  aria-label="后台制作中"
+                />
+              )}
+              {explainerSidebarItems.length > 0 && (
                 <span
                   className={cn(
                     "inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1.5 text-[10.5px] leading-none font-semibold",
@@ -200,7 +214,7 @@ export function Sidebar() {
                       : "bg-[var(--surface-hover)] text-[var(--muted)]",
                   )}
                 >
-                  {explainerEpisodes.length}
+                  {explainerSidebarItems.length}
                 </span>
               )}
             </button>
@@ -337,84 +351,158 @@ export function Sidebar() {
                 </div>
 
                 <div className="flex flex-col gap-1" role="list" aria-label="科普动画剧集列表">
-                  {explainerEpisodes.length === 0 ? (
+                  {explainerSidebarItems.length === 0 ? (
                     <div className="mx-1 rounded-[10px] border border-dashed border-[var(--edge-strong)] p-3 text-center text-[12px] leading-relaxed text-[var(--muted)]">
                       暂无剧集，点击右上角「+ 新建」或使用 AI 导演生成
                     </div>
                   ) : (
-                    explainerEpisodes.map((ep) => {
-                      const series = ep.series_title || "科普系列";
-                      const showSeries = series !== lastSeries;
-                      lastSeries = series;
-                      const isCurrent = ep.episode_id === explainerCurrentId;
-                      const isRunning =
-                        explainerActiveJob &&
-                        explainerActiveJob.episode_id === ep.episode_id &&
-                        (explainerActiveJob.state === "running" ||
-                          explainerActiveJob.state === "queued");
+                    seriesGroups.map((group) => (
+                      <div key={group.series} className="flex flex-col gap-1">
+                        <div className="truncate px-3 pt-1 pb-0.5 text-[10.5px] font-semibold tracking-[0.02em] text-[var(--tertiary)]">
+                          {group.series}
+                        </div>
+                        {group.items.map((item) => {
+                          const isCurrent = item.episode_id === explainerCurrentId;
+                          const activeJob = item.active_job;
+                          const failedJob = item.failed_job;
+                          const isRunning = Boolean(activeJob);
+                          const canDismiss = Boolean(!activeJob && failedJob && item.is_pending);
+                          const pct = activeJob ? getExplainerJobPercent(activeJob) : null;
 
-                      return (
-                        <div key={ep.episode_id}>
-                          {showSeries && (
-                            <div className="truncate px-3 pt-1 pb-0.5 text-[10.5px] font-semibold tracking-[0.02em] text-[var(--tertiary)]">
-                              {series}
-                            </div>
-                          )}
-                          <button
-                            type="button"
-                            role="listitem"
-                            aria-current={isCurrent && !isGlobalView ? "true" : undefined}
-                            onClick={() =>
-                              handleAction(async () => {
-                                if (view !== "explainer") {
-                                  await switchWorkspace("explainer", {
-                                    episodeId: ep.episode_id,
-                                  });
-                                } else {
-                                  await selectExplainerEpisode(ep.episode_id);
+                          return (
+                            <div
+                              key={item.episode_id}
+                              role="listitem"
+                              className={cn("relative", item.is_pending && "apple-fade")}
+                            >
+                              <button
+                                type="button"
+                                aria-current={isCurrent && !isGlobalView ? "true" : undefined}
+                                onClick={() =>
+                                  handleAction(async () => {
+                                    if (view !== "explainer") {
+                                      await switchWorkspace("explainer", {
+                                        episodeId: item.episode_id,
+                                      });
+                                    } else {
+                                      await selectExplainerEpisode(item.episode_id);
+                                    }
+                                    setMobileSidebarOpen(false);
+                                  })
                                 }
-                                setMobileSidebarOpen(false);
-                              })
-                            }
-                            className={cn(
-                              "flex w-full flex-col gap-1 rounded-[10px] px-2.5 py-2 text-left transition",
-                              isCurrent && !isGlobalView
-                                ? "bg-[var(--surface)] text-[var(--ink)] shadow-[0_1px_3px_rgba(0,0,0,0.08),0_0_0_1px_var(--edge)] dark:bg-white/11"
-                                : isCurrent && isGlobalView
-                                  ? "bg-black/[0.045] text-[var(--ink)] shadow-[inset_0_0_0_1px_var(--edge)] dark:bg-white/[0.06]"
-                                  : "text-[var(--ink-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]",
-                            )}
-                          >
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="font-[var(--mono)] text-[10.5px] font-bold text-[var(--muted)]">
-                                EP{ep.episode_number || "--"}
-                              </span>
-                              <div className="flex items-center gap-1.5 font-[var(--mono)] text-[10.5px] text-[var(--muted)]">
-                                {ep.duration_sec != null && <span>{ep.duration_sec}s</span>}
+                                className={cn(
+                                  "relative flex w-full flex-col gap-1 overflow-hidden rounded-[10px] px-2.5 py-2 text-left transition",
+                                  isCurrent && !isGlobalView
+                                    ? "bg-[var(--surface)] text-[var(--ink)] shadow-[0_1px_3px_rgba(0,0,0,0.08),0_0_0_1px_var(--edge)] dark:bg-white/11"
+                                    : isCurrent && isGlobalView
+                                      ? "bg-black/[0.045] text-[var(--ink)] shadow-[inset_0_0_0_1px_var(--edge)] dark:bg-white/[0.06]"
+                                      : "text-[var(--ink-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]",
+                                  item.is_pending &&
+                                    isRunning &&
+                                    "ring-1 ring-[var(--accent)]/35",
+                                  item.is_pending &&
+                                    failedJob &&
+                                    !isRunning &&
+                                    "ring-1 ring-[var(--red)]/35",
+                                )}
+                              >
+                                <div
+                                  className={cn(
+                                    "flex items-center justify-between gap-1.5",
+                                    canDismiss && "pr-5",
+                                  )}
+                                >
+                                  <span
+                                    className={cn(
+                                      "font-[var(--mono)] text-[10.5px] font-bold",
+                                      isRunning || (isCurrent && !isGlobalView)
+                                        ? "text-[var(--accent-text)]"
+                                        : "text-[var(--muted)]",
+                                    )}
+                                  >
+                                    EP{item.episode_number || "--"}
+                                  </span>
+
+                                  {activeJob ? (
+                                    <div className="flex min-w-0 items-center gap-1.5">
+                                      <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent)] ring-2 ring-[var(--accent)]/25" />
+                                      <span className="truncate text-[10px] font-semibold text-[var(--accent-text)] tabular-nums">
+                                        {formatExplainerJobBadge(activeJob)}
+                                      </span>
+                                    </div>
+                                  ) : failedJob ? (
+                                    <div className="flex items-center gap-1">
+                                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--red)]" />
+                                      <span className="text-[10px] font-semibold text-[var(--red)]">
+                                        失败
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <div className="flex items-center gap-1.5 font-[var(--mono)] text-[10.5px] text-[var(--muted)]">
+                                      {item.duration_sec != null && (
+                                        <span>{item.duration_sec}s</span>
+                                      )}
+                                      <span
+                                        className={cn(
+                                          "h-1.5 w-1.5 rounded-full",
+                                          item.has_video
+                                            ? "bg-[var(--green-dot)]"
+                                            : "bg-[var(--tertiary)]",
+                                        )}
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+
                                 <span
                                   className={cn(
-                                    "h-1.5 w-1.5 rounded-full",
-                                    isRunning
-                                      ? "animate-pulse bg-[var(--amber-dot)] ring-2 ring-[var(--amber-dot)]/25"
-                                      : ep.assets?.has_video
-                                        ? "bg-[var(--green-dot)]"
-                                        : "bg-[var(--tertiary)]",
+                                    "line-clamp-2 text-[12.5px] leading-snug break-words",
+                                    isCurrent ? "font-semibold" : "font-medium",
+                                    item.is_pending &&
+                                      !item.active_job?.title &&
+                                      !item.failed_job?.title &&
+                                      "text-[var(--ink-2)]",
                                   )}
-                                />
-                              </div>
-                            </div>
-                            <span
-                              className={cn(
-                                "line-clamp-2 text-[12.5px] leading-snug break-words",
-                                isCurrent ? "font-semibold" : "font-medium",
+                                >
+                                  {item.title}
+                                </span>
+
+                                {activeJob && (
+                                  <div
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden bg-[var(--accent)]/15"
+                                  >
+                                    {pct !== null ? (
+                                      <div
+                                        className="h-full bg-[var(--accent)] transition-all duration-500"
+                                        style={{ width: `${pct}%` }}
+                                      />
+                                    ) : (
+                                      <div className="cue-indeterminate h-full rounded-full bg-[var(--accent)]" />
+                                    )}
+                                  </div>
+                                )}
+                              </button>
+
+                              {canDismiss && failedJob && (
+                                <button
+                                  type="button"
+                                  title="移除失败任务"
+                                  aria-label={`移除失败任务 EP${item.episode_number}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    dismissExplainerJob(failedJob.job_id);
+                                  }}
+                                  className="absolute top-1.5 right-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--red-soft)] hover:text-[var(--red)]"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
                               )}
-                            >
-                              {ep.title || ep.episode_id}
-                            </span>
-                          </button>
-                        </div>
-                      );
-                    })
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ))
                   )}
                 </div>
               </div>

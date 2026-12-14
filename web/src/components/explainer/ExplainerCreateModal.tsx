@@ -9,7 +9,7 @@ export function ExplainerCreateModal() {
   const {
     explainerCreateOpen,
     setExplainerCreateOpen,
-    explainerEpisodes,
+    explainerSidebarItems,
     loadExplainerOverview,
     notice,
   } = useStudio();
@@ -22,11 +22,17 @@ export function ExplainerCreateModal() {
 
   useEffect(() => {
     if (!explainerCreateOpen) return;
-    setEpisodeNumber(formatPadTwo(explainerEpisodes.length + 1));
-    setEpisodeId(`ep${formatPadTwo(explainerEpisodes.length + 1)}-topic`);
+    const maxNum = explainerSidebarItems.reduce((acc, item) => {
+      const n = parseInt(item.episode_number, 10);
+      return Number.isNaN(n) ? acc : Math.max(acc, n);
+    }, 0);
+    const nextNum = Math.max(maxNum + 1, explainerSidebarItems.length + 1);
+    const padded = formatPadTwo(nextNum);
+    setEpisodeNumber(padded);
+    setEpisodeId(`ep${padded}-topic`);
     setSeriesTitle("AI 黑盒手记");
     setTitle("");
-  }, [explainerCreateOpen, explainerEpisodes.length]);
+  }, [explainerCreateOpen, explainerSidebarItems]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

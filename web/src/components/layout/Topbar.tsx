@@ -7,20 +7,9 @@ import {
   Search,
 } from "lucide-react";
 import { useStudio, VIEW_LABELS } from "../../context/StudioContext";
+import { formatExplainerTopbarLabel } from "../../lib/explainer";
 import { cn, dateLabel } from "../../lib/format";
 import { Button } from "../ui/Primitives";
-
-const EXP_STAGE_SHORT: Record<string, string> = {
-  starting: "准备中",
-  ai_plan: "AI 编排中",
-  tts: "语音合成中",
-  align: "对齐混音中",
-  render_scenes: "Remotion 渲染中",
-  render_scene_preview: "渲染分镜预览",
-  mux_audio: "封装成片中",
-  audition_tts: "生成试听音色",
-  bili_upload: "B 站投稿中",
-};
 
 const NEWS_STAGE_SHORT: Record<string, string> = {
   daily: "三平台出片",
@@ -41,7 +30,7 @@ export function Topbar() {
     edition,
     tasks,
     explainerScript,
-    explainerEpisodes,
+    explainerSidebarItems,
     explainerCurrentId,
     explainerActiveJob,
     setEditionDrawerOpen,
@@ -53,7 +42,7 @@ export function Topbar() {
   } = useStudio();
 
   const isEditionView = view === "film" || view === "edit";
-  const activeExpEp = explainerEpisodes.find(
+  const activeExpEp = explainerSidebarItems.find(
     (e) => e.episode_id === explainerCurrentId,
   );
   const expNum = explainerScript?.episode_number || activeExpEp?.episode_number || "";
@@ -84,12 +73,7 @@ export function Topbar() {
 
   if (liveExp && (view === "explainer" || !liveNews)) {
     pillTone = "running";
-    const stage = liveExp.progress?.stage || "";
-    const cur = liveExp.progress?.current || 0;
-    const tot = liveExp.progress?.total || 0;
-    const pct =
-      stage === "bili_upload" ? ` ${cur}%` : tot > 1 ? ` (${cur}/${tot})` : "";
-    pillLabel = (EXP_STAGE_SHORT[stage] || "科普任务中") + pct;
+    pillLabel = formatExplainerTopbarLabel(liveExp);
   } else if (liveNews) {
     pillTone = "running";
     pillLabel = `${NEWS_STAGE_SHORT[liveNews.kind] || liveNews.kind}`;

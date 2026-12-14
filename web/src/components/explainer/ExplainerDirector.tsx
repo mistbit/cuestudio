@@ -2,6 +2,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { Settings2, Sparkles } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
 import { explainerApi } from "../../lib/api";
+import {
+  extractEpisodeNumber,
+  formatExplainerJobBadge,
+  isExplainerJobLive,
+} from "../../lib/explainer";
 import { cn } from "../../lib/format";
 import type { ExplainerJob } from "../../lib/types";
 import { Button, Switch } from "../ui/Primitives";
@@ -48,9 +53,11 @@ export function ExplainerDirector() {
     explainerMeta,
     explainerScript,
     explainerDirty,
-    explainerActiveJob,
+    explainerCurrentId,
+    explainerJobs,
     explainerPromptIntent,
     saveExplainerScript,
+    selectExplainerEpisode,
     trackExplainerJob,
     navigateToView,
     notice,
@@ -146,6 +153,13 @@ export function ExplainerDirector() {
   const rawModel = llm?.model || llm?.provider || "";
   const shortModel = rawModel.split("/").pop() || rawModel;
   const chips = QUICK_CHIPS[isRevise ? "revise" : "new"];
+  const liveAiJobs = explainerJobs.filter(
+    (j) => isExplainerJobLive(j) && j.kind === "ai_generate",
+  );
+  const liveAiJob =
+    liveAiJobs.find((j) => j.episode_id === explainerCurrentId) ||
+    liveAiJobs[0] ||
+    null;
 
   const handleGenerate = async () => {
     const cleanPrompt = promptText.trim();
@@ -173,12 +187,25 @@ export function ExplainerDirector() {
           auto_build: autoBuild,
         },
       });
-      trackExplainerJob(job);
-      notice(
-        autoBuild
-          ? "AI 已开始按提示词编排剧本并渲染成片"
-          : "AI 已开始按提示词生成分镜剧本",
-      );
+      setPromptText("");
+      setFocused(false);
+      trackExplainerJob(job, { focusEpisode: !isRevise });
+      const epNum = extractEpisodeNumber(job.episode_id, job.episode_number);
+      if (!isRevise && explainerDirty) {
+        notice(`已创建 EP${epNum} 后台任务（左侧剧集列表可查看），当前脚本有未保存改动`);
+      } else if (!isRevise) {
+        notice(
+          autoBuild
+            ? `已创建 EP${epNum}，AI 正在编排剧本并渲染成片`
+            : `已创建 EP${epNum}，AI 正在编排分镜剧本`,
+        );
+      } else {
+        notice(
+          autoBuild
+            ? `已启动 EP${epNum} 改写与增量渲染`
+            : `已启动 EP${epNum} 剧本改写`,
+        );
+      }
     } catch (err) {
       notice(err instanceof Error ? err.message : "启动 AI 导演失败");
     } finally {
@@ -269,17 +296,27 @@ export function ExplainerDirector() {
         )}
       >
         {/* Active AI job progress line */}
-        {explainerActiveJob && explainerActiveJob.kind === "ai_generate" && (
+        {liveAiJob && (
           <div className="flex items-center gap-2 border-b border-[var(--edge)] px-4 py-1.5 text-[11.5px]">
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
-            <span className="font-semibold text-[var(--accent-text)]">
-              {explainerActiveJob.progress?.stage || explainerActiveJob.state}
+            <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent)]" />
+            <span className="shrink-0 font-semibold text-[var(--accent-text)]">
+              EP{extractEpisodeNumber(liveAiJob.episode_id, liveAiJob.episode_number)} ·{" "}
+              {formatExplainerJobBadge(liveAiJob)}
             </span>
-            {explainerActiveJob.logs?.length ? (
-              <span className="truncate font-mono text-[11px] text-[var(--muted)]">
-                {explainerActiveJob.logs[explainerActiveJob.logs.length - 1]}
+            {liveAiJob.logs?.length ? (
+              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--muted)]">
+                {liveAiJob.logs[liveAiJob.logs.length - 1]}
               </span>
             ) : null}
+            {liveAiJob.episode_id !== explainerCurrentId && (
+              <button
+                type="button"
+                onClick={() => void selectExplainerEpisode(liveAiJob.episode_id)}
+                className="ml-auto shrink-0 font-semibold text-[var(--accent-text)] hover:underline"
+              >
+                查看
+              </button>
+            )}
           </div>
         )}
 

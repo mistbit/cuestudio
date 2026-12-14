@@ -378,20 +378,67 @@ def _default_starter_script(req: CreateEpisodeRequest) -> dict[str, Any]:
 class ExplainerJobManager:
     """In-memory background job runner for explainer builds and voice auditions."""
 
+    _CORE_KEYS = frozenset(
+        {
+            "job_id",
+            "episode_id",
+            "kind",
+            "state",
+            "progress",
+            "logs",
+            "result",
+            "error",
+            "created_at",
+            "updated_at",
+        }
+    )
+
     def __init__(self, *, max_jobs: int = 40) -> None:
         self._lock = threading.RLock()
         self._jobs: dict[str, dict[str, Any]] = {}
         self._order: list[str] = []
         self._max_jobs = max_jobs
 
+    @staticmethod
+    def _snapshot(job: dict[str, Any]) -> dict[str, Any]:
+        snap = dict(job)
+        if isinstance(job.get("progress"), dict):
+            snap["progress"] = dict(job["progress"])
+        if isinstance(job.get("logs"), list):
+            snap["logs"] = list(job["logs"])
+        return snap
+
+    def slot_lock(self) -> threading.RLock:
+        return self._lock
+
+    def active_episode_slots(self) -> tuple[set[str], set[int]]:
+        with self._lock:
+            ids: set[str] = set()
+            nums: set[int] = set()
+            for j in self._jobs.values():
+                if j.get("state") not in ("queued", "running"):
+                    continue
+                eid = str(j.get("episode_id") or "").strip()
+                if eid:
+                    ids.add(eid)
+                ep_num = str(j.get("episode_number") or "").strip()
+                m = re.search(r"\d+", ep_num) if ep_num else re.match(r"^ep(\d+)", eid, re.I)
+                if m:
+                    nums.add(int(m.group(0)))
+            return ids, nums
+
     def list_jobs(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [dict(self._jobs[jid]) for jid in reversed(self._order) if jid in self._jobs]
+            return [
+                self._snapshot(self._jobs[jid])
+                for jid in reversed(self._order)
+                if jid in self._jobs
+            ]
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
             job = self._jobs.get(job_id)
-            return dict(job) if job is not None else None
+            return self._snapshot(job) if job is not None else None
 
     def has_active_job(self, episode_id: str) -> bool:
         with self._lock:
@@ -400,7 +447,14 @@ class ExplainerJobManager:
                 for j in self._jobs.values()
             )
 
-    def submit(self, episode_id: str, kind: str, fn: Any) -> dict[str, Any]:
+    def submit(
+        self,
+        episode_id: str,
+        kind: str,
+        fn: Any,
+        *,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
             if self.has_active_job(episode_id):
                 raise HTTPException(
@@ -419,11 +473,16 @@ class ExplainerJobManager:
                 "created_at": _now_iso(),
                 "updated_at": _now_iso(),
             }
+            if meta:
+                for key, val in meta.items():
+                    if key not in self._CORE_KEYS:
+                        job[key] = val
             self._jobs[job_id] = job
             self._order.append(job_id)
             while len(self._order) > self._max_jobs:
                 oldest = self._order.pop(0)
                 self._jobs.pop(oldest, None)
+            initial_snap = self._snapshot(job)
 
         def append_log(msg: str) -> None:
             with self._lock:
@@ -444,9 +503,19 @@ class ExplainerJobManager:
                 target["progress"] = dict(prog)
                 target["updated_at"] = _now_iso()
 
+        def update_meta(patch: dict[str, Any]) -> None:
+            with self._lock:
+                target = self._jobs.get(job_id)
+                if not target:
+                    return
+                for key, val in patch.items():
+                    if key not in self._CORE_KEYS:
+                        target[key] = val
+                target["updated_at"] = _now_iso()
+
         def _runner() -> None:
             try:
-                result = fn(append_log, set_progress)
+                result = fn(append_log, set_progress, update_meta)
                 with self._lock:
                     target = self._jobs.get(job_id)
                     if target:
@@ -467,7 +536,7 @@ class ExplainerJobManager:
 
         t = threading.Thread(target=_runner, daemon=True, name=f"explainer-{job_id}")
         t.start()
-        return dict(job)
+        return initial_snap
 
 
 def build_explainer_router(
@@ -535,90 +604,135 @@ def build_explainer_router(
                 "尚未配置文稿大模型 API Key，请先到左侧「环境与维护 → 文稿大模型」或 .env 中配置。",
             )
         ep_dir.mkdir(parents=True, exist_ok=True)
-        if body.mode == "revise":
-            if not body.episode_id:
-                raise HTTPException(422, "改写模式必须指定 target episode_id。")
-            target_id, script_path, existing_script = _load_or_404(body.episode_id)
-            ep_num = existing_script.episode_number
-        else:
-            existing_script = None
-            auto_num, auto_id = next_episode_slot(ep_dir, body.prompt)
-            ep_num = auto_num
-            target_id = (
-                _validate_episode_id(body.episode_id)
-                if body.episode_id and body.episode_id.strip()
-                else auto_id
-            )
-            if _find_episode_file(ep_dir, target_id) is not None:
-                raise HTTPException(409, f"剧集 ID '{target_id}' 已存在。")
-            script_path = ep_dir / f"{target_id.replace('-', '_')}.json"
-
-        def _work(log_fn: Any, set_progress: Any) -> dict[str, Any]:
-            set_progress(
-                {"stage": "ai_plan", "current": 1, "total": 4 if body.auto_build else 1}
-            )
+        with jobs.slot_lock():
             if body.mode == "revise":
-                assert existing_script is not None
-                log_fn(f"[AI] 根据提示词改写剧本 ({target_id})...")
-                script, report = revise_script_with_prompt(
-                    existing_script,
-                    body.prompt,
-                    target_duration_sec=body.target_duration_sec,
-                )
+                if not body.episode_id:
+                    raise HTTPException(422, "改写模式必须指定 target episode_id。")
+                target_id, script_path, existing_script = _load_or_404(body.episode_id)
+                ep_num = existing_script.episode_number
             else:
-                log_fn(f"[AI] 根据提示词编排分镜与口播 ({target_id}, 目标 {body.target_duration_sec}s)...")
-                script, report = generate_script_from_prompt(
+                existing_script = None
+                reserved_ids, reserved_numbers = jobs.active_episode_slots()
+                auto_num, auto_id = next_episode_slot(
+                    ep_dir,
                     body.prompt,
-                    episode_id=target_id,
-                    episode_number=ep_num,
-                    series_title=body.series_title,
-                    target_duration_sec=body.target_duration_sec,
-                    speaker=body.speaker,
-                    tts_provider=body.tts_provider or "volc",
+                    reserved_ids=reserved_ids,
+                    reserved_numbers=reserved_numbers,
                 )
-            _atomic_write_json(script_path, script.model_dump())
-            log_fn(
-                f"  已保存剧本：{len(script.scenes)} 分镜 / {sum(len(s.lines) for s in script.scenes)} 句"
-            )
-
-            ep_out = out_dir / target_id
-            render_res: dict[str, Any] | None = None
-            if body.auto_build:
-                ep_out.mkdir(parents=True, exist_ok=True)
-                set_progress({"stage": "tts", "current": 2, "total": 4})
-                log_fn("[1/4] 合成口播语音...")
-                wav_paths, eff_provider, eff_speaker = synthesize_script_lines(script)
-                log_fn(f"  后端={eff_provider} | 音色={eff_speaker} | 句数={len(wav_paths)}")
-
-                set_progress({"stage": "align", "current": 3, "total": 4})
-                log_fn("[2/4] 词级对齐与立体声混音...")
-                timeline, timeline_path, master_wav = align_and_assemble(
-                    script, wav_paths, ep_out, eff_speaker
+                ep_num = auto_num
+                target_id = (
+                    _validate_episode_id(body.episode_id)
+                    if body.episode_id and body.episode_id.strip()
+                    else auto_id
                 )
-                log_fn(f"  时间轴完成：{timeline['duration_sec']}s ({timeline['total_frames']} 帧)")
+                if _find_episode_file(ep_dir, target_id) is not None:
+                    raise HTTPException(409, f"剧集 ID '{target_id}' 已存在。")
+                script_path = ep_dir / f"{target_id.replace('-', '_')}.json"
 
-                set_progress({"stage": "render_scenes", "current": 4, "total": 4})
-                log_fn("[3/4] Remotion 增量渲染成片...")
-                render_res = render_episode_incremental(
-                    timeline,
-                    timeline_path,
-                    master_wav,
-                    ep_out,
-                    verify_frames=True,
-                    on_progress=set_progress,
-                    on_log=log_fn,
-                )
-
-            return {
-                "mode": "full" if body.auto_build else "script_only",
-                "episode_id": target_id,
-                "script": script.model_dump(),
-                "check": report,
-                "render": render_res,
-                "assets": _collect_episode_assets(ep_out, target_id),
+            job_meta = {
+                "mode": body.mode,
+                "episode_number": ep_num,
+                "series_title": (
+                    existing_script.series_title
+                    if existing_script
+                    else body.series_title.strip()
+                ),
+                "title": existing_script.title if existing_script else "",
+                "prompt": body.prompt.strip(),
+                "target_duration_sec": body.target_duration_sec,
+                "auto_build": body.auto_build,
+                "script_ready": body.mode == "revise",
+                "timeline_ready": False,
             }
 
-        return jobs.submit(target_id, "ai_generate", _work)
+            def _work(log_fn: Any, set_progress: Any, update_meta: Any) -> dict[str, Any]:
+                set_progress(
+                    {"stage": "ai_plan", "current": 1, "total": 4 if body.auto_build else 1}
+                )
+                if body.mode == "revise":
+                    assert existing_script is not None
+                    log_fn(f"[AI] 根据提示词改写剧本 ({target_id})...")
+                    script, report = revise_script_with_prompt(
+                        existing_script,
+                        body.prompt,
+                        target_duration_sec=body.target_duration_sec,
+                    )
+                else:
+                    log_fn(
+                        f"[AI] 根据提示词编排分镜与口播 ({target_id}, 目标 {body.target_duration_sec}s)..."
+                    )
+                    script, report = generate_script_from_prompt(
+                        body.prompt,
+                        episode_id=target_id,
+                        episode_number=ep_num,
+                        series_title=body.series_title,
+                        target_duration_sec=body.target_duration_sec,
+                        speaker=body.speaker,
+                        tts_provider=body.tts_provider or "volc",
+                    )
+                _atomic_write_json(script_path, script.model_dump())
+                update_meta(
+                    {
+                        "title": script.title,
+                        "episode_number": script.episode_number,
+                        "series_title": script.series_title,
+                        "script_ready": True,
+                        "scenes_count": len(script.scenes),
+                        "lines_count": sum(len(s.lines) for s in script.scenes),
+                    }
+                )
+                log_fn(
+                    f"  已保存剧本：{len(script.scenes)} 分镜 / {sum(len(s.lines) for s in script.scenes)} 句"
+                )
+
+                ep_out = out_dir / target_id
+                render_res: dict[str, Any] | None = None
+                if body.auto_build:
+                    ep_out.mkdir(parents=True, exist_ok=True)
+                    set_progress({"stage": "tts", "current": 2, "total": 4})
+                    log_fn("[1/4] 合成口播语音...")
+                    wav_paths, eff_provider, eff_speaker = synthesize_script_lines(script)
+                    log_fn(
+                        f"  后端={eff_provider} | 音色={eff_speaker} | 句数={len(wav_paths)}"
+                    )
+
+                    set_progress({"stage": "align", "current": 3, "total": 4})
+                    log_fn("[2/4] 词级对齐与立体声混音...")
+                    timeline, timeline_path, master_wav = align_and_assemble(
+                        script, wav_paths, ep_out, eff_speaker
+                    )
+                    update_meta(
+                        {
+                            "duration_sec": timeline.get("duration_sec"),
+                            "timeline_ready": True,
+                        }
+                    )
+                    log_fn(
+                        f"  时间轴完成：{timeline['duration_sec']}s ({timeline['total_frames']} 帧)"
+                    )
+
+                    set_progress({"stage": "render_scenes", "current": 4, "total": 4})
+                    log_fn("[3/4] Remotion 增量渲染成片...")
+                    render_res = render_episode_incremental(
+                        timeline,
+                        timeline_path,
+                        master_wav,
+                        ep_out,
+                        verify_frames=True,
+                        on_progress=set_progress,
+                        on_log=log_fn,
+                    )
+
+                return {
+                    "mode": "full" if body.auto_build else "script_only",
+                    "episode_id": target_id,
+                    "script": script.model_dump(),
+                    "check": report,
+                    "render": render_res,
+                    "assets": _collect_episode_assets(ep_out, target_id),
+                }
+
+            return jobs.submit(target_id, "ai_generate", _work, meta=job_meta)
 
     def _load_or_404(episode_id: str) -> tuple[str, Path, ExplainerScript]:
         clean = _validate_episode_id(episode_id)
@@ -693,17 +807,18 @@ def build_explainer_router(
     def start_audition(
         episode_id: str, body: AuditionRequest | None = None
     ) -> dict[str, Any]:
-        clean, script_path, _ = _load_or_404(episode_id)
+        clean, script_path, script = _load_or_404(episode_id)
         req = body or AuditionRequest()
 
-        def _work(log_fn: Any, set_progress: Any) -> dict[str, Any]:
-            script = load_script(script_path)
+        def _work(log_fn: Any, set_progress: Any, update_meta: Any) -> dict[str, Any]:
+            del update_meta
+            fresh_script = load_script(script_path)
             ep_out = out_dir / clean
             aud_dir = ep_out / "auditions"
             set_progress({"stage": "audition_tts", "current": 0, "total": 1})
             log_fn(f"开始生成试听音色 ({req.speakers or '默认音色列表'})...")
             results = generate_voice_auditions(
-                script,
+                fresh_script,
                 aud_dir,
                 speakers=req.speakers,
                 provider=req.provider,
@@ -731,7 +846,17 @@ def build_explainer_router(
                 )
             return {"auditions": items}
 
-        return jobs.submit(clean, "audition", _work)
+        return jobs.submit(
+            clean,
+            "audition",
+            _work,
+            meta={
+                "episode_number": script.episode_number,
+                "series_title": script.series_title,
+                "title": script.title,
+                "script_ready": True,
+            },
+        )
 
     @router.post("/api/explainer/episodes/{episode_id}/build")
     def start_build(
@@ -746,7 +871,7 @@ def build_explainer_router(
             )
         req = body or BuildRequest()
 
-        def _work(log_fn: Any, set_progress: Any) -> dict[str, Any]:
+        def _work(log_fn: Any, set_progress: Any, update_meta: Any) -> dict[str, Any]:
             fresh_script = load_script(script_path)
             ep_out = out_dir / clean
             ep_out.mkdir(parents=True, exist_ok=True)
@@ -766,6 +891,12 @@ def build_explainer_router(
             log_fn("[2/4] 强制时间对齐与立体声混音...")
             timeline, timeline_path, master_wav = align_and_assemble(
                 fresh_script, wav_paths, ep_out, eff_speaker
+            )
+            update_meta(
+                {
+                    "duration_sec": timeline.get("duration_sec"),
+                    "timeline_ready": True,
+                }
             )
             log_fn(
                 f"  时间轴完成：{timeline['duration_sec']}s ({timeline['total_frames']} 帧)"
@@ -800,7 +931,17 @@ def build_explainer_router(
             render_res["assets"] = _collect_episode_assets(ep_out, clean)
             return render_res
 
-        return jobs.submit(clean, "build", _work)
+        return jobs.submit(
+            clean,
+            "build",
+            _work,
+            meta={
+                "episode_number": script.episode_number,
+                "series_title": script.series_title,
+                "title": script.title,
+                "script_ready": True,
+            },
+        )
 
     @router.get("/api/explainer/episodes/{episode_id}/bilibili/preview")
     def bilibili_preview(episode_id: str) -> dict[str, Any]:
@@ -848,7 +989,8 @@ def build_explainer_router(
             except BilibiliPublishError as exc:
                 raise HTTPException(422, str(exc)) from exc
 
-        def _work(log_fn: Any, set_progress: Any) -> dict[str, Any]:
+        def _work(log_fn: Any, set_progress: Any, update_meta: Any) -> dict[str, Any]:
+            del update_meta
             fresh_script = load_script(script_path)
             res = publish_explainer_to_bilibili(
                 fresh_script,
@@ -861,7 +1003,17 @@ def build_explainer_router(
             res["assets"] = _collect_episode_assets(ep_out, clean)
             return res
 
-        return jobs.submit(clean, "bilibili_publish", _work)
+        return jobs.submit(
+            clean,
+            "bilibili_publish",
+            _work,
+            meta={
+                "episode_number": script.episode_number,
+                "series_title": script.series_title,
+                "title": script.title,
+                "script_ready": True,
+            },
+        )
 
     @router.get("/api/explainer/jobs")
     def list_jobs() -> dict[str, Any]:

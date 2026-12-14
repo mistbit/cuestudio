@@ -124,10 +124,20 @@ def _slugify_episode_id(prompt: str, episode_number: str) -> str:
     return cand[:56].rstrip("-")
 
 
-def next_episode_slot(episodes_dir: Path, prompt: str) -> tuple[str, str]:
+def next_episode_slot(
+    episodes_dir: Path,
+    prompt: str,
+    *,
+    reserved_ids: set[str] | None = None,
+    reserved_numbers: set[int] | None = None,
+) -> tuple[str, str]:
     """Pick the next available sequential `episode_number` and safe `episode_id`."""
-    existing_nums: list[int] = []
-    existing_ids: set[str] = set()
+    existing_ids: set[str] = set(reserved_ids or set())
+    existing_nums: list[int] = list(reserved_numbers or set())
+    for rid in existing_ids:
+        m = re.search(r"\d+", rid)
+        if m:
+            existing_nums.append(int(m.group(0)))
     if episodes_dir.is_dir():
         for path in sorted(episodes_dir.glob("*.json")):
             try:

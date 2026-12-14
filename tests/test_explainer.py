@@ -999,6 +999,202 @@ class ExplainerPlannerTests(unittest.TestCase):
             self.assertEqual(ep_resp.status_code, 200)
             self.assertEqual(ep_resp.json()["script"]["title"], "什么是 Attention 注意力机制？")
 
+    def test_generate_reserves_slots_and_exposes_midflight_metadata(self) -> None:
+        import threading
+        import time
+
+        from fastapi.testclient import TestClient
+
+        from local_editor import create_app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            news_root = tmp_root / "news"
+            ep_dir = tmp_root / "episodes"
+            out_dir = tmp_root / "explainer_out"
+            ep_dir.mkdir(parents=True)
+            out_dir.mkdir(parents=True)
+            (ep_dir / "ep01_pilot.json").write_text(
+                EP01_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+
+            app = create_app(
+                news_root,
+                explainer_episodes_dir=ep_dir,
+                explainer_output_dir=out_dir,
+            )
+            client = TestClient(app)
+            hdr = {"X-Editor": "studio"}
+
+            plan_started = threading.Event()
+            plan_release = threading.Event()
+            tts_started = threading.Event()
+            tts_release = threading.Event()
+
+            def make_sample_json(title: str) -> str:
+                return json.dumps(
+                    {
+                        "title": title,
+                        "cover_headline": title[:12],
+                        "cover_highlight": title[:4],
+                        "scenes": [
+                            {
+                                "id": "s01",
+                                "component": "TakeawaySheetScene",
+                                "chapter": "01 · 核心原理",
+                                "title": "核心机制",
+                                "props": {"cards": [{"title": "要点", "body": "机制拆解"}]},
+                                "lines": [
+                                    {
+                                        "id": "l1",
+                                        "text": "这是一句用于测试并发编号与中途元数据暴露的解说词。",
+                                        "cues": [
+                                            {"id": "takeaway_1", "match": "解说词", "sfx": "chime"}
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+
+            def fake_complete_json(messages, **kwargs):
+                del kwargs
+                prompt_content = str(messages[-1]["content"])
+                if "Explain RoPE" in prompt_content:
+                    plan_started.set()
+                    plan_release.wait(timeout=5)
+                    return make_sample_json("什么是 RoPE 旋转位置编码？"), "mock-gpt"
+                return make_sample_json("什么是 KV Cache？"), "mock-gpt"
+
+            def fake_tts(script, **kwargs):
+                del kwargs
+                if script.episode_number == "02":
+                    tts_started.set()
+                    tts_release.wait(timeout=5)
+                return [], "volc", "zh_female_tianmeixiaoyuan_uranus_bigtts"
+
+            def fake_align(script, wav_paths, ep_out, speaker):
+                del wav_paths, speaker
+                ep_out.mkdir(parents=True, exist_ok=True)
+                tl = {
+                    "episode_id": script.episode_id,
+                    "fps": 30,
+                    "duration_sec": 12.0,
+                    "total_frames": 360,
+                    "scenes": [],
+                }
+                tl_path = ep_out / "timeline.json"
+                tl_path.write_text(json.dumps(tl), encoding="utf-8")
+                master_wav = ep_out / "master_audio.wav"
+                master_wav.write_bytes(b"RIFF")
+                return tl, tl_path, master_wav
+
+            try:
+                with (
+                    mock.patch(
+                        "explainer.web_api.llm_status",
+                        return_value={
+                            "ready": True,
+                            "provider": "openai",
+                            "model": "gpt-4.1-mini",
+                            "is_local": False,
+                        },
+                    ),
+                    mock.patch(
+                        "explainer.planner.llm_client.complete_json",
+                        side_effect=fake_complete_json,
+                    ),
+                    mock.patch(
+                        "explainer.web_api.synthesize_script_lines",
+                        side_effect=fake_tts,
+                    ),
+                    mock.patch(
+                        "explainer.web_api.align_and_assemble",
+                        side_effect=fake_align,
+                    ),
+                    mock.patch(
+                        "explainer.web_api.render_episode_incremental",
+                        return_value={"mode": "full", "rendered_scenes": []},
+                    ),
+                ):
+                    resp1 = client.post(
+                        "/api/explainer/generate",
+                        headers=hdr,
+                        json={
+                            "prompt": "Explain RoPE",
+                            "mode": "new",
+                            "target_duration_sec": 120,
+                            "auto_build": True,
+                        },
+                    )
+                    self.assertEqual(resp1.status_code, 200)
+                    j1 = resp1.json()
+                    self.assertEqual(j1["mode"], "new")
+                    self.assertEqual(j1["episode_number"], "02")
+                    self.assertEqual(j1["series_title"], "AI 黑盒手记")
+                    self.assertEqual(j1["prompt"], "Explain RoPE")
+                    self.assertEqual(j1["target_duration_sec"], 120)
+                    self.assertTrue(j1["auto_build"])
+                    self.assertFalse(j1["script_ready"])
+                    self.assertTrue(j1["episode_id"].startswith("ep02-"))
+
+                    self.assertTrue(plan_started.wait(timeout=5))
+
+                    # Second concurrent new job while job 1 is still in ai_plan reserves ep03
+                    resp2 = client.post(
+                        "/api/explainer/generate",
+                        headers=hdr,
+                        json={
+                            "prompt": "Explain KV Cache",
+                            "mode": "new",
+                            "auto_build": False,
+                        },
+                    )
+                    self.assertEqual(resp2.status_code, 200)
+                    j2 = resp2.json()
+                    self.assertEqual(j2["episode_number"], "03")
+                    self.assertTrue(j2["episode_id"].startswith("ep03-"))
+
+                    # Release ai_plan -> job 1 saves script JSON and pauses in TTS
+                    plan_release.set()
+                    self.assertTrue(tts_started.wait(timeout=5))
+
+                    mid_job = client.get(f"/api/explainer/jobs/{j1['job_id']}").json()
+                    self.assertEqual(mid_job["state"], "running")
+                    self.assertTrue(mid_job["script_ready"])
+                    self.assertEqual(mid_job["title"], "什么是 RoPE 旋转位置编码？")
+                    self.assertEqual(mid_job["scenes_count"], 1)
+                    self.assertEqual(mid_job["lines_count"], 1)
+
+                    eps_mid = client.get("/api/explainer/episodes").json()["episodes"]
+                    by_id = {ep["episode_id"]: ep for ep in eps_mid}
+                    self.assertIn(j1["episode_id"], by_id)
+                    self.assertEqual(
+                        by_id[j1["episode_id"]]["title"],
+                        "什么是 RoPE 旋转位置编码？",
+                    )
+
+                    tts_release.set()
+                    for jid in (j1["job_id"], j2["job_id"]):
+                        done_job = None
+                        for _ in range(50):
+                            jr = client.get(f"/api/explainer/jobs/{jid}").json()
+                            if jr["state"] in ("done", "failed"):
+                                done_job = jr
+                                break
+                            time.sleep(0.05)
+                        self.assertIsNotNone(done_job)
+                        self.assertEqual(done_job["state"], "done", done_job.get("error"))
+
+                    final_j1 = client.get(f"/api/explainer/jobs/{j1['job_id']}").json()
+                    self.assertTrue(final_j1["timeline_ready"])
+                    self.assertEqual(final_j1["duration_sec"], 12.0)
+            finally:
+                plan_release.set()
+                tts_release.set()
+
     def test_estimate_duration_and_ipa_sanitization(self) -> None:
         raw_reply = {
             "title": "Vibe Coding 读音与时长测试",

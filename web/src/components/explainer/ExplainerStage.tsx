@@ -9,26 +9,16 @@ import {
 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
 import { rootApi } from "../../lib/api";
+import {
+  EXPLAINER_STAGE_NAMES,
+  extractEpisodeNumber,
+  formatExplainerTopbarLabel,
+  getExplainerJobPercent,
+  isExplainerJobLive,
+} from "../../lib/explainer";
 import { cn, copyToClipboard, formatPadTwo } from "../../lib/format";
 import type { BilibiliStatus } from "../../lib/types";
-import { Button, Card, StatusPill } from "../ui/Primitives";
-
-const STAGE_NAMES: Record<string, string> = {
-  queued: "任务排队中",
-  llm: "大模型编排脚本",
-  check: "脚本预检",
-  tts: "合成配音与时间轴",
-  align: "强制对齐校准词级时间轴",
-  mix: "立体声母带与 BGM 混音",
-  remotion_bundle: "打包 Remotion 工程",
-  remotion_render: "渲染分镜动画帧",
-  verify_frames: "校验导出视频帧",
-  cover: "生成 16:9 封面静帧",
-  bili_upload: "上传视频到 B 站",
-  bili_submit: "提交稿件信息",
-  done: "已完成",
-  failed: "执行失败",
-};
+import { Button, Card, StatusPill, Subcard } from "../ui/Primitives";
 
 function cleanChapterLabel(chapter: string): string {
   return String(chapter || "")
@@ -44,7 +34,10 @@ export function ExplainerStage({
   const {
     explainerDetail,
     explainerScript,
-    explainerActiveJob,
+    explainerCurrentId,
+    explainerJobs,
+    explainerSidebarItems,
+    selectExplainerEpisode,
     setLightbox,
     notice,
   } = useStudio();
@@ -88,35 +81,73 @@ export function ExplainerStage({
     activeVideoUrl = previews[0].url;
   }
 
-  const showLiveJobCard =
-    explainerActiveJob &&
-    (explainerActiveJob.state === "running" ||
-      explainerActiveJob.state === "queued" ||
-      explainerActiveJob.state === "failed");
+  const currentItem = explainerSidebarItems.find(
+    (item) => item.episode_id === explainerCurrentId,
+  );
+  const currentJob = currentItem?.active_job || currentItem?.failed_job || null;
+  const otherLiveJobs = explainerJobs.filter(
+    (job) => isExplainerJobLive(job) && job.episode_id !== explainerCurrentId,
+  );
+  const currentJobLive = isExplainerJobLive(currentJob);
+  const currentJobStage = currentJob
+    ? EXPLAINER_STAGE_NAMES[currentJob.progress?.stage || currentJob.state] || "后台执行中"
+    : "";
+  const currentJobPct = currentJob ? getExplainerJobPercent(currentJob) : null;
+  const showLiveJobCard = Boolean(
+    currentJob &&
+      (currentJob.state === "running" ||
+        currentJob.state === "queued" ||
+        currentJob.state === "failed"),
+  );
 
   return (
     <aside className="min-w-0 space-y-3 lg:sticky lg:top-5">
-      {/* Active or Failed Job Strip */}
-      {showLiveJobCard && explainerActiveJob && (
+      {/* Compact Banner for Background Jobs on Other Episodes */}
+      {otherLiveJobs.map((job) => {
+        const epNum = extractEpisodeNumber(job.episode_id, job.episode_number);
+        return (
+          <Subcard
+            key={job.job_id}
+            className="flex items-center justify-between gap-2 border-[var(--accent)]/25 bg-[var(--accent-soft)]/50 px-3 py-2 text-[12px]"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent)]" />
+              <span className="truncate font-medium text-[var(--ink)]">
+                后台正在制作 <strong className="font-mono">EP{epNum}</strong> ·{" "}
+                {formatExplainerTopbarLabel(job)}
+              </span>
+            </div>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => void selectExplainerEpisode(job.episode_id)}
+              className="h-6 shrink-0 px-2 text-[11.5px] font-semibold text-[var(--accent-text)]"
+            >
+              查看 →
+            </Button>
+          </Subcard>
+        );
+      })}
+
+      {/* Active or Failed Job Strip for Current Episode */}
+      {showLiveJobCard && currentJob && (
         <Card className="space-y-2 p-3.5">
           <div className="flex items-center justify-between gap-2">
             <div>
               <div className="text-[13px] font-bold text-[var(--ink)]">
-                {STAGE_NAMES[explainerActiveJob.progress?.stage || explainerActiveJob.state] ||
-                  "后台执行中"}
+                {currentJobStage}
               </div>
-              {explainerActiveJob.progress?.total && explainerActiveJob.progress.total > 1 ? (
+              {currentJob.progress?.total && currentJob.progress.total > 1 ? (
                 <div className="font-mono text-[11px] text-[var(--muted)] tabular-nums">
-                  进度 {explainerActiveJob.progress.current || 0} /{" "}
-                  {explainerActiveJob.progress.total}
+                  进度 {currentJob.progress.current || 0} / {currentJob.progress.total}
                 </div>
               ) : null}
             </div>
             <div className="flex items-center gap-1.5">
               <StatusPill
-                tone={explainerActiveJob.state === "failed" ? "error" : "working"}
+                tone={currentJob.state === "failed" ? "error" : "working"}
               >
-                {explainerActiveJob.state === "failed" ? "失败" : "运行中"}
+                {currentJob.state === "failed" ? "失败" : "运行中"}
               </StatusPill>
               <Button size="sm" variant="ghost" onClick={() => setShowJobLogs((v) => !v)}>
                 日志
@@ -124,12 +155,24 @@ export function ExplainerStage({
               </Button>
             </div>
           </div>
-          {explainerActiveJob.error && (
-            <p className="text-[12px] text-[var(--red)]">{explainerActiveJob.error}</p>
+          {currentJobLive && (
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-sub)]">
+              {currentJobPct !== null ? (
+                <div
+                  className="h-full rounded-full bg-[var(--accent)] transition-all duration-500"
+                  style={{ width: `${currentJobPct}%` }}
+                />
+              ) : (
+                <div className="cue-indeterminate h-full rounded-full bg-[var(--accent)]" />
+              )}
+            </div>
           )}
-          {showJobLogs && explainerActiveJob.logs && explainerActiveJob.logs.length > 0 && (
+          {currentJob.error && (
+            <p className="text-[12px] text-[var(--red)]">{currentJob.error}</p>
+          )}
+          {showJobLogs && currentJob.logs && currentJob.logs.length > 0 && (
             <pre className="max-h-36 overflow-auto whitespace-pre-wrap rounded-[10px] bg-[var(--log-bg)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--log-ink)]">
-              {explainerActiveJob.logs.slice(-24).join("\n")}
+              {currentJob.logs.slice(-24).join("\n")}
             </pre>
           )}
         </Card>
@@ -269,10 +312,12 @@ export function ExplainerStage({
             />
           </div>
         ) : (
-          <div className="flex aspect-video flex-col items-center justify-center rounded-[12px] border border-dashed border-[var(--edge-strong)] bg-[var(--surface-sub)] text-center">
+          <div className="flex aspect-video flex-col items-center justify-center rounded-[12px] border border-dashed border-[var(--edge-strong)] bg-[var(--surface-sub)] px-6 text-center">
             <Film className="mb-2 h-8 w-8 text-[var(--muted)] opacity-60" />
             <span className="text-[12.5px] font-medium text-[var(--muted)]">
-              尚无成片，可在下方输入主题一键生成
+              {currentJobLive
+                ? `正在后台制作成片（${currentJobStage}），完成后将自动载入播放器…`
+                : "尚无成片，可在下方输入主题一键生成"}
             </span>
           </div>
         )}

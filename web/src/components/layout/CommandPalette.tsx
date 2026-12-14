@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
+import { formatExplainerJobBadge } from "../../lib/explainer";
 import { cn, dateLabel, spaced } from "../../lib/format";
 
 interface CmdItem {
@@ -41,7 +42,7 @@ export function CommandPalette() {
     channels,
     library,
     edition,
-    explainerEpisodes,
+    explainerSidebarItems,
     switchWorkspace,
     navigateToView,
     switchChannel,
@@ -141,11 +142,18 @@ export function CommandPalette() {
       });
     }
 
-    for (const ep of explainerEpisodes.slice(0, 8)) {
+    for (const ep of explainerSidebarItems.slice(0, 8)) {
+      const statusSuffix = ep.active_job
+        ? ` · ${formatExplainerJobBadge(ep.active_job)}`
+        : ep.failed_job
+          ? " · 失败"
+          : ep.duration_sec != null
+            ? ` · ${ep.duration_sec}s`
+            : "";
       list.push({
         id: `exp-${ep.episode_id}`,
         title: `科普剧集 · EP${ep.episode_number || ""} ${ep.title || ep.episode_id}`,
-        subtitle: `${ep.series_title || "科普系列"}${ep.duration_sec != null ? ` · ${ep.duration_sec}s` : ""}`,
+        subtitle: `${ep.series_title || "科普系列"}${statusSuffix}`,
         cat: "科普剧集",
         icon: <Sparkles className="h-4 w-4" />,
         run: () => switchWorkspace("explainer", { episodeId: ep.episode_id }),
@@ -279,7 +287,7 @@ export function CommandPalette() {
     activeChannel.label,
     channels,
     edition?.stories,
-    explainerEpisodes,
+    explainerSidebarItems,
     library,
     navigateToView,
     refreshAll,

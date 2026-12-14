@@ -9,6 +9,11 @@ import React, {
 } from "react";
 import { explainerApi, newsApi, rootApi } from "../lib/api";
 import {
+  buildExplainerSidebarItems,
+  type ExplainerSidebarItem,
+  isExplainerJobLive,
+} from "../lib/explainer";
+import {
   readPendingDrafts,
   readStoredChannel,
   readStoredTheme,
@@ -160,6 +165,8 @@ interface StudioContextValue {
   setExplainerSubtab: (tab: ExplainerSubtab) => void;
   explainerActiveJob: ExplainerJob | null;
   explainerJobs: ExplainerJob[];
+  explainerSidebarItems: ExplainerSidebarItem[];
+  dismissExplainerJob: (jobId: string) => void;
   explainerPromptIntent: ExplainerPromptIntent | null;
   triggerExplainerPrompt: (opts: { mode: "new" | "revise"; text?: string }) => void;
   explainerAdvancedOpen: boolean;
@@ -176,7 +183,7 @@ interface StudioContextValue {
   ) => void;
   saveExplainerScript: (showToast?: boolean) => Promise<void>;
   runExplainerCheck: (announce?: boolean) => Promise<void>;
-  trackExplainerJob: (job: ExplainerJob) => void;
+  trackExplainerJob: (job: ExplainerJob, opts?: { focusEpisode?: boolean }) => void;
 
   // Global Environment & UI Overlays
   envCards: EnvCard[];
@@ -268,7 +275,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [explainerCheck, setExplainerCheck] = useState<ExplainerCheckReport | null>(null);
   const [explainerSubtab, setExplainerSubtab] = useState<ExplainerSubtab>("outline");
   const [explainerJobs, setExplainerJobs] = useState<ExplainerJob[]>([]);
-  const [explainerActiveJob, setExplainerActiveJob] = useState<ExplainerJob | null>(null);
+  const [dismissedExpJobIds, setDismissedExpJobIds] = useState<Set<string>>(() => new Set());
   const [explainerPromptIntent, setExplainerPromptIntent] =
     useState<ExplainerPromptIntent | null>(null);
   const [explainerAdvancedOpen, setExplainerAdvancedOpen] = useState(false);
@@ -304,6 +311,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const editionSeqRef = useRef(0);
   const expCheckTimerRef = useRef<number | null>(null);
   const suppressHashRef = useRef(false);
+  const explainerEpisodesRef = useRef<ExplainerEpisodeSummary[]>([]);
+  const explainerCurrentIdRef = useRef<string>("");
+  const explainerScriptRef = useRef<ExplainerScript | null>(null);
+  const explainerDirtyRef = useRef<boolean>(false);
+  const explainerJobsRef = useRef<ExplainerJob[]>([]);
+  const dismissedExpJobIdsRef = useRef<Set<string>>(new Set());
 
   const notice = useCallback((msg: string) => {
     if (!msg) return;
@@ -339,6 +352,46 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     if (!explainerScript || !explainerSavedJson) return false;
     return JSON.stringify(explainerScript) !== explainerSavedJson;
   }, [explainerScript, explainerSavedJson]);
+
+  explainerEpisodesRef.current = explainerEpisodes;
+  explainerCurrentIdRef.current = explainerCurrentId;
+  explainerScriptRef.current = explainerScript;
+  explainerDirtyRef.current = explainerDirty;
+  explainerJobsRef.current = explainerJobs;
+  dismissedExpJobIdsRef.current = dismissedExpJobIds;
+
+  const explainerSidebarItems = useMemo(
+    () =>
+      buildExplainerSidebarItems(
+        explainerEpisodes,
+        explainerJobs,
+        dismissedExpJobIds,
+      ),
+    [dismissedExpJobIds, explainerEpisodes, explainerJobs],
+  );
+
+  const explainerActiveJob = useMemo(() => {
+    const liveForCurrent = explainerJobs.find(
+      (j) => j.episode_id === explainerCurrentId && isExplainerJobLive(j),
+    );
+    if (liveForCurrent) return liveForCurrent;
+
+    const anyLive = explainerJobs.find(isExplainerJobLive);
+    if (anyLive) return anyLive;
+
+    const failedForCurrent = explainerJobs.find(
+      (j) =>
+        j.episode_id === explainerCurrentId &&
+        j.state === "failed" &&
+        !dismissedExpJobIds.has(j.job_id),
+    );
+    if (failedForCurrent) return failedForCurrent;
+
+    const anyFailed = explainerJobs.find(
+      (j) => j.state === "failed" && !dismissedExpJobIds.has(j.job_id),
+    );
+    return anyFailed || null;
+  }, [dismissedExpJobIds, explainerCurrentId, explainerJobs]);
 
   const envHealthy = useMemo(() => {
     if (!envCards.length) return true;
@@ -393,8 +446,11 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     if (view === "environment") {
       document.title = "CueStudio · 环境与维护";
     } else if (workspace === "explainer") {
-      const epNum = explainerScript?.episode_number || "";
-      const epTitle = explainerScript?.title || "";
+      const currentItem = explainerSidebarItems.find(
+        (i) => i.episode_id === explainerCurrentId,
+      );
+      const epNum = explainerScript?.episode_number || currentItem?.episode_number || "";
+      const epTitle = explainerScript?.title || currentItem?.title || "";
       document.title = epNum
         ? `CueStudio · EP${epNum} ${epTitle}`
         : "CueStudio · 科普动画工坊";
@@ -408,6 +464,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     activeChannel.label,
     currentChannel,
     selectedTaskId,
+    explainerCurrentId,
+    explainerSidebarItems,
     explainerScript?.episode_number,
     explainerScript?.title,
   ]);
@@ -523,25 +581,30 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     await syncNewsTasksForChannel(currentChannel);
   }, [currentChannel, syncNewsTasksForChannel]);
 
-  const loadExplainerEpisode = useCallback(async (episodeId: string) => {
-    const res = await explainerApi<ExplainerDetail>(
-      `episodes/${encodeURIComponent(episodeId)}`,
-    );
-    setExplainerCurrentId(episodeId);
-    setExplainerDetail(res);
-    setExplainerScript(res.script);
-    setExplainerSavedJson(JSON.stringify(res.script));
-    setExplainerCheck(res.check);
-    setExplainerEpisodes((prev) => {
-      const idx = prev.findIndex((e) => e.episode_id === res.episode.episode_id);
-      if (idx >= 0) {
-        const copy = [...prev];
-        copy[idx] = res.episode;
-        return copy;
+  const loadExplainerEpisode = useCallback(
+    async (episodeId: string, opts?: { preserveScript?: boolean }) => {
+      const res = await explainerApi<ExplainerDetail>(
+        `episodes/${encodeURIComponent(episodeId)}`,
+      );
+      setExplainerCurrentId(episodeId);
+      setExplainerDetail(res);
+      if (!opts?.preserveScript) {
+        setExplainerScript(res.script);
+        setExplainerSavedJson(JSON.stringify(res.script));
+        setExplainerCheck(res.check);
       }
-      return [res.episode, ...prev];
-    });
-  }, []);
+      setExplainerEpisodes((prev) => {
+        const idx = prev.findIndex((e) => e.episode_id === res.episode.episode_id);
+        if (idx >= 0) {
+          const copy = [...prev];
+          copy[idx] = res.episode;
+          return copy;
+        }
+        return [res.episode, ...prev];
+      });
+    },
+    [],
+  );
 
   const loadExplainerOverview = useCallback(
     async (preferredId?: string | null) => {
@@ -553,21 +616,40 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       ]);
       setExplainerMeta(meta);
       const eps = list.episodes || [];
+      const jobsList = list.jobs || [];
       setExplainerEpisodes(eps);
-      setExplainerJobs(list.jobs || []);
-      const running = (list.jobs || []).find(
-        (j) => j.state === "running" || j.state === "queued",
-      );
-      if (running) setExplainerActiveJob(running);
+      setExplainerJobs(jobsList);
 
-      const targetId =
-        preferredId && eps.some((e) => e.episode_id === preferredId)
-          ? preferredId
-          : explainerCurrentId && eps.some((e) => e.episode_id === explainerCurrentId)
-            ? explainerCurrentId
-            : eps[0]?.episode_id || "";
-      if (targetId) {
+      const epIds = new Set(eps.map((e) => e.episode_id));
+      const pendingItems = buildExplainerSidebarItems(
+        eps,
+        jobsList,
+        dismissedExpJobIdsRef.current,
+      ).filter((i) => i.is_pending);
+      const pendingIds = new Set(pendingItems.map((i) => i.episode_id));
+      const curId = explainerCurrentIdRef.current;
+
+      let targetId = "";
+      if (preferredId && (epIds.has(preferredId) || pendingIds.has(preferredId))) {
+        targetId = preferredId;
+      } else if (curId && (epIds.has(curId) || pendingIds.has(curId))) {
+        targetId = curId;
+      } else if (eps.length > 0) {
+        targetId = eps[0].episode_id;
+      } else {
+        const firstLivePending = pendingItems.find((i) => i.active_job);
+        targetId = firstLivePending?.episode_id || pendingItems[0]?.episode_id || "";
+      }
+
+      if (targetId && epIds.has(targetId)) {
         await loadExplainerEpisode(targetId);
+      } else if (targetId && pendingIds.has(targetId)) {
+        setExplainerCurrentId(targetId);
+        setExplainerDetail(null);
+        setExplainerScript(null);
+        setExplainerSavedJson("");
+        setExplainerCheck(null);
+        setExplainerSubtab("outline");
       } else {
         setExplainerCurrentId("");
         setExplainerDetail(null);
@@ -576,7 +658,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         setExplainerCheck(null);
       }
     },
-    [explainerCurrentId, loadExplainerEpisode],
+    [loadExplainerEpisode],
   );
 
   const saveExplainerScript = useCallback(
@@ -602,19 +684,73 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const selectExplainerEpisode = useCallback(
     async (episodeId: string) => {
       if (!episodeId) return;
-      if (episodeId === explainerCurrentId && explainerScript) return;
-      if (explainerDirty) {
+      const inPersisted = explainerEpisodesRef.current.some(
+        (e) => e.episode_id === episodeId,
+      );
+      const inJobs = explainerJobsRef.current.some(
+        (j) => j.episode_id === episodeId,
+      );
+      if (!inPersisted && !inJobs) return;
+      if (
+        episodeId === explainerCurrentIdRef.current &&
+        ((inPersisted && explainerScriptRef.current) || !inPersisted)
+      ) {
+        return;
+      }
+      if (explainerDirtyRef.current) {
         await saveExplainerScript(false);
       }
-      await loadExplainerEpisode(episodeId);
+      if (inPersisted) {
+        await loadExplainerEpisode(episodeId);
+      } else {
+        setExplainerCurrentId(episodeId);
+        setExplainerDetail(null);
+        setExplainerScript(null);
+        setExplainerSavedJson("");
+        setExplainerCheck(null);
+        setExplainerSubtab("outline");
+      }
     },
-    [
-      explainerCurrentId,
-      explainerDirty,
-      explainerScript,
-      loadExplainerEpisode,
-      saveExplainerScript,
-    ],
+    [loadExplainerEpisode, saveExplainerScript],
+  );
+
+  const dismissExplainerJob = useCallback(
+    (jobId: string) => {
+      const nextDismissed = new Set(dismissedExpJobIdsRef.current);
+      nextDismissed.add(jobId);
+      dismissedExpJobIdsRef.current = nextDismissed;
+      setDismissedExpJobIds(nextDismissed);
+
+      const job = explainerJobsRef.current.find((j) => j.job_id === jobId);
+      if (
+        job &&
+        job.episode_id === explainerCurrentIdRef.current &&
+        !explainerEpisodesRef.current.some((e) => e.episode_id === job.episode_id)
+      ) {
+        const remaining = buildExplainerSidebarItems(
+          explainerEpisodesRef.current,
+          explainerJobsRef.current,
+          nextDismissed,
+        );
+        const fallback = remaining[0];
+        if (fallback?.episode) {
+          void loadExplainerEpisode(fallback.episode_id);
+        } else if (fallback) {
+          setExplainerCurrentId(fallback.episode_id);
+          setExplainerDetail(null);
+          setExplainerScript(null);
+          setExplainerSavedJson("");
+          setExplainerCheck(null);
+        } else {
+          setExplainerCurrentId("");
+          setExplainerDetail(null);
+          setExplainerScript(null);
+          setExplainerSavedJson("");
+          setExplainerCheck(null);
+        }
+      }
+    },
+    [loadExplainerEpisode],
   );
 
   const runExplainerCheck = useCallback(
@@ -658,10 +794,38 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     [runExplainerCheck],
   );
 
-  const trackExplainerJob = useCallback((job: ExplainerJob) => {
-    setExplainerActiveJob(job);
-    setExplainerJobs((prev) => [job, ...prev.filter((j) => j.job_id !== job.job_id)]);
-  }, []);
+  const trackExplainerJob = useCallback(
+    (job: ExplainerJob, opts?: { focusEpisode?: boolean }) => {
+      setDismissedExpJobIds((prev) => {
+        if (!prev.has(job.job_id)) return prev;
+        const next = new Set(prev);
+        next.delete(job.job_id);
+        dismissedExpJobIdsRef.current = next;
+        return next;
+      });
+      setExplainerJobs((prev) => {
+        const next = [job, ...prev.filter((j) => j.job_id !== job.job_id)];
+        explainerJobsRef.current = next;
+        return next;
+      });
+      if (opts?.focusEpisode && !explainerDirtyRef.current) {
+        setExplainerCurrentId(job.episode_id);
+        setExplainerSubtab("outline");
+        const isPersisted = explainerEpisodesRef.current.some(
+          (e) => e.episode_id === job.episode_id,
+        );
+        if (!isPersisted) {
+          setExplainerDetail(null);
+          setExplainerScript(null);
+          setExplainerSavedJson("");
+          setExplainerCheck(null);
+        } else if (job.episode_id !== explainerCurrentIdRef.current) {
+          void loadExplainerEpisode(job.episode_id);
+        }
+      }
+    },
+    [loadExplainerEpisode],
+  );
 
   const triggerExplainerPrompt = useCallback(
     (opts: { mode: "new" | "revise"; text?: string }) => {
@@ -888,14 +1052,14 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           )
             .then((res) => {
               if (cancelled) return;
-              setExplainerEpisodes(res.episodes || []);
-              setExplainerJobs(res.jobs || []);
-              const active = (res.jobs || []).find(
-                (j) => j.state === "running" || j.state === "queued",
-              );
-              if (active) setExplainerActiveJob(active);
-              if (!explainerCurrentId && res.episodes?.length) {
-                setExplainerCurrentId(res.episodes[0].episode_id);
+              const eps = res.episodes || [];
+              const jobsList = res.jobs || [];
+              setExplainerEpisodes(eps);
+              setExplainerJobs(jobsList);
+              if (!explainerCurrentIdRef.current) {
+                const liveJob = jobsList.find(isExplainerJobLive);
+                const firstId = eps[0]?.episode_id || liveJob?.episode_id || "";
+                if (firstId) setExplainerCurrentId(firstId);
               }
             })
             .catch(() => {});
@@ -971,43 +1135,127 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     prevTasksSigRef.current = sig;
   }, [currentChannel, currentLang, edition?.id, loadEditionWithChannel, tasks]);
 
-  // Poll active Explainer job
-  const activeExpJobId =
-    explainerActiveJob &&
-    (explainerActiveJob.state === "running" || explainerActiveJob.state === "queued")
-      ? explainerActiveJob.job_id
-      : null;
+  // Poll active Explainer jobs smoothly & graduate pending episodes mid-flight
+  const liveExpJobIdsKey = useMemo(
+    () =>
+      explainerJobs
+        .filter(isExplainerJobLive)
+        .map((j) => j.job_id)
+        .sort()
+        .join(","),
+    [explainerJobs],
+  );
 
   useEffect(() => {
-    if (!activeExpJobId) return;
+    if (!liveExpJobIdsKey) return;
     let cancelled = false;
     let timer: number | null = null;
     const poll = async () => {
       try {
-        const job = await explainerApi<ExplainerJob>(
-          `jobs/${encodeURIComponent(activeExpJobId)}`,
-        );
+        const res = await explainerApi<{ jobs: ExplainerJob[] }>("jobs");
         if (cancelled) return;
-        setExplainerActiveJob(job);
-        setExplainerJobs((prev) => [job, ...prev.filter((j) => j.job_id !== job.job_id)]);
-        if (job.state === "running" || job.state === "queued") {
-          timer = window.setTimeout(poll, 1200);
-          return;
+        const prevById = new Map(explainerJobsRef.current.map((j) => [j.job_id, j]));
+        const nextJobs = res.jobs || [];
+        explainerJobsRef.current = nextJobs;
+        setExplainerJobs(nextJobs);
+
+        let shouldRefreshList = false;
+        let loadTargetId: string | null = null;
+        let loadPreserveScript = false;
+
+        for (const job of nextJobs) {
+          const prev = prevById.get(job.job_id);
+          const wasLive = isExplainerJobLive(prev);
+          const isLive = isExplainerJobLive(job);
+          const isPersisted = explainerEpisodesRef.current.some(
+            (e) => e.episode_id === job.episode_id,
+          );
+          const stage = job.progress?.stage || "";
+          const scriptJustReady =
+            Boolean(job.script_ready) ||
+            (job.kind === "ai_generate" &&
+              isLive &&
+              !["", "starting", "queued", "ai_plan", "llm"].includes(stage));
+
+          if (scriptJustReady && !isPersisted) {
+            shouldRefreshList = true;
+            if (
+              explainerCurrentIdRef.current === job.episode_id &&
+              !explainerScriptRef.current
+            ) {
+              loadTargetId = job.episode_id;
+              loadPreserveScript = false;
+            }
+          }
+
+          if (
+            job.timeline_ready &&
+            !prev?.timeline_ready &&
+            isLive &&
+            explainerCurrentIdRef.current === job.episode_id &&
+            !explainerDirtyRef.current
+          ) {
+            shouldRefreshList = true;
+            loadTargetId = job.episode_id;
+            loadPreserveScript = false;
+          }
+
+          if (wasLive && job.state === "done") {
+            const msg =
+              job.kind === "audition"
+                ? "音色试听对比已生成"
+                : job.kind === "bilibili_publish"
+                  ? `B 站投稿完成：${job.result?.bvid || job.result?.aid || "已提交"}`
+                  : job.kind === "ai_generate"
+                    ? `提示词创作完成：${job.result?.episode_id || job.episode_id}`
+                    : "科普动画渲染与混音完成";
+            notice(msg);
+            shouldRefreshList = true;
+            const targetId = job.result?.episode_id || job.episode_id;
+            if (
+              targetId === explainerCurrentIdRef.current ||
+              !explainerCurrentIdRef.current
+            ) {
+              loadTargetId = targetId;
+              loadPreserveScript =
+                Boolean(explainerScriptRef.current) && explainerDirtyRef.current;
+            }
+          }
+
+          if (wasLive && job.state === "failed") {
+            notice(`科普任务失败：${job.error || "请展开日志查看原因"}`);
+            if (job.script_ready && !isPersisted) {
+              shouldRefreshList = true;
+              if (explainerCurrentIdRef.current === job.episode_id) {
+                loadTargetId = job.episode_id;
+                loadPreserveScript = false;
+              }
+            }
+          }
         }
-        if (job.state === "done") {
-          const msg =
-            job.kind === "audition"
-              ? "音色试听对比已生成"
-              : job.kind === "bilibili_publish"
-                ? `B 站投稿完成：${job.result?.bvid || job.result?.aid || "已提交"}`
-                : job.kind === "ai_generate"
-                  ? `提示词创作完成：${job.result?.episode_id || job.episode_id}`
-                  : "科普动画渲染与混音完成";
-          notice(msg);
-          const targetId = job.result?.episode_id || job.episode_id;
-          await loadExplainerOverview(targetId);
-        } else if (job.state === "failed") {
-          notice(`科普任务失败：${job.error || "请展开日志查看原因"}`);
+
+        if (shouldRefreshList) {
+          try {
+            const list = await explainerApi<{
+              episodes: ExplainerEpisodeSummary[];
+              jobs: ExplainerJob[];
+            }>("episodes");
+            if (!cancelled) {
+              setExplainerEpisodes(list.episodes || []);
+            }
+          } catch {
+            // Non-fatal; loadTargetId may still update the episode
+          }
+        }
+
+        if (loadTargetId && !cancelled) {
+          await loadExplainerEpisode(loadTargetId, {
+            preserveScript: loadPreserveScript,
+          });
+        }
+
+        if (!cancelled && nextJobs.some(isExplainerJobLive)) {
+          timer = window.setTimeout(poll, 1100);
         }
       } catch (e) {
         if (!cancelled && e instanceof Error) notice(e.message);
@@ -1018,7 +1266,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [activeExpJobId, loadExplainerOverview, notice]);
+  }, [liveExpJobIdsKey, loadExplainerEpisode, notice]);
 
   // Hashchange listener
   useEffect(() => {
@@ -1131,6 +1379,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     setExplainerSubtab,
     explainerActiveJob,
     explainerJobs,
+    explainerSidebarItems,
+    dismissExplainerJob,
     explainerPromptIntent,
     triggerExplainerPrompt,
     explainerAdvancedOpen,

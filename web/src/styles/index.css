@@ -68,6 +68,9 @@
   --toast-bg: #1d1d1f;
   --toast-ink: #ffffff;
 
+  --log-bg: #f2f2f7;
+  --log-ink: #3a3a3c;
+
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 
   font-family:
@@ -151,6 +154,9 @@
 
   --toast-bg: #f5f5f7;
   --toast-ink: #161618;
+
+  --log-bg: #161618;
+  --log-ink: #d1d1d6;
 }
 
 /* Channel-scoped accents (isolated on news workspace views only) */
@@ -333,6 +339,20 @@ body[data-view="environment"] {
 
 .apple-fade {
   animation: appleFadeIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes cueIndeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.cue-indeterminate {
+  width: 40%;
+  animation: cueIndeterminate 1.4s ease-in-out infinite;
 }
 
 /* Apple Switch toggle */

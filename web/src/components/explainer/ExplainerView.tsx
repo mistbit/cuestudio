@@ -13,18 +13,20 @@ import {
 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
 import { explainerApi } from "../../lib/api";
+import { formatExplainerJobBadge } from "../../lib/explainer";
 import type { ExplainerJob, ExplainerSubtab } from "../../lib/types";
 import { Button, Card, SegmentedControl } from "../ui/Primitives";
 import { ExplainerAdvancedDrawer } from "./ExplainerAdvancedDrawer";
 import { ExplainerDirector } from "./ExplainerDirector";
 import { ExplainerOutline } from "./ExplainerOutline";
+import { ExplainerPendingWorkspace } from "./ExplainerPendingWorkspace";
 import { ExplainerStage } from "./ExplainerStage";
 import { ExplainerVoiceCover } from "./ExplainerVoiceCover";
 
 export function ExplainerView() {
   const {
     explainerMeta,
-    explainerEpisodes,
+    explainerSidebarItems,
     explainerCurrentId,
     explainerDetail,
     explainerScript,
@@ -140,6 +142,11 @@ export function ExplainerView() {
   const latestBili = assets?.latest_bilibili || null;
   const hasVideo = Boolean(assets?.video_url);
   const durStr = summary?.duration_sec != null ? `${summary.duration_sec}s` : "未对齐";
+  const currentPendingItem = !explainerScript
+    ? explainerSidebarItems.find(
+        (item) => item.episode_id === explainerCurrentId && item.is_pending,
+      ) || null
+    : null;
 
   return (
     <div className="space-y-4">
@@ -154,9 +161,14 @@ export function ExplainerView() {
                 aria-label="选择科普剧集"
                 className="apple-input h-9 w-full truncate py-1.5 text-[12.5px] font-semibold lg:hidden"
               >
-                {explainerEpisodes.map((ep) => (
+                {explainerSidebarItems.map((ep) => (
                   <option key={ep.episode_id} value={ep.episode_id}>
                     EP{ep.episode_number} · {ep.title}
+                    {ep.active_job
+                      ? ` (${formatExplainerJobBadge(ep.active_job)})`
+                      : ep.failed_job
+                        ? " (失败)"
+                        : ""}
                   </option>
                 ))}
               </select>
@@ -338,6 +350,11 @@ export function ExplainerView() {
             expandedScenes={expandedScenes}
             setExpandedScenes={setExpandedScenes}
           />
+        </>
+      ) : currentPendingItem ? (
+        <>
+          <ExplainerPendingWorkspace item={currentPendingItem} />
+          <ExplainerDirector />
         </>
       ) : (
         <div className="mx-auto max-w-[820px] space-y-6 pb-8">
