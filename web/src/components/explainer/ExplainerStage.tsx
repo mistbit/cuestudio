@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Film,
   Maximize2,
+  X,
 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
 import { rootApi } from "../../lib/api";
@@ -38,6 +39,7 @@ export function ExplainerStage({
     explainerJobs,
     explainerSidebarItems,
     selectExplainerEpisode,
+    dismissExplainerJob,
     setLightbox,
     notice,
   } = useStudio();
@@ -153,6 +155,18 @@ export function ExplainerStage({
                 日志
                 <ChevronDown className={cn("h-3.5 w-3.5", showJobLogs && "rotate-180")} />
               </Button>
+              {currentJob.state === "failed" && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label="关闭失败提示"
+                  title="关闭失败提示"
+                  onClick={() => dismissExplainerJob(currentJob.job_id)}
+                  className="px-1.5"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              )}
             </div>
           </div>
           {currentJobLive && (

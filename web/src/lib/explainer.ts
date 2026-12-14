@@ -189,20 +189,64 @@ export interface ExplainerSidebarItem {
   failed_job: ExplainerJob | null;
 }
 
+export function getLatestExplainerJobsByEpisode(
+  jobs: ExplainerJob[],
+): Map<string, ExplainerJob> {
+  const latestByEp = new Map<string, ExplainerJob>();
+  for (const job of jobs) {
+    if (!job.episode_id) continue;
+    const existing = latestByEp.get(job.episode_id);
+    if (!existing || (isExplainerJobLive(job) && !isExplainerJobLive(existing))) {
+      latestByEp.set(job.episode_id, job);
+    }
+  }
+  return latestByEp;
+}
+
+export function getActiveExplainerJob(
+  jobs: ExplainerJob[],
+  currentEpisodeId: string,
+  dismissedJobIds: Set<string>,
+): ExplainerJob | null {
+  const latestByEp = getLatestExplainerJobsByEpisode(jobs);
+  const currentLatest = currentEpisodeId ? latestByEp.get(currentEpisodeId) || null : null;
+  if (currentLatest && isExplainerJobLive(currentLatest)) return currentLatest;
+
+  for (const job of latestByEp.values()) {
+    if (isExplainerJobLive(job)) return job;
+  }
+
+  if (
+    currentLatest &&
+    currentLatest.state === "failed" &&
+    !dismissedJobIds.has(currentLatest.job_id)
+  ) {
+    return currentLatest;
+  }
+
+  for (const job of latestByEp.values()) {
+    if (job.state === "failed" && !dismissedJobIds.has(job.job_id)) {
+      return job;
+    }
+  }
+
+  return null;
+}
+
 export function buildExplainerSidebarItems(
   episodes: ExplainerEpisodeSummary[],
   jobs: ExplainerJob[],
   dismissedJobIds: Set<string>,
 ): ExplainerSidebarItem[] {
+  const latestByEp = getLatestExplainerJobsByEpisode(jobs);
   const liveByEp = new Map<string, ExplainerJob>();
   const failedByEp = new Map<string, ExplainerJob>();
 
-  for (const job of jobs) {
-    if (!job.episode_id) continue;
+  for (const [eid, job] of latestByEp.entries()) {
     if (isExplainerJobLive(job)) {
-      if (!liveByEp.has(job.episode_id)) liveByEp.set(job.episode_id, job);
+      liveByEp.set(eid, job);
     } else if (job.state === "failed" && !dismissedJobIds.has(job.job_id)) {
-      if (!failedByEp.has(job.episode_id)) failedByEp.set(job.episode_id, job);
+      failedByEp.set(eid, job);
     }
   }
 

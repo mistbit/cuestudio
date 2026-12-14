@@ -11,6 +11,7 @@ import { explainerApi, newsApi, rootApi } from "../lib/api";
 import {
   buildExplainerSidebarItems,
   type ExplainerSidebarItem,
+  getActiveExplainerJob,
   isExplainerJobLive,
 } from "../lib/explainer";
 import {
@@ -370,28 +371,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     [dismissedExpJobIds, explainerEpisodes, explainerJobs],
   );
 
-  const explainerActiveJob = useMemo(() => {
-    const liveForCurrent = explainerJobs.find(
-      (j) => j.episode_id === explainerCurrentId && isExplainerJobLive(j),
-    );
-    if (liveForCurrent) return liveForCurrent;
-
-    const anyLive = explainerJobs.find(isExplainerJobLive);
-    if (anyLive) return anyLive;
-
-    const failedForCurrent = explainerJobs.find(
-      (j) =>
-        j.episode_id === explainerCurrentId &&
-        j.state === "failed" &&
-        !dismissedExpJobIds.has(j.job_id),
-    );
-    if (failedForCurrent) return failedForCurrent;
-
-    const anyFailed = explainerJobs.find(
-      (j) => j.state === "failed" && !dismissedExpJobIds.has(j.job_id),
-    );
-    return anyFailed || null;
-  }, [dismissedExpJobIds, explainerCurrentId, explainerJobs]);
+  const explainerActiveJob = useMemo(
+    () => getActiveExplainerJob(explainerJobs, explainerCurrentId, dismissedExpJobIds),
+    [dismissedExpJobIds, explainerCurrentId, explainerJobs],
+  );
 
   const envHealthy = useMemo(() => {
     if (!envCards.length) return true;
