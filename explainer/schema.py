@@ -107,12 +107,12 @@ REGISTERED_COMPONENTS: dict[str, dict[str, Any]] = {
     },
     "TakeawaySheetScene": {
         "label": "片尾工程师总结卡",
-        "description": "2-4 张工程结论卡片逐张点亮，用于收束全集重点与下集预告。",
+        "description": "2-4 张工程结论卡片逐张点亮，用于收束全集重点与核心金句（独立完结，不要写下集预告）。",
         "default_cues": ["takeaway_1", "takeaway_2", "takeaway_outro"],
         "default_props": {
             "headline": "带走这三条工程直觉",
             "stampText": "FIELD NOTES · 完",
-            "nextEpisode": "下集预告：Attention 是怎么“对齐”词与词的？",
+            "footerNote": "理解底层机制，才能真正用好工具。",
             "cards": [
                 {"cue": "takeaway_1", "badge": "01", "title": "看到问题现象", "body": "先观察输入表示是否已经丢失了底层结构。", "highlight": True},
                 {"cue": "takeaway_2", "badge": "02", "title": "定位真实瓶颈", "body": "区分到底是算法推理失败，还是编码表切分偏差。"},

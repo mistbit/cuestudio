@@ -16,6 +16,7 @@ export interface TakeawayCardItem {
 interface TakeawaySheetProps {
   headline?: string;
   stampText?: string;
+  footerNote?: string;
   nextEpisode?: string;
   cards?: TakeawayCardItem[];
 }
@@ -50,7 +51,7 @@ export const TakeawaySheetScene: React.FC<{ scene: TimelineScene }> = ({ scene }
   const cards = Array.isArray(p.cards) && p.cards.length > 0 ? p.cards : DEFAULT_CARDS;
   const headline = p.headline ?? scene.title ?? "带走这几条核心工程直觉";
   const stampText = p.stampText ?? "FIELD NOTES · 小结";
-  const nextEpisode = p.nextEpisode ?? scene.subtitle ?? "";
+  const footerText = (p.footerNote ?? p.nextEpisode ?? "").trim();
 
   const cueValues = Object.values(scene.cues || {}).sort((a, b) => a - b);
   const cardTriggers = cards.map((c, idx) => {
@@ -169,7 +170,7 @@ export const TakeawaySheetScene: React.FC<{ scene: TimelineScene }> = ({ scene }
         })}
       </div>
 
-      {nextEpisode ? (
+      {footerText ? (
         <NoteCard
           warm
           style={{
@@ -187,9 +188,9 @@ export const TakeawaySheetScene: React.FC<{ scene: TimelineScene }> = ({ scene }
               color: NOTEBOOK_THEME.colors.ink,
             }}
           >
-            {nextEpisode}
+            {footerText}
           </span>
-          <StatusPill tone="green">SUBSCRIBE · AI 黑盒手记</StatusPill>
+          <StatusPill tone="green">FIELD NOTES · AI 黑盒手记</StatusPill>
         </NoteCard>
       ) : null}
     </div>

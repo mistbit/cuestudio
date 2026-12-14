@@ -34,6 +34,184 @@ _IPA_RE = re.compile(r"[\u0250-\u02AF\u02B0-\u02FF\u0300-\u036F]")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _ASCII_WORD_RE = re.compile(r"[A-Za-z0-9]+")
 
+_ZH_DIGITS: dict[str, int] = {
+    "零": 0,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+
+_SELF_REF_DURATION_RE = re.compile(
+    r"(?:今天|本期|这期|本集|这集|本视频|这条视频|这个视频|接下来|下面)"
+    r"(?:我们|就|来|一起|只需|只要|只|直接|带大家|带你)?"
+    r"(?:用|花|大约|约|不到|短短|仅需|仅用)?\s*"
+    r"(?P<num>\d+(?:\.\d+)?|[一二两三四五六七八九十半]+)\s*"
+    r"(?P<unit>分钟|分(?=半)|秒钟?)(?P<half>半)?"
+)
+
+_EXPLAINER_DURATION_RE = re.compile(
+    r"(?:用|花|只需|只要|仅需|仅用|不到|短短|^|[，,。！？：:\s])\s*"
+    r"(?P<num>\d+(?:\.\d+)?|[一二两三四五六七八九十半]+)\s*"
+    r"(?P<unit>分钟|分(?=半)|秒钟?)(?P<half>半)?(?:时间)?(?:内|里)?[，,\s]*"
+    r"(?:带你|带大家|彻底|快速|一口气|讲清|讲透|拆解|拆开|看懂|搞懂|读懂|理解|掌握|学会|梳理|揭秘|聊聊|说完)"
+)
+
+_NEXT_EPISODE_TEASER_RE = re.compile(
+    r"(?:下[一]?[集期回]|下[一个条]?视频|下集预告|下期预告|敬请期待)"
+)
+
+_NEXT_EPISODE_INLINE_RE = re.compile(
+    r"(?:下[一]?[集期]预告|下[一]?[集期回](?:我们|我|带你|带大家|来|再来|继续|接着|讲|聊|拆|看|见|分享)|下[一个条]视频(?:我们|带你|讲|聊|拆|见))"
+)
+
+
+def _format_duration_label(target_duration_sec: int) -> str:
+    sec = max(1, int(target_duration_sec))
+    if sec < 60:
+        return f"{sec} 秒"
+    if sec % 60 == 0:
+        return f"{sec // 60} 分钟"
+    return f"{sec / 60:.1f} 分钟"
+
+
+def _parse_zh_number(token: str) -> float | None:
+    clean = (token or "").strip()
+    if not clean:
+        return None
+    if clean == "半":
+        return 0.5
+    try:
+        return float(clean)
+    except ValueError:
+        pass
+    if clean in _ZH_DIGITS:
+        return float(_ZH_DIGITS[clean])
+    if clean == "十":
+        return 10.0
+    if "十" in clean:
+        left, _, right = clean.partition("十")
+        tens = 1 if left == "" else _ZH_DIGITS.get(left)
+        ones = 0 if right == "" else _ZH_DIGITS.get(right)
+        if tens is not None and ones is not None:
+            return float(tens * 10 + ones)
+    return None
+
+
+def _find_duration_mismatch_issues(
+    script: ExplainerScript,
+    target_duration_sec: int,
+) -> list[str]:
+    target_sec = float(max(1, int(target_duration_sec)))
+    target_label = _format_duration_label(int(target_sec))
+    tolerance = max(20.0, target_sec * 0.25)
+
+    texts: list[str] = [script.title, script.cover_headline]
+    for sc in script.scenes:
+        if sc.title:
+            texts.append(sc.title)
+        for line in sc.lines:
+            texts.append(line.text)
+            if line.spoken:
+                texts.append(line.spoken)
+
+    seen_phrases: set[str] = set()
+    issues: list[str] = []
+    for txt in texts:
+        if not txt:
+            continue
+        for regex in (_SELF_REF_DURATION_RE, _EXPLAINER_DURATION_RE):
+            for match in regex.finditer(txt):
+                val = _parse_zh_number(match.group("num"))
+                if val is None:
+                    continue
+                if match.group("half"):
+                    val += 0.5
+                claimed_sec = val * 60.0 if match.group("unit").startswith("分") else val
+                if abs(claimed_sec - target_sec) <= tolerance:
+                    continue
+                phrase = match.group(0).strip(" ，,。！？：:")
+                if not phrase or phrase in seen_phrases:
+                    continue
+                seen_phrases.add(phrase)
+                issues.append(
+                    f"台词或标题中出现与目标时长不符的表述「{phrase}」"
+                    f"（当前目标时长为 {target_label} / {int(target_sec)} 秒，请删除时长表述或改为与 {target_label} 一致）。"
+                )
+    return issues
+
+
+def _find_next_episode_issues(script: ExplainerScript) -> list[str]:
+    issues: list[str] = []
+    seen: set[str] = set()
+
+    def _add(msg: str) -> None:
+        if msg not in seen:
+            seen.add(msg)
+            issues.append(msg)
+
+    for s_idx, sc in enumerate(script.scenes):
+        if sc.component == "TakeawaySheetScene":
+            for key in ("nextEpisode", "footerNote", "headline"):
+                val = str(sc.props.get(key) or "").strip()
+                if val and _NEXT_EPISODE_TEASER_RE.search(val):
+                    _add(
+                        f"TakeawaySheetScene.props.{key} 包含下集预告「{val}」，请移除下集预告或改为独立总结金句。"
+                    )
+            if sc.subtitle and _NEXT_EPISODE_TEASER_RE.search(sc.subtitle):
+                _add(
+                    f"TakeawaySheetScene.subtitle 包含下集预告「{sc.subtitle}」，请改为本集总结。"
+                )
+
+        is_last_scene = s_idx == len(script.scenes) - 1
+        for line in sc.lines:
+            combined = f"{line.text} {line.spoken or ''}".strip()
+            has_inline = bool(_NEXT_EPISODE_INLINE_RE.search(combined))
+            has_end_teaser = is_last_scene and bool(_NEXT_EPISODE_TEASER_RE.search(combined))
+            if has_inline or has_end_teaser:
+                _add(
+                    f"台词「{line.text}」包含下集预告/下一集引导语，本系列要求每集独立收尾，请删去该句或改为本集总结收束。"
+                )
+    return issues
+
+
+def _check_narrative_constraints(
+    script: ExplainerScript,
+    *,
+    target_duration_sec: int | None,
+) -> list[str]:
+    issues: list[str] = []
+    if target_duration_sec is not None:
+        issues.extend(_find_duration_mismatch_issues(script, target_duration_sec))
+    issues.extend(_find_next_episode_issues(script))
+    return issues
+
+
+def _strip_trailing_next_episode_lines(script: ExplainerScript) -> ExplainerScript:
+    if not script.scenes:
+        return script
+    data = script.model_dump()
+    last_lines = data["scenes"][-1]["lines"]
+    changed = False
+    while (
+        len(last_lines) > 1
+        and not last_lines[-1].get("cues")
+        and _NEXT_EPISODE_TEASER_RE.search(
+            f"{last_lines[-1].get('text') or ''} {last_lines[-1].get('spoken') or ''}"
+        )
+    ):
+        last_lines.pop()
+        changed = True
+    if not changed:
+        return script
+    return ExplainerScript.model_validate(data)
+
 
 def _contains_ipa(text: str) -> bool:
     return bool(_IPA_RE.search(text or ""))
@@ -184,6 +362,17 @@ def _fallback_component(name: str, scene_idx: int, total_scenes: int) -> str:
 def _repair_scene_props(component: str, props: Any) -> dict[str, Any]:
     defaults = dict(REGISTERED_COMPONENTS[component]["default_props"])
     merged: dict[str, Any] = dict(props) if isinstance(props, dict) else {}
+    if component == "TakeawaySheetScene":
+        if "nextEpisode" in merged:
+            val = str(merged.pop("nextEpisode") or "").strip()
+            if (
+                val
+                and not _NEXT_EPISODE_TEASER_RE.search(val)
+                and not str(merged.get("footerNote") or "").strip()
+            ):
+                merged["footerNote"] = val
+        if _NEXT_EPISODE_TEASER_RE.search(str(merged.get("footerNote") or "")):
+            merged["footerNote"] = ""
     if component == "TokenSplitScene":
         toks = merged.get("tokens")
         ids = merged.get("tokenIds")
@@ -430,6 +619,7 @@ def _component_catalog_guide() -> str:
 
 def _build_system_prompt(target_duration_sec: int, speech_rate: int = 12) -> str:
     budget = _plan_duration_budget(target_duration_sec, speech_rate)
+    dur_label = _format_duration_label(target_duration_sec)
     est_chars = budget["est_chars"]
     min_chars = int(est_chars * 0.92)
     max_chars = int(est_chars * 1.1)
@@ -439,11 +629,11 @@ def _build_system_prompt(target_duration_sec: int, speech_rate: int = 12) -> str
     return f"""你是顶级「AI / 计算机原理 / 技术史」不露脸科普动画导演，负责把用户的主题提示词编排成一套【暖白手记风 · 1080p】Audio-First 分镜剧本 JSON（仅输出严格 JSON 对象，不要任何多余解释）。
 
 美学与叙事节奏准则：
-1. 主攻 B 站：开篇前 5 秒必须抛出反直觉现象/痛点提问抓人（Hook），中段按历史演进脉络结合具体年份、代表事件、数字与直观视觉隐喻把机制讲深讲透，结尾凝练 2~3 条工程直觉收束。
-2. 时长与字数预算（重要）：目标成片约 {target_duration_sec} 秒。全片所有分镜 `lines[].text` 的总字数必须达到 {min_chars}~{max_chars} 字！请规划 {scene_count} 个分镜（6 个视觉组件可以按不同章节反复搭配复用，例如多个 `AlgoStepBoardScene` / `BarDistributionScene` 分别呈现不同年代阶段与量化对比），每幕安排 {min_lines}~{max_lines} 句口播，每句 20~42 字、干脆有停顿感（hold 0.18~0.32s）。切忌偷懒只写几句短话导致视频不到目标时长！
+1. 主攻 B 站：开篇前 5 秒必须抛出反直觉现象/痛点提问抓人（Hook），中段按历史演进脉络结合具体年份、代表事件、数字与直观视觉隐喻把机制讲深讲透，结尾凝练 2~3 条工程直觉独立收束全片。严禁在台词、标题或总结卡片中出现「下集预告 / 下一集 / 下期我们讲...」等预告语，每集必须完整独立收尾。
+2. 时长与字数预算（重要）：目标成片约 {dur_label}（{target_duration_sec} 秒）。全片所有分镜 `lines[].text` 的总字数必须达到 {min_chars}~{max_chars} 字！请规划 {scene_count} 个分镜（6 个视觉组件可以按不同章节反复搭配复用，例如多个 `AlgoStepBoardScene` / `BarDistributionScene` 分别呈现不同年代阶段与量化对比），每幕安排 {min_lines}~{max_lines} 句口播，每句 20~42 字、干脆有停顿感（hold 0.18~0.32s）。切忌偷懒只写几句短话导致视频不到目标时长！同时注意：尽量不要在口播或标题中硬写「今天用 X 分钟 / X 秒带你…」；如果确实提到视频时长，必须严格与本次目标时长「{dur_label}」一致，绝不可写成其他时长（例如目标 {dur_label} 时绝不能说成「五分钟」或「十分钟」）。
 3. 发音保真：展示字幕 text 里可以自然保留 `9.11`、`3.14`、`105.3%`；严禁在 `pronunciation_map` 或 `spoken` 中输出任何国际音标（IPA，如 `vaɪb`、`ˈkoʊdɪŋ`）！常见英文专有名词（如 `Vibe Coding`、`Copilot`、`Cursor`、`Agent`、`Claude`、`ChatGPT` 等）请直接保留在原句中交由双语 TTS 引擎自然朗读，仅需为易错缩写或特殊数字填简单读法（如 `"GPT-3": "G P T 三"`、`"BPE": "B P E"`）。
 4. 节点精确对齐：每条 cue 的 `match` 必须是该句实际读音文字中连续出现的子串！若无把握命中可少放节点。
-5. 组件 Props 贴合主题：使用 `ChatBugScene` 时，请同时填写贴合本集主题的 `codeFooterLeft`、`codeFooterRight`、`chatBadge`（如 `工作流对比`），非纠错对比时将 `q1Tag`、`q2Tag` 留空 `""` 并设 `q2Strike: false`，避免出现无关的测试/报错标签。
+5. 组件 Props 贴合主题：使用 `ChatBugScene` 时，请同时填写贴合本集主题的 `codeFooterLeft`、`codeFooterRight`、`chatBadge`（如 `工作流对比`），非纠错对比时将 `q1Tag`、`q2Tag` 留空 `""` 并设 `q2Strike: false`，避免出现无关的测试/报错标签；使用 `TakeawaySheetScene` 时，可用 `footerNote` 填写一句收束金句（或留空 `""`），严禁输出 `nextEpisode` 字段或任何「下集/下期预告」内容。
 
 可用的视觉组件（`component` 必须严格使用以下 6 个之一，可多幕复用）与 Props 格式：
 {_component_catalog_guide()}
@@ -511,6 +701,7 @@ def generate_script_from_prompt(
     eff_ctx = DEFAULT_TTS_CONTEXT if tts_context is None else tts_context
     ep_id = episode_id or _slugify_episode_id(clean_prompt, episode_number)
     budget = _plan_duration_budget(target_duration_sec, speech_rate)
+    dur_label = _format_duration_label(target_duration_sec)
 
     def _invoke_llm(msgs: list[dict[str, str]]) -> tuple[str, str]:
         if llm_fn is not None:
@@ -527,13 +718,14 @@ def generate_script_from_prompt(
                 f"系列名：{series_title}（第 {episode_number} 期）\n"
                 f"用户需求提示词：{clean_prompt}\n"
                 f"请严格按 {budget['scene_count']} 幕、总字数约 {budget['est_chars']} 字"
-                f"（目标约 {target_duration_sec} 秒）输出完整严格 JSON。"
+                f"（目标成片约 {dur_label} / {target_duration_sec} 秒）输出完整严格 JSON。"
+                "不要出现与目标时长不符的时长说法，结尾不要写下集预告。"
             ),
         },
     ]
 
     last_err: Exception | None = None
-    best_valid: tuple[ExplainerScript, dict[str, Any], float] | None = None
+    best_valid: tuple[ExplainerScript, dict[str, Any], tuple[bool, bool, float]] | None = None
     min_acceptable_sec = max(20.0, float(target_duration_sec) * 0.75)
 
     for attempt in range(3):
@@ -554,16 +746,31 @@ def generate_script_from_prompt(
             report = check_script(script)
             if report["ok"]:
                 est_sec = estimate_script_duration_sec(script)
-                if best_valid is None or est_sec > best_valid[2]:
-                    best_valid = (script, report, est_sec)
-                if est_sec >= min_acceptable_sec:
+                narrative_issues = _check_narrative_constraints(
+                    script, target_duration_sec=target_duration_sec
+                )
+                score = (not narrative_issues, est_sec >= min_acceptable_sec, est_sec)
+                if best_valid is None or score > best_valid[2]:
+                    best_valid = (script, report, score)
+                if est_sec >= min_acceptable_sec and not narrative_issues:
                     return script, report
-                actual_chars = sum(len(line.text) for sc in script.scenes for line in sc.lines)
+                feedback_parts: list[str] = []
+                if est_sec < min_acceptable_sec:
+                    actual_chars = sum(len(line.text) for sc in script.scenes for line in sc.lines)
+                    feedback_parts.append(
+                        f"你生成的剧本预估仅约 {est_sec:.0f} 秒（共 {len(script.scenes)} 幕 / {actual_chars} 字），"
+                        f"明显低于目标时长 {target_duration_sec} 秒（{dur_label}，期望约 {budget['est_chars']} 字、{budget['scene_count']} 幕）。"
+                        f"请大幅扩写背景演进、关键节点细节、案例对比与技术原理，扩充至约 {budget['scene_count']} 幕、"
+                        f"{int(budget['est_chars'] * 0.92)}~{int(budget['est_chars'] * 1.1)} 字"
+                    )
+                if narrative_issues:
+                    feedback_parts.append(
+                        "另外发现以下叙事约束问题，必须一并修正：\n- "
+                        + "\n- ".join(narrative_issues)
+                    )
                 feedback_msg = (
-                    f"你生成的剧本预估仅约 {est_sec:.0f} 秒（共 {len(script.scenes)} 幕 / {actual_chars} 字），"
-                    f"明显低于目标时长 {target_duration_sec} 秒（期望约 {budget['est_chars']} 字、{budget['scene_count']} 幕）。"
-                    f"请大幅扩写背景演进、关键节点细节、案例对比与技术原理，扩充至约 {budget['scene_count']} 幕、"
-                    f"{int(budget['est_chars'] * 0.92)}~{int(budget['est_chars'] * 1.1)} 字，保持每句 cues.match 精准匹配，仅输出完整严格 JSON。"
+                    "；".join(feedback_parts)
+                    + "。请保持每句 cues.match 精准匹配，仅输出完整严格 JSON。"
                 )
             else:
                 last_err = ValueError("；".join(report["errors"]))
@@ -582,6 +789,9 @@ def generate_script_from_prompt(
             messages.append({"role": "user", "content": feedback_msg})
 
     if best_valid is not None:
+        cleaned = _strip_trailing_next_episode_lines(best_valid[0])
+        if cleaned is not best_valid[0]:
+            return cleaned, check_script(cleaned)
         return best_valid[0], best_valid[1]
     raise RuntimeError(f"提示词生成脚本失败：{last_err}")
 
@@ -606,8 +816,9 @@ def revise_script_with_prompt(
             return llm_fn(msgs, max_tokens=eff_tokens)
         return llm_client.complete_json(msgs, max_tokens=eff_tokens, timeout=180.0)
 
+    dur_label = _format_duration_label(target_duration_sec) if target_duration_sec else ""
     dur_hint = (
-        f"并尽量把总节奏调整至约 {target_duration_sec} 秒。"
+        f"并尽量把总节奏调整至约 {dur_label}（{target_duration_sec} 秒）；如文本提及视频时长，必须与 {dur_label} 一致，不要误写成其他时长。"
         if target_duration_sec
         else "未提及改动的部分请保留高质量衔接。"
     )
@@ -615,7 +826,9 @@ def revise_script_with_prompt(
         "你是硬核科技科普动画剧本主笔。请根据修改指令改写下方已有剧本 JSON，"
         "严格保留相同的 JSON 结构（6 种已注册视觉组件，可按需多幕复用："
         + ", ".join(REGISTERED_COMPONENTS.keys())
-        + "；严禁输出 IPA 国际音标；确保每条 cue.match 准确出现在对应台词中）。仅输出修改后的完整严格 JSON。"
+        + "；严禁输出 IPA 国际音标；确保每条 cue.match 准确出现在对应台词中；"
+        "独立完结收尾，严禁在台词或 TakeawaySheetScene 中输出 nextEpisode 或「下集预告 / 下一集 / 下期…」）。"
+        "仅输出修改后的完整严格 JSON。"
     )
     user_msg = (
         f"修改指令：{clean_inst}\n{dur_hint}\n\n"
@@ -627,8 +840,10 @@ def revise_script_with_prompt(
     ]
 
     last_err: Exception | None = None
-    for attempt in range(2):
+    best_valid: tuple[ExplainerScript, dict[str, Any], tuple[bool]] | None = None
+    for attempt in range(3):
         raw_reply, _ = _invoke_llm(messages)
+        feedback_msg: str | None = None
         try:
             obj = _extract_json_object(raw_reply)
             updated = _sanitize_script_payload(
@@ -645,16 +860,32 @@ def revise_script_with_prompt(
             )
             report = check_script(updated)
             if report["ok"]:
-                return updated, report
-            last_err = ValueError("；".join(report["errors"]))
+                narrative_issues = _check_narrative_constraints(
+                    updated, target_duration_sec=target_duration_sec
+                )
+                score = (not narrative_issues,)
+                if best_valid is None or score > best_valid[2]:
+                    best_valid = (updated, report, score)
+                if not narrative_issues:
+                    return updated, report
+                last_err = ValueError("；".join(narrative_issues))
+                feedback_msg = (
+                    "发现以下叙事约束问题，请修复并仅输出完整严格 JSON：\n- "
+                    + "\n- ".join(narrative_issues)
+                )
+            else:
+                last_err = ValueError("；".join(report["errors"]))
+                feedback_msg = f"校验失败：{last_err}。请修复并仅输出完整严格 JSON。"
         except Exception as exc:
             last_err = exc
-        if attempt == 0:
+            feedback_msg = f"校验失败：{last_err}。请修复并仅输出完整严格 JSON。"
+        if attempt < 2 and feedback_msg:
             messages.append({"role": "assistant", "content": raw_reply})
-            messages.append(
-                {
-                    "role": "user",
-                    "content": f"校验失败：{last_err}。请修复并仅输出完整严格 JSON。",
-                }
-            )
+            messages.append({"role": "user", "content": feedback_msg})
+
+    if best_valid is not None:
+        cleaned = _strip_trailing_next_episode_lines(best_valid[0])
+        if cleaned is not best_valid[0]:
+            return cleaned, check_script(cleaned)
+        return best_valid[0], best_valid[1]
     raise RuntimeError(f"提示词改写脚本失败：{last_err}")

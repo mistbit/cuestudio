@@ -1313,6 +1313,142 @@ class ExplainerPlannerTests(unittest.TestCase):
         self.assertEqual(script.title, "扩写后长稿")
         self.assertEqual(len(script.scenes), 5)
 
+    def test_duration_mismatch_and_next_episode_guardrails(self) -> None:
+        from explainer.planner import _check_narrative_constraints
+
+        def make_long_body(
+            opening_line: str,
+            closing_lines: list[str],
+            *,
+            include_next_episode: bool = False,
+        ) -> dict[str, object]:
+            filler_lines = [
+                {
+                    "id": f"f_{idx}",
+                    "text": (
+                        f"在第 {idx} 步拆解中，我们把注意力矩阵乘法、词嵌入向量缩放、"
+                        "梯度更新和显存流水线的工程边界逐层展开讲解清楚。"
+                    ),
+                    "hold": 0.25,
+                    "cues": [],
+                }
+                for idx in range(1, 13)
+            ]
+            takeaway_props: dict[str, object] = {
+                "headline": "带走这三条直觉",
+                "cards": [{"title": "看懂输入", "body": "从表示层抓起"}],
+            }
+            if include_next_episode:
+                takeaway_props["nextEpisode"] = "下集预告：注意力的计算复杂度"
+            return {
+                "title": "从零手搓大模型核心原理",
+                "cover_headline": "手搓大模型",
+                "cover_highlight": "大模型",
+                "scenes": [
+                    {
+                        "id": "s01_hook",
+                        "component": "ChatBugScene",
+                        "chapter": "01 · 痛点引入",
+                        "title": "为什么大家都想手搓模型",
+                        "lines": [
+                            {"id": "l1", "text": opening_line, "hold": 0.25, "cues": []},
+                            *filler_lines[:6],
+                        ],
+                    },
+                    {
+                        "id": "s02_body",
+                        "component": "AlgoStepBoardScene",
+                        "chapter": "02 · 机制拆解",
+                        "title": "核心模块",
+                        "props": {"steps": [{"title": "第一步：向量化"}]},
+                        "lines": filler_lines[6:],
+                    },
+                    {
+                        "id": "s03_takeaway",
+                        "component": "TakeawaySheetScene",
+                        "chapter": "03 · 总结",
+                        "title": "带走三条直觉",
+                        "props": takeaway_props,
+                        "lines": [
+                            {"id": f"c_{i}", "text": txt, "hold": 0.25, "cues": []}
+                            for i, txt in enumerate(closing_lines, start=1)
+                        ],
+                    },
+                ],
+            }
+
+        # Case 1: Duration mismatch triggers retry & repair
+        bad_dur = make_long_body(
+            "今天用五分钟，拆开这门课的骨架，看它到底在教什么硬功夫。",
+            ["记住这三条工程直觉，遇到系统瓶颈就不会再盲目调参。"],
+        )
+        good_dur = make_long_body(
+            "今天用两分钟，拆开这门课的骨架，看它到底在教什么硬功夫。",
+            ["记住这三条工程直觉，遇到系统瓶颈就不会再盲目调参。"],
+        )
+        calls1: list[list[dict[str, str]]] = []
+
+        def dur_llm(messages, *, max_tokens=4096):
+            del max_tokens
+            calls1.append(list(messages))
+            reply = bad_dur if len(calls1) == 1 else good_dur
+            return json.dumps(reply, ensure_ascii=False), "mock-gpt"
+
+        script1, rep1 = generate_script_from_prompt(
+            "Explain CS336",
+            target_duration_sec=120,
+            llm_fn=dur_llm,
+        )
+        self.assertTrue(rep1["ok"], rep1["errors"])
+        self.assertEqual(len(calls1), 2)
+        self.assertIn("五分钟", calls1[1][-1]["content"])
+        self.assertIn("2 分钟", calls1[1][-1]["content"])
+        self.assertIn("两分钟", script1.scenes[0].lines[0].text)
+
+        # Case 2: No false positives on factual timing & matching duration
+        factual_script = ExplainerScript.model_validate(
+            {
+                **make_long_body(
+                    "今天用两分钟拆解这个原理，当年模型训练只花了 5 分钟就收敛了。",
+                    ["理解底层代价，才能做出更稳定的工程权衡。"],
+                ),
+                "episode_id": "test-factual-timing",
+            }
+        )
+        self.assertEqual(
+            _check_narrative_constraints(factual_script, target_duration_sec=120),
+            [],
+        )
+
+        # Case 3: nextEpisode prop stripped, retry triggered, fallback removes stubborn trailing teaser line
+        stubborn_teaser = make_long_body(
+            "今天我们一起拆开这门课的骨架，看它到底在教什么硬功夫。",
+            [
+                "记住这三条工程直觉，下次排查模型瓶颈就更有把握。",
+                "下集我们拆注意力复杂度，看看为什么长上下文这么贵。",
+            ],
+            include_next_episode=True,
+        )
+        calls3: list[list[dict[str, str]]] = []
+
+        def teaser_llm(messages, *, max_tokens=4096):
+            del max_tokens
+            calls3.append(list(messages))
+            return json.dumps(stubborn_teaser, ensure_ascii=False), "mock-gpt"
+
+        script3, rep3 = generate_script_from_prompt(
+            "Explain CS336",
+            target_duration_sec=120,
+            llm_fn=teaser_llm,
+        )
+        self.assertTrue(rep3["ok"], rep3["errors"])
+        self.assertEqual(len(calls3), 3)
+        self.assertIn("下集预告", calls3[1][-1]["content"])
+        takeaway_scene = script3.scenes[-1]
+        self.assertNotIn("nextEpisode", takeaway_scene.props)
+        self.assertEqual(len(takeaway_scene.lines), 1)
+        self.assertNotIn("下集", takeaway_scene.lines[-1].text)
+
 
 if __name__ == "__main__":
     unittest.main()

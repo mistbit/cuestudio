@@ -313,11 +313,11 @@ def _default_starter_script(req: CreateEpisodeRequest) -> dict[str, Any]:
                 "lines": [
                     {
                         "id": "l1",
-                        "text": "今天我们花两分钟，彻底拆解这个问题背后的核心原理。",
+                        "text": "今天我们一起，彻底拆解这个问题背后的核心原理。",
                         "direction": "",
                         "hold": 0.22,
                         "cues": [
-                            {"id": "highlight_letters", "match": "两分钟", "sfx": "wood_tick"},
+                            {"id": "highlight_letters", "match": "拆解", "sfx": "wood_tick"},
                             {"id": "open_cover", "match": "核心原理", "sfx": "chime"},
                         ],
                     }
