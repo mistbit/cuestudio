@@ -571,6 +571,21 @@ export interface ExplainerComponentMeta {
   default_props: Record<string, unknown>;
 }
 
+export type ExplainerSeriesKind = "general" | "github_repo";
+
+export interface ExplainerSeries {
+  id: string;
+  title: string;
+  kind: ExplainerSeriesKind;
+  accent: string;
+  description: string;
+  default_duration_sec: number;
+  default_speaker: string;
+  builtin: boolean;
+  episodes_count?: number;
+  active_jobs_count?: number;
+}
+
 export interface ExplainerMeta {
   components: Record<string, ExplainerComponentMeta>;
   sfx_list: { id: string; label: string }[];
@@ -615,6 +630,20 @@ export interface ExplainerScene {
   tail_out: number;
 }
 
+export interface SourceRepoMeta {
+  url: string;
+  full_name: string;
+  description: string;
+  stars: number;
+  forks: number;
+  language: string;
+  license: string;
+  homepage: string;
+  latest_release: string;
+  topics: string[];
+  captured_at: string;
+}
+
 export interface ExplainerScript {
   episode_id: string;
   series_title: string;
@@ -634,6 +663,7 @@ export interface ExplainerScript {
   bgm_gain: number;
   bgm_path: string | null;
   pronunciation_map: Record<string, string>;
+  source_repo?: SourceRepoMeta | null;
   scenes: ExplainerScene[];
 }
 
@@ -670,6 +700,7 @@ export interface ExplainerEpisodeSummary {
   lines_count: number;
   duration_sec: number | null;
   updated_at: string;
+  source_repo?: SourceRepoMeta | null;
   assets: ExplainerAssets;
 }
 

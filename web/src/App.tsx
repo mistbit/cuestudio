@@ -3,6 +3,7 @@ import { useStudio } from "./context/StudioContext";
 import { EnvironmentView } from "./components/environment/EnvironmentView";
 import { ExplainerBilibiliDrawer } from "./components/explainer/ExplainerBilibiliDrawer";
 import { ExplainerCreateModal } from "./components/explainer/ExplainerCreateModal";
+import { ExplainerSeriesModal } from "./components/explainer/ExplainerSeriesModal";
 import { ExplainerView } from "./components/explainer/ExplainerView";
 import { CommandPalette } from "./components/layout/CommandPalette";
 import { GlobalTasksDrawer } from "./components/layout/GlobalTasksDrawer";
@@ -89,6 +90,7 @@ export function App() {
 
       {/* Explainer Overlays */}
       <ExplainerCreateModal />
+      <ExplainerSeriesModal />
       <ExplainerBilibiliDrawer />
 
       {/* Confirm & Toast */}

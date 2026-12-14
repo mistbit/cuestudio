@@ -24,9 +24,11 @@ function renderHighlightedHeadline(headline: string, highlight: string): React.R
 export function ExplainerVoiceCover() {
   const {
     explainerMeta,
+    explainerSeries,
     explainerDetail,
     explainerScript,
     explainerDirty,
+    openExplainerSeriesModal,
     updateExplainerScript,
     saveExplainerScript,
     trackExplainerJob,
@@ -61,6 +63,24 @@ export function ExplainerVoiceCover() {
   const glossaryEntries = Object.entries(explainerScript.pronunciation_map || {});
   const headline = explainerScript.cover_headline || explainerScript.title;
   const badge = explainerScript.cover_badge || explainerScript.series_title;
+  const matchedSeries = explainerSeries.find(
+    (s) => s.title.trim() === (explainerScript.series_title || "").trim(),
+  );
+  const seriesOptions = matchedSeries
+    ? explainerSeries
+    : [
+        ...explainerSeries,
+        {
+          id: "__legacy__",
+          title: explainerScript.series_title,
+          kind: "general" as const,
+          accent: "#007aff",
+          description: "",
+          default_duration_sec: 180,
+          default_speaker: "",
+          builtin: false,
+        },
+      ];
 
   const handleAudition = async () => {
     if (auditioning) return;
@@ -158,17 +178,34 @@ export function ExplainerVoiceCover() {
               className="apple-input w-full"
             />
           </Field>
-          <Field label="系列名">
-            <input
-              value={explainerScript.series_title}
-              onChange={(e) =>
-                updateExplainerScript(
-                  (prev) => ({ ...prev, series_title: e.target.value }),
-                  false,
-                )
-              }
-              className="apple-input w-full"
-            />
+          <Field label="所属栏目">
+            <div className="flex items-center gap-2">
+              <select
+                value={explainerScript.series_title}
+                onChange={(e) =>
+                  updateExplainerScript(
+                    (prev) => ({ ...prev, series_title: e.target.value }),
+                    false,
+                  )
+                }
+                className="apple-input flex-1"
+              >
+                {seriesOptions.map((s) => (
+                  <option key={s.id} value={s.title}>
+                    {s.title}
+                  </option>
+                ))}
+              </select>
+              {matchedSeries && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => openExplainerSeriesModal(matchedSeries)}
+                >
+                  编辑栏目
+                </Button>
+              )}
+            </div>
           </Field>
           <div className="grid grid-cols-2 gap-2">
             <Field label="封面角标">

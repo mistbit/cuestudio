@@ -101,7 +101,76 @@ def compute_studio_source_digest(studio_dir: Path | None = None) -> str:
     return hasher.hexdigest()[:16]
 
 
-def build_scene_render_props(timeline: dict[str, Any], scene_index: int) -> dict[str, Any]:
+_ALLOWED_MEDIA_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
+
+
+def _resolve_public_media_file(
+    rel_path: str, *, studio_dir: Path | None = None
+) -> Path | None:
+    clean = str(rel_path or "").strip().replace("\\", "/")
+    if not clean or clean.startswith("/"):
+        return None
+    parts = Path(clean).parts
+    if any(p in ("", ".", "..") or p.startswith(".") for p in parts):
+        return None
+    public_root = ((studio_dir or STUDIO_DIR) / "public").resolve()
+    candidate = (public_root / clean).resolve()
+    if not candidate.is_relative_to(public_root):
+        return None
+    return candidate if candidate.is_file() else None
+
+
+def sync_episode_media_to_studio(
+    out_dir: Path,
+    episode_id: str,
+    *,
+    studio_dir: Path | None = None,
+) -> dict[str, str]:
+    """Copy episode media images to `explainer_studio/public/episode_media/<episode_id>`."""
+    clean_id = str(episode_id or "").strip()
+    if not clean_id or "/" in clean_id or "\\" in clean_id or clean_id in (".", ".."):
+        return {}
+    src_dir = (Path(out_dir) / "media").resolve()
+    dest_dir = ((studio_dir or STUDIO_DIR) / "public" / "episode_media" / clean_id).resolve()
+
+    if not src_dir.is_dir():
+        if dest_dir.is_dir():
+            for existing in list(dest_dir.iterdir()):
+                if existing.is_file():
+                    existing.unlink(missing_ok=True)
+        return {}
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    active_files: set[str] = set()
+    digests: dict[str, str] = {}
+
+    for src_file in sorted(src_dir.iterdir()):
+        if not src_file.is_file() or src_file.suffix.lower() not in _ALLOWED_MEDIA_EXTS:
+            continue
+        active_files.add(src_file.name)
+        dest_file = dest_dir / src_file.name
+        raw = src_file.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()[:16]
+        if not dest_file.is_file() or hashlib.sha256(dest_file.read_bytes()).hexdigest()[:16] != digest:
+            with tempfile.TemporaryDirectory(dir=dest_dir) as tmp:
+                tmp_file = Path(tmp) / src_file.name
+                tmp_file.write_bytes(raw)
+                tmp_file.replace(dest_file)
+        digests[f"episode_media/{clean_id}/{src_file.name}"] = digest
+
+    for existing in list(dest_dir.iterdir()):
+        if existing.is_file() and existing.name not in active_files:
+            existing.unlink(missing_ok=True)
+
+    return digests
+
+
+def build_scene_render_props(
+    timeline: dict[str, Any],
+    scene_index: int,
+    *,
+    studio_dir: Path | None = None,
+) -> dict[str, Any]:
     """Build cache-invariant single-scene input props (`ExplainerSceneInputProps`).
 
     All frame numbers inside lines and captions are shifted relative to `scene.start_frame`,
@@ -140,6 +209,12 @@ def build_scene_render_props(timeline: dict[str, Any], scene_index: int) -> dict
         )
 
     cues_local = dict(scene.get("cues") or {})
+    scene_props = dict(scene.get("props") or {})
+    raw_img = scene_props.get("imageFile")
+    if isinstance(raw_img, str) and raw_img.strip():
+        resolved_img = _resolve_public_media_file(raw_img, studio_dir=studio_dir)
+        scene_props["imageFile"] = raw_img.strip().replace("\\", "/") if resolved_img else ""
+
     scene_local = {
         "id": scene["id"],
         "component": scene["component"],
@@ -147,7 +222,7 @@ def build_scene_render_props(timeline: dict[str, Any], scene_index: int) -> dict
         "chapter_index": int(scene.get("chapter_index") or 0),
         "title": str(scene.get("title") or ""),
         "subtitle": str(scene.get("subtitle") or ""),
-        "props": dict(scene.get("props") or {}),
+        "props": scene_props,
         "start_frame": 0,
         "end_frame": dur,
         "duration_frames": dur,
@@ -175,13 +250,22 @@ def scene_cache_hash(
     scene_index: int,
     *,
     studio_digest: str | None = None,
+    studio_dir: Path | None = None,
 ) -> str:
     """Compute a deterministic hash for one scene, invariant to sibling scene timings."""
-    digest = studio_digest if studio_digest is not None else compute_studio_source_digest()
+    digest = studio_digest if studio_digest is not None else compute_studio_source_digest(studio_dir=studio_dir)
+    scene_props = build_scene_render_props(timeline, scene_index, studio_dir=studio_dir)
+    media_digest = ""
+    img_rel = str((scene_props.get("scene") or {}).get("props", {}).get("imageFile") or "").strip()
+    if img_rel:
+        img_file = _resolve_public_media_file(img_rel, studio_dir=studio_dir)
+        if img_file is not None:
+            media_digest = hashlib.sha256(img_file.read_bytes()).hexdigest()[:16]
     payload = {
         "version": "explainer-scene-v1",
         "studio": digest,
-        "scene_props": build_scene_render_props(timeline, scene_index),
+        "media_digest": media_digest,
+        "scene_props": scene_props,
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
@@ -206,6 +290,14 @@ def cover_cache_hash(
         ),
         {},
     )
+    repo_hero_props = next(
+        (
+            s.get("props")
+            for s in scenes
+            if s.get("component") == "RepoHeroScene" and isinstance(s.get("props"), dict)
+        ),
+        {},
+    )
     scene_summaries = [
         {
             "id": s.get("id"),
@@ -217,7 +309,7 @@ def cover_cache_hash(
         for s in scenes
     ]
     payload = {
-        "version": "explainer-cover-v2",
+        "version": "explainer-cover-v3",
         "studio": digest,
         "series_title": timeline.get("series_title"),
         "episode_number": timeline.get("episode_number"),
@@ -234,6 +326,8 @@ def cover_cache_hash(
         "decimalNote": (token_source or {}).get("decimalNote"),
         "tokens": (token_source or {}).get("tokens"),
         "tokenIds": (token_source or {}).get("tokenIds"),
+        "source_repo": timeline.get("source_repo"),
+        "repo_hero_highlights": (repo_hero_props or {}).get("highlights"),
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
@@ -510,7 +604,7 @@ def _render_single_scene_mp4(
     studio_dir: Path | None = None,
     log_fn: Callable[[str], None] | None = None,
 ) -> None:
-    scene_props = build_scene_render_props(timeline, scene_index)
+    scene_props = build_scene_render_props(timeline, scene_index, studio_dir=studio_dir)
     dest_mp4.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest_mp4.parent) as tmp:
         tmp_dir = Path(tmp)
@@ -572,6 +666,7 @@ def render_episode_incremental(
 
     fps = float(timeline.get("fps") or 30)
     sync_studio_preview_audio(master_wav, studio_dir=studio_dir)
+    sync_episode_media_to_studio(target_dir, str(timeline["episode_id"]), studio_dir=studio_dir)
     studio_digest = compute_studio_source_digest(studio_dir=studio_dir)
 
     if only_scenes:
@@ -600,7 +695,7 @@ def render_episode_incremental(
                         "total": total_sel,
                     }
                 )
-            s_hash = scene_cache_hash(timeline, idx, studio_digest=studio_digest)
+            s_hash = scene_cache_hash(timeline, idx, studio_digest=studio_digest, studio_dir=studio_dir)
             cached_clip = cache_dir / f"{sid}_{s_hash}.mp4"
             if force or not cached_clip.is_file() or cached_clip.stat().st_size <= 1024:
                 _emit_log(f"  [ScenePreview] 渲染分镜 {sid} ({done_sel}/{total_sel})...", on_log)
@@ -647,7 +742,7 @@ def render_episode_incremental(
 
     for idx, scene in enumerate(scenes):
         sid = str(scene["id"])
-        s_hash = scene_cache_hash(timeline, idx, studio_digest=studio_digest)
+        s_hash = scene_cache_hash(timeline, idx, studio_digest=studio_digest, studio_dir=studio_dir)
         cached_clip = cache_dir / f"{sid}_{s_hash}.mp4"
         active_cache_names.add(cached_clip.name)
 

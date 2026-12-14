@@ -120,6 +120,119 @@ REGISTERED_COMPONENTS: dict[str, dict[str, Any]] = {
             ],
         },
     },
+    "RepoHeroScene": {
+        "label": "开源项目名片亮相",
+        "description": "展示 GitHub 仓库 owner/repo、Star/Fork 数据、一句话定位与核心亮点标签。",
+        "default_cues": ["show_repo", "count_stars", "show_tags", "stamp_verdict"],
+        "default_props": {
+            "fullName": "owner/repo",
+            "tagline": "一句话讲清楚这个项目解决什么核心问题",
+            "language": "Python",
+            "languageRatio": "82%",
+            "license": "MIT",
+            "stars": 12400,
+            "forks": 980,
+            "latestRelease": "v1.0.0",
+            "highlights": ["本地优先", "零配置上手", "高吞吐架构"],
+            "hookBadge": "GITHUB 开源拆解",
+            "verdictStamp": "3 分钟看懂",
+        },
+    },
+    "MediaShowcaseScene": {
+        "label": "真机界面与截图展示",
+        "description": "浏览器外框展示真实仓库首页、架构图或 README 效果截图，支持焦点缩放与旁白批注。",
+        "default_cues": ["show_media", "focus_detail", "callout_note"],
+        "default_props": {
+            "badge": "LIVE CAPTURE · 真实界面",
+            "imageFile": "",
+            "browserUrl": "https://github.com/owner/repo",
+            "caption": "仓库真实运行效果与界面总览",
+            "calloutTitle": "核心交互亮点",
+            "calloutBody": "开箱即用的本地界面与清晰数据流，显著降低首次使用门槛。",
+            "focusRegion": {"x": 50, "y": 42, "scale": 1.16},
+            "fallbackBullets": [
+                "模块化仓库结构，核心逻辑与配置完全解耦",
+                "提供开箱即用的 CLI 与可视化工作台入口",
+                "内建完整测试与持续集成工作流",
+            ],
+        },
+    },
+    "TerminalDemoScene": {
+        "label": "终端实操与快速上手",
+        "description": "暗黑终端逐条敲入安装与运行命令，并配合右侧手记要点卡片演示真实输出结果。",
+        "default_cues": ["cmd_1", "cmd_2", "cmd_3", "demo_done"],
+        "default_props": {
+            "badge": "QUICK START · 30 秒上手",
+            "shellTitle": "zsh · ~/workspace",
+            "commands": [
+                {
+                    "cue": "cmd_1",
+                    "prompt": "$",
+                    "cmd": "git clone https://github.com/owner/repo.git",
+                    "output": ["Cloning into 'repo'... done."],
+                    "note": "拉取项目源码到本地工作区",
+                },
+                {
+                    "cue": "cmd_2",
+                    "prompt": "$",
+                    "cmd": "cd repo && uv sync",
+                    "output": ["Resolved dependencies in 1.4s"],
+                    "note": "一键安装隔离依赖环境",
+                },
+                {
+                    "cue": "cmd_3",
+                    "prompt": "$",
+                    "cmd": "./run --demo",
+                    "output": ["✓ Ready at http://127.0.0.1:8000"],
+                    "note": "启动本地演示验证效果",
+                },
+            ],
+            "sideTitle": "极速上手三步曲",
+            "sidePoints": [
+                "依赖全部隔离在本地目录，不污染系统环境",
+                "支持离线或轻量配置直接跑通基础演示",
+            ],
+            "stampText": "30s RUNNABLE",
+        },
+    },
+    "CompareMatrixScene": {
+        "label": "竞品对比与真实局限",
+        "description": "两列横向对比矩阵与诚实的工程局限提示框，帮助观众判断项目适用边界。",
+        "default_cues": ["row_1", "row_2", "row_3", "caveat_show"],
+        "default_props": {
+            "badge": "COMPARE · 选型对比",
+            "leftLabel": "本项目方案",
+            "rightLabel": "传统方案",
+            "rows": [
+                {
+                    "cue": "row_1",
+                    "dimension": "部署复杂度",
+                    "left": "单命令本地启动",
+                    "right": "多服务手工拼接",
+                    "winner": "left",
+                },
+                {
+                    "cue": "row_2",
+                    "dimension": "可定制性",
+                    "left": "源码透明可二次开发",
+                    "right": "黑盒托管受限多",
+                    "winner": "left",
+                },
+                {
+                    "cue": "row_3",
+                    "dimension": "生态成熟度",
+                    "left": "社区快速迭代中",
+                    "right": "长期存量插件丰富",
+                    "winner": "right",
+                },
+            ],
+            "caveatTitle": "真实局限与注意事项",
+            "caveatPoints": [
+                "高速迭代期配置项可能随版本调整，升级前建议核对更新日志",
+                "复杂生产场景仍需结合自身鉴权与监控体系做二次集成",
+            ],
+        },
+    },
 }
 
 
@@ -208,6 +321,56 @@ def validate_scene_props(component: str, props: dict[str, Any]) -> list[str]:
                     errors.append(
                         f"TakeawaySheetScene.props.cards[{idx}] 缺少非空 title 字段。"
                     )
+    elif component == "RepoHeroScene":
+        full_name = props.get("fullName")
+        if full_name is not None and (not isinstance(full_name, str) or not full_name.strip()):
+            errors.append("RepoHeroScene.props.fullName 必须是非空字符串。")
+        for num_key in ("stars", "forks"):
+            val = props.get(num_key)
+            if val is not None and (not isinstance(val, (int, float)) or isinstance(val, bool)):
+                errors.append(f"RepoHeroScene.props.{num_key} 必须是数字。")
+        highlights = props.get("highlights")
+        if highlights is not None and (
+            not isinstance(highlights, list) or not all(isinstance(h, str) for h in highlights)
+        ):
+            errors.append("RepoHeroScene.props.highlights 必须是字符串数组。")
+    elif component == "MediaShowcaseScene":
+        image_file = props.get("imageFile")
+        if image_file is not None:
+            if not isinstance(image_file, str):
+                errors.append("MediaShowcaseScene.props.imageFile 必须是字符串。")
+            else:
+                norm_img = image_file.strip().replace("\\", "/")
+                if norm_img.startswith("/") or ".." in Path(norm_img).parts:
+                    errors.append("MediaShowcaseScene.props.imageFile 不能包含越界或绝对路径。")
+        bullets = props.get("fallbackBullets")
+        if bullets is not None and (
+            not isinstance(bullets, list) or not all(isinstance(b, str) for b in bullets)
+        ):
+            errors.append("MediaShowcaseScene.props.fallbackBullets 必须是字符串数组。")
+        focus_region = props.get("focusRegion")
+        if focus_region is not None and not isinstance(focus_region, dict):
+            errors.append("MediaShowcaseScene.props.focusRegion 必须是对象。")
+    elif component == "TerminalDemoScene":
+        commands = props.get("commands")
+        if not isinstance(commands, list) or not commands:
+            errors.append("TerminalDemoScene.props.commands 必须是非空对象数组。")
+        else:
+            for idx, item in enumerate(commands):
+                if not isinstance(item, dict) or not str(item.get("cmd") or "").strip():
+                    errors.append(
+                        f"TerminalDemoScene.props.commands[{idx}] 缺少非空 cmd 字段。"
+                    )
+    elif component == "CompareMatrixScene":
+        rows = props.get("rows")
+        if not isinstance(rows, list) or not rows:
+            errors.append("CompareMatrixScene.props.rows 必须是非空对象数组。")
+        else:
+            for idx, row in enumerate(rows):
+                if not isinstance(row, dict) or not str(row.get("dimension") or "").strip():
+                    errors.append(
+                        f"CompareMatrixScene.props.rows[{idx}] 缺少非空 dimension 字段。"
+                    )
     return errors
 
 
@@ -264,6 +427,24 @@ class SceneSpec(BaseModel):
         return self
 
 
+class SourceRepoMeta(BaseModel):
+    """Verified GitHub repository metadata attached to GitHub explainer episodes."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    url: str = Field(min_length=1)
+    full_name: str = Field(min_length=1)
+    description: str = ""
+    stars: int = Field(default=0, ge=0)
+    forks: int = Field(default=0, ge=0)
+    language: str = ""
+    license: str = ""
+    homepage: str = ""
+    latest_release: str = ""
+    topics: list[str] = Field(default_factory=list)
+    captured_at: str = ""
+
+
 class ExplainerScript(BaseModel):
     """Root episode specification for the warm-white editorial explainer pipeline."""
 
@@ -287,6 +468,7 @@ class ExplainerScript(BaseModel):
     bgm_gain: float = Field(default=0.22, ge=0.0, le=0.60)
     bgm_path: str | None = None
     pronunciation_map: dict[str, str] = Field(default_factory=dict)
+    source_repo: SourceRepoMeta | None = None
     scenes: list[SceneSpec] = Field(min_length=1)
 
     @model_validator(mode="after")

@@ -33,7 +33,14 @@ from explainer.bilibili import (
     publish_explainer_to_bilibili,
     save_bilibili_config,
 )
+from explainer.github_ingest import (
+    extract_github_repo_from_text,
+    fetch_github_dossier,
+    parse_github_repo_url,
+)
 from explainer.planner import (
+    DEFAULT_GITHUB_SERIES_TITLE,
+    generate_github_repo_script,
     generate_script_from_prompt,
     llm_status,
     next_episode_slot,
@@ -48,6 +55,13 @@ from explainer.providers import (
 )
 from explainer.render import render_episode_incremental
 from explainer.schema import REGISTERED_COMPONENTS, ExplainerScript, load_script
+from explainer.series import (
+    create_series,
+    delete_series,
+    find_series,
+    load_series_catalog,
+    update_series,
+)
 from explainer.sfx import SUPPORTED_SFX
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -230,6 +244,7 @@ def _build_episode_summary(
         "lines_count": sum(len(s.lines) for s in script.scenes),
         "duration_sec": duration_sec,
         "updated_at": mtime_iso,
+        "source_repo": script.source_repo.model_dump() if script.source_repo else None,
         "assets": assets,
     }
 
@@ -270,14 +285,36 @@ class BuildRequest(BaseModel):
 
 
 class GenerateEpisodeRequest(BaseModel):
-    prompt: str = Field(min_length=2, max_length=2000)
+    prompt: str = Field(default="", max_length=2000)
     mode: Literal["new", "revise"] = "new"
     episode_id: str | None = None
-    series_title: str = Field(default="AI 黑盒手记", min_length=1, max_length=64)
+    repo_url: str | None = None
+    series_id: str | None = None
+    series_title: str | None = Field(default=None, max_length=64)
     target_duration_sec: int = Field(default=60, ge=20, le=600)
     speaker: str | None = None
     tts_provider: Literal["volc", "mlx"] | None = None
+    capture_screenshot: bool = True
     auto_build: bool = True
+
+
+class CreateSeriesRequest(BaseModel):
+    id: str | None = None
+    title: str = Field(min_length=1, max_length=64)
+    kind: Literal["general", "github_repo"] = "general"
+    accent: str = Field(default="#007aff", pattern=r"^#[0-9a-fA-F]{6}$")
+    description: str = Field(default="", max_length=240)
+    default_duration_sec: int = Field(default=180, ge=20, le=600)
+    default_speaker: str = Field(default="", max_length=120)
+
+
+class UpdateSeriesRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=64)
+    kind: Literal["general", "github_repo"] | None = None
+    accent: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+    description: str | None = Field(default=None, max_length=240)
+    default_duration_sec: int | None = Field(default=None, ge=20, le=600)
+    default_speaker: str | None = Field(default=None, max_length=120)
 
 
 def _default_starter_script(req: CreateEpisodeRequest) -> dict[str, Any]:
@@ -411,7 +448,10 @@ class ExplainerJobManager:
     def slot_lock(self) -> threading.RLock:
         return self._lock
 
-    def active_episode_slots(self) -> tuple[set[str], set[int]]:
+    def active_episode_slots(
+        self, *, series_title: str | None = None
+    ) -> tuple[set[str], set[int]]:
+        target_series = series_title.strip() if series_title and series_title.strip() else None
         with self._lock:
             ids: set[str] = set()
             nums: set[int] = set()
@@ -421,8 +461,12 @@ class ExplainerJobManager:
                 eid = str(j.get("episode_id") or "").strip()
                 if eid:
                     ids.add(eid)
+                if target_series is not None:
+                    job_series = str(j.get("series_title") or "").strip()
+                    if job_series != target_series:
+                        continue
                 ep_num = str(j.get("episode_number") or "").strip()
-                m = re.search(r"\d+", ep_num) if ep_num else re.match(r"^ep(\d+)", eid, re.I)
+                m = re.search(r"\d+", ep_num) if ep_num else re.match(r"^(?:ep|gh)(\d+)", eid, re.I)
                 if m:
                     nums.add(int(m.group(0)))
             return ids, nums
@@ -565,8 +609,7 @@ def build_explainer_router(
             "llm": llm_status(),
         }
 
-    @router.get("/api/explainer/episodes")
-    def list_episodes() -> dict[str, Any]:
+    def _scan_episode_summaries() -> list[dict[str, Any]]:
         ep_dir.mkdir(parents=True, exist_ok=True)
         items: list[dict[str, Any]] = []
         for path in sorted(ep_dir.glob("*.json")):
@@ -575,7 +618,96 @@ def build_explainer_router(
                 items.append(_build_episode_summary(path, script, out_dir))
             except Exception:
                 continue
-        return {"episodes": items, "jobs": jobs.list_jobs()[:12]}
+        return items
+
+    def _serialize_series_list(
+        episodes_list: list[dict[str, Any]] | None = None,
+        jobs_list: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        eps = episodes_list if episodes_list is not None else _scan_episode_summaries()
+        jbs = jobs_list if jobs_list is not None else jobs.list_jobs()
+        ep_counts: dict[str, int] = {}
+        for ep in eps:
+            st = str(ep.get("series_title") or "").strip()
+            if st:
+                ep_counts[st] = ep_counts.get(st, 0) + 1
+        active_counts: dict[str, int] = {}
+        for j in jbs:
+            if j.get("state") in ("queued", "running"):
+                st = str(j.get("series_title") or "").strip()
+                if st:
+                    active_counts[st] = active_counts.get(st, 0) + 1
+        catalog = load_series_catalog(ep_dir, out_dir)
+        out: list[dict[str, Any]] = []
+        for s in catalog:
+            st = s.title.strip()
+            out.append(
+                {
+                    **s.model_dump(),
+                    "episodes_count": ep_counts.get(st, 0),
+                    "active_jobs_count": active_counts.get(st, 0),
+                }
+            )
+        return out
+
+    @router.get("/api/explainer/series")
+    def list_series() -> dict[str, Any]:
+        return {"series": _serialize_series_list()}
+
+    @router.post("/api/explainer/series", status_code=201)
+    def create_explainer_series(body: CreateSeriesRequest) -> dict[str, Any]:
+        try:
+            created = create_series(ep_dir, out_dir, body.model_dump())
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        all_series = _serialize_series_list()
+        enriched = next((s for s in all_series if s["id"] == created.id), created.model_dump())
+        return {"series": enriched, "all_series": all_series}
+
+    @router.put("/api/explainer/series/{series_id}")
+    def update_explainer_series(series_id: str, body: UpdateSeriesRequest) -> dict[str, Any]:
+        try:
+            updated, updated_eps = update_series(
+                ep_dir, out_dir, series_id, body.model_dump(exclude_none=True)
+            )
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        all_series = _serialize_series_list()
+        enriched = next((s for s in all_series if s["id"] == updated.id), updated.model_dump())
+        return {
+            "series": enriched,
+            "updated_episodes": updated_eps,
+            "all_series": all_series,
+        }
+
+    @router.delete("/api/explainer/series/{series_id}")
+    def delete_explainer_series(series_id: str) -> dict[str, Any]:
+        active_titles = {
+            str(j.get("series_title") or "").strip()
+            for j in jobs.list_jobs()
+            if j.get("state") in ("queued", "running") and str(j.get("series_title") or "").strip()
+        }
+        try:
+            delete_series(
+                ep_dir, out_dir, series_id, active_series_titles=active_titles
+            )
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"deleted": series_id, "all_series": _serialize_series_list()}
+
+    @router.get("/api/explainer/episodes")
+    def list_episodes() -> dict[str, Any]:
+        items = _scan_episode_summaries()
+        recent_jobs = jobs.list_jobs()[:12]
+        return {
+            "episodes": items,
+            "jobs": recent_jobs,
+            "series": _serialize_series_list(items, recent_jobs),
+        }
 
     @router.post("/api/explainer/episodes", status_code=201)
     def create_episode(body: CreateEpisodeRequest) -> dict[str, Any]:
@@ -604,21 +736,80 @@ def build_explainer_router(
                 "尚未配置文稿大模型 API Key，请先到左侧「环境与维护 → 文稿大模型」或 .env 中配置。",
             )
         ep_dir.mkdir(parents=True, exist_ok=True)
+        gh_repo: tuple[str, str] | None = None
+        extra_instruction = body.prompt.strip()
+
+        target_series = None
+        if body.mode == "new":
+            if body.series_id and body.series_id.strip():
+                catalog = load_series_catalog(ep_dir, out_dir)
+                target_series = find_series(catalog, series_id=body.series_id)
+                if target_series is None:
+                    raise HTTPException(404, f"找不到栏目 '{body.series_id}'。")
+
+            if body.repo_url and body.repo_url.strip():
+                gh_repo = parse_github_repo_url(body.repo_url)
+                if gh_repo is None:
+                    raise HTTPException(
+                        422,
+                        "无法识别有效的 GitHub 仓库链接（示例：https://github.com/owner/repo）。",
+                    )
+            else:
+                detected = extract_github_repo_from_text(body.prompt)
+                if detected is not None:
+                    gh_repo = (detected[0], detected[1])
+                    extra_instruction = detected[2]
+
+            if target_series is not None and target_series.kind == "github_repo" and gh_repo is None:
+                raise HTTPException(
+                    422,
+                    f"「{target_series.title}」为 GitHub 开源拆解栏目，请粘贴有效的 GitHub 仓库链接。",
+                )
+            if gh_repo is None and len(body.prompt.strip()) < 2:
+                raise HTTPException(422, "请输入至少 2 个字符的视频提示词或 GitHub 仓库链接。")
+        elif len(body.prompt.strip()) < 2:
+            raise HTTPException(422, "请输入至少 2 个字符的修改指令。")
+
         with jobs.slot_lock():
             if body.mode == "revise":
                 if not body.episode_id:
                     raise HTTPException(422, "改写模式必须指定 target episode_id。")
                 target_id, script_path, existing_script = _load_or_404(body.episode_id)
                 ep_num = existing_script.episode_number
+                eff_series = existing_script.series_title
             else:
                 existing_script = None
-                reserved_ids, reserved_numbers = jobs.active_episode_slots()
-                auto_num, auto_id = next_episode_slot(
-                    ep_dir,
-                    body.prompt,
-                    reserved_ids=reserved_ids,
-                    reserved_numbers=reserved_numbers,
+                req_series = (
+                    target_series.title
+                    if target_series is not None
+                    else (body.series_title or "").strip()
                 )
+                if gh_repo is not None:
+                    eff_series = req_series or DEFAULT_GITHUB_SERIES_TITLE
+                    reserved_ids, reserved_numbers = jobs.active_episode_slots(
+                        series_title=eff_series
+                    )
+                    auto_num, auto_id = next_episode_slot(
+                        ep_dir,
+                        f"{gh_repo[0]} {gh_repo[1]}",
+                        series_title=eff_series,
+                        id_prefix="gh",
+                        reserved_ids=reserved_ids,
+                        reserved_numbers=reserved_numbers,
+                    )
+                else:
+                    eff_series = req_series or "AI 黑盒手记"
+                    scoped_series = None if eff_series == "AI 黑盒手记" else eff_series
+                    reserved_ids, reserved_numbers = jobs.active_episode_slots(
+                        series_title=scoped_series
+                    )
+                    auto_num, auto_id = next_episode_slot(
+                        ep_dir,
+                        body.prompt,
+                        series_title=scoped_series,
+                        reserved_ids=reserved_ids,
+                        reserved_numbers=reserved_numbers,
+                    )
                 ep_num = auto_num
                 target_id = (
                     _validate_episode_id(body.episode_id)
@@ -629,16 +820,19 @@ def build_explainer_router(
                     raise HTTPException(409, f"剧集 ID '{target_id}' 已存在。")
                 script_path = ep_dir / f"{target_id.replace('-', '_')}.json"
 
+            display_prompt = body.prompt.strip() or (
+                f"https://github.com/{gh_repo[0]}/{gh_repo[1]}" if gh_repo else ""
+            )
             job_meta = {
                 "mode": body.mode,
                 "episode_number": ep_num,
-                "series_title": (
-                    existing_script.series_title
+                "series_title": eff_series,
+                "title": (
+                    existing_script.title
                     if existing_script
-                    else body.series_title.strip()
+                    else (f"{gh_repo[0]}/{gh_repo[1]}" if gh_repo else "")
                 ),
-                "title": existing_script.title if existing_script else "",
-                "prompt": body.prompt.strip(),
+                "prompt": display_prompt,
                 "target_duration_sec": body.target_duration_sec,
                 "auto_build": body.auto_build,
                 "script_ready": body.mode == "revise",
@@ -646,18 +840,58 @@ def build_explainer_router(
             }
 
             def _work(log_fn: Any, set_progress: Any, update_meta: Any) -> dict[str, Any]:
-                set_progress(
-                    {"stage": "ai_plan", "current": 1, "total": 4 if body.auto_build else 1}
+                total_steps = (
+                    (5 if body.auto_build else 2)
+                    if gh_repo is not None
+                    else (4 if body.auto_build else 1)
                 )
+                step_cursor = 1
+                ep_out = out_dir / target_id
+
                 if body.mode == "revise":
                     assert existing_script is not None
+                    set_progress({"stage": "ai_plan", "current": 1, "total": total_steps})
                     log_fn(f"[AI] 根据提示词改写剧本 ({target_id})...")
                     script, report = revise_script_with_prompt(
                         existing_script,
                         body.prompt,
                         target_duration_sec=body.target_duration_sec,
                     )
+                elif gh_repo is not None:
+                    gh_owner, gh_repo_name = gh_repo
+                    set_progress(
+                        {"stage": "github_ingest", "current": step_cursor, "total": total_steps}
+                    )
+                    log_fn(f"[GitHub] 采集仓库事实档案与截图：{gh_owner}/{gh_repo_name}...")
+                    dossier = fetch_github_dossier(
+                        gh_owner,
+                        gh_repo_name,
+                        media_dir=ep_out / "media",
+                        episode_id=target_id,
+                        capture_screenshot=body.capture_screenshot,
+                        log_fn=log_fn,
+                    )
+                    step_cursor += 1
+                    set_progress(
+                        {"stage": "ai_plan", "current": step_cursor, "total": total_steps}
+                    )
+                    log_fn(
+                        f"[AI] 编排《{eff_series}》分镜与口播 ({target_id}, 目标 {body.target_duration_sec}s)..."
+                    )
+                    script, report = generate_github_repo_script(
+                        dossier,
+                        extra_instruction=extra_instruction,
+                        episode_id=target_id,
+                        episode_number=ep_num,
+                        series_title=eff_series,
+                        target_duration_sec=body.target_duration_sec,
+                        speaker=body.speaker,
+                        tts_provider=body.tts_provider or "volc",
+                    )
                 else:
+                    set_progress(
+                        {"stage": "ai_plan", "current": step_cursor, "total": total_steps}
+                    )
                     log_fn(
                         f"[AI] 根据提示词编排分镜与口播 ({target_id}, 目标 {body.target_duration_sec}s)..."
                     )
@@ -665,7 +899,7 @@ def build_explainer_router(
                         body.prompt,
                         episode_id=target_id,
                         episode_number=ep_num,
-                        series_title=body.series_title,
+                        series_title=eff_series,
                         target_duration_sec=body.target_duration_sec,
                         speaker=body.speaker,
                         tts_provider=body.tts_provider or "volc",
@@ -676,6 +910,9 @@ def build_explainer_router(
                         "title": script.title,
                         "episode_number": script.episode_number,
                         "series_title": script.series_title,
+                        "source_repo": (
+                            script.source_repo.model_dump() if script.source_repo else None
+                        ),
                         "script_ready": True,
                         "scenes_count": len(script.scenes),
                         "lines_count": sum(len(s.lines) for s in script.scenes),
@@ -685,18 +922,19 @@ def build_explainer_router(
                     f"  已保存剧本：{len(script.scenes)} 分镜 / {sum(len(s.lines) for s in script.scenes)} 句"
                 )
 
-                ep_out = out_dir / target_id
                 render_res: dict[str, Any] | None = None
                 if body.auto_build:
                     ep_out.mkdir(parents=True, exist_ok=True)
-                    set_progress({"stage": "tts", "current": 2, "total": 4})
+                    step_cursor += 1
+                    set_progress({"stage": "tts", "current": step_cursor, "total": total_steps})
                     log_fn("[1/4] 合成口播语音...")
                     wav_paths, eff_provider, eff_speaker = synthesize_script_lines(script)
                     log_fn(
                         f"  后端={eff_provider} | 音色={eff_speaker} | 句数={len(wav_paths)}"
                     )
 
-                    set_progress({"stage": "align", "current": 3, "total": 4})
+                    step_cursor += 1
+                    set_progress({"stage": "align", "current": step_cursor, "total": total_steps})
                     log_fn("[2/4] 词级对齐与立体声混音...")
                     timeline, timeline_path, master_wav = align_and_assemble(
                         script, wav_paths, ep_out, eff_speaker
@@ -711,7 +949,10 @@ def build_explainer_router(
                         f"  时间轴完成：{timeline['duration_sec']}s ({timeline['total_frames']} 帧)"
                     )
 
-                    set_progress({"stage": "render_scenes", "current": 4, "total": 4})
+                    step_cursor += 1
+                    set_progress(
+                        {"stage": "render_scenes", "current": step_cursor, "total": total_steps}
+                    )
                     log_fn("[3/4] Remotion 增量渲染成片...")
                     render_res = render_episode_incremental(
                         timeline,
@@ -1049,6 +1290,8 @@ def build_explainer_router(
             ".jpg": "image/jpeg",
             ".jpeg": "image/jpeg",
             ".png": "image/png",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
             ".json": "application/json; charset=utf-8",
         }
         media_type = ext_types.get(target.suffix.lower()) or mimetypes.guess_type(str(target))[0]

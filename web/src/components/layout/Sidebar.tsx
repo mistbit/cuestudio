@@ -6,6 +6,7 @@ import {
   Film,
   Keyboard,
   Moon,
+  Pencil,
   Plus,
   Sliders,
   Sparkles,
@@ -17,7 +18,6 @@ import { useStudio } from "../../context/StudioContext";
 import {
   formatExplainerJobBadge,
   getExplainerJobPercent,
-  groupSidebarItemsBySeries,
 } from "../../lib/explainer";
 import { cn } from "../../lib/format";
 import type { NewsViewId } from "../../lib/types";
@@ -39,8 +39,13 @@ export function Sidebar() {
     targets,
     tasks,
     switchChannel,
+    explainerSeries,
+    activeExplainerSeries,
+    explainerSeriesItems,
     explainerSidebarItems,
     explainerCurrentId,
+    switchExplainerSeries,
+    openExplainerSeriesModal,
     selectExplainerEpisode,
     dismissExplainerJob,
     triggerExplainerPrompt,
@@ -102,7 +107,6 @@ export function Sidebar() {
   const hasActiveExplainerJob = explainerSidebarItems.some((item) =>
     Boolean(item.active_job),
   );
-  const seriesGroups = groupSidebarItemsBySeries(explainerSidebarItems);
 
   const handleAction = (fn: () => Promise<unknown>) => {
     void fn()
@@ -329,10 +333,102 @@ export function Sidebar() {
             </div>
           ) : (
             <div id="sidebar-explainer-pane" className="flex flex-col gap-4">
+              {/* Top Section: Series Matrix (matches News Channels Matrix) */}
               <div>
                 <div className="flex items-center justify-between gap-2 px-3 pb-1.5">
                   <span className="text-[11px] font-semibold tracking-[0.04em] text-[var(--muted)] uppercase">
-                    剧集列表
+                    栏目矩阵
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openExplainerSeriesModal(null)}
+                    className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11.5px] font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-soft)]"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>新建</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-col gap-0.5" role="group" aria-label="栏目切换">
+                  {explainerSeries.map((series) => {
+                    const isCurrent = series.id === activeExplainerSeries.id;
+                    const busyCount = explainerSidebarItems.filter(
+                      (i) =>
+                        (i.series_title || "").trim() === series.title.trim() &&
+                        Boolean(i.active_job),
+                    ).length;
+                    const epCount = explainerSidebarItems.filter(
+                      (i) => (i.series_title || "").trim() === series.title.trim(),
+                    ).length;
+
+                    return (
+                      <div key={series.id} className="group relative flex items-center">
+                        <button
+                          type="button"
+                          aria-pressed={isCurrent && !isGlobalView}
+                          onClick={() => handleAction(() => switchExplainerSeries(series.id))}
+                          className={cn(
+                            "flex w-full items-center justify-between gap-2 rounded-[9px] px-3 py-[7px] text-left text-[13px] transition",
+                            isCurrent && !isGlobalView
+                              ? "bg-[var(--surface)] font-semibold text-[var(--ink)] shadow-[0_1px_3px_rgba(0,0,0,0.08),0_0_0_1px_var(--edge)] dark:bg-white/11"
+                              : isCurrent && isGlobalView
+                                ? "bg-black/[0.045] font-medium text-[var(--ink)] shadow-[inset_0_0_0_1px_var(--edge)] dark:bg-white/[0.06]"
+                                : "font-medium text-[var(--ink-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]",
+                          )}
+                        >
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              className="h-2 w-2 shrink-0 rounded-full ring-2 ring-black/5 dark:ring-white/10"
+                              style={{ background: series.accent || "#007aff" }}
+                            />
+                            <span className="truncate">{series.title}</span>
+                          </span>
+
+                          <span className="flex shrink-0 items-center gap-1 group-hover:pr-5">
+                            {busyCount > 0 ? (
+                              <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--accent)] px-1.5 text-[11px] leading-none font-semibold text-white">
+                                {busyCount}
+                              </span>
+                            ) : (
+                              <span className="font-[var(--mono)] text-[11px] text-[var(--muted)] tabular-nums">
+                                {epCount}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          title={`编辑栏目「${series.title}」`}
+                          aria-label={`编辑栏目「${series.title}」`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openExplainerSeriesModal(series);
+                          }}
+                          className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-[var(--muted)] opacity-0 transition group-hover:opacity-100 focus:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Bottom Section: Active Series Episodes */}
+              <div>
+                <div className="flex items-center justify-between gap-2 px-3 pb-1.5">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="shrink-0 text-[11px] font-semibold tracking-[0.04em] text-[var(--muted)] uppercase">
+                      当前栏目
+                    </span>
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ background: activeExplainerSeries.accent || "#007aff" }}
+                    />
+                    <span className="truncate text-[11px] font-semibold text-[var(--muted)]">
+                      {activeExplainerSeries.title}
+                    </span>
                   </span>
                   <button
                     type="button"
@@ -343,166 +439,165 @@ export function Sidebar() {
                         setMobileSidebarOpen(false);
                       })
                     }
-                    className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11.5px] font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-soft)]"
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11.5px] font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-soft)]"
                   >
                     <Plus className="h-3 w-3" />
                     <span>新建</span>
                   </button>
                 </div>
 
-                <div className="flex flex-col gap-1" role="list" aria-label="科普动画剧集列表">
-                  {explainerSidebarItems.length === 0 ? (
+                <div
+                  className="flex flex-col gap-1"
+                  role="list"
+                  aria-label={`${activeExplainerSeries.title} 剧集列表`}
+                >
+                  {explainerSeriesItems.length === 0 ? (
                     <div className="mx-1 rounded-[10px] border border-dashed border-[var(--edge-strong)] p-3 text-center text-[12px] leading-relaxed text-[var(--muted)]">
-                      暂无剧集，点击右上角「+ 新建」或使用 AI 导演生成
+                      {activeExplainerSeries.kind === "github_repo"
+                        ? "该栏目暂无剧集，在下方粘贴 GitHub 仓库链接即可生成"
+                        : "该栏目暂无剧集，点击右上角「+ 新建」或使用 AI 导演生成"}
                     </div>
                   ) : (
-                    seriesGroups.map((group) => (
-                      <div key={group.series} className="flex flex-col gap-1">
-                        <div className="truncate px-3 pt-1 pb-0.5 text-[10.5px] font-semibold tracking-[0.02em] text-[var(--tertiary)]">
-                          {group.series}
-                        </div>
-                        {group.items.map((item) => {
-                          const isCurrent = item.episode_id === explainerCurrentId;
-                          const activeJob = item.active_job;
-                          const failedJob = item.failed_job;
-                          const isRunning = Boolean(activeJob);
-                          const canDismiss = Boolean(!activeJob && failedJob && item.is_pending);
-                          const pct = activeJob ? getExplainerJobPercent(activeJob) : null;
+                    explainerSeriesItems.map((item) => {
+                      const isCurrent = item.episode_id === explainerCurrentId;
+                      const activeJob = item.active_job;
+                      const failedJob = item.failed_job;
+                      const isRunning = Boolean(activeJob);
+                      const canDismiss = Boolean(!activeJob && failedJob && item.is_pending);
+                      const pct = activeJob ? getExplainerJobPercent(activeJob) : null;
 
-                          return (
-                            <div
-                              key={item.episode_id}
-                              role="listitem"
-                              className={cn("relative", item.is_pending && "apple-fade")}
-                            >
-                              <button
-                                type="button"
-                                aria-current={isCurrent && !isGlobalView ? "true" : undefined}
-                                onClick={() =>
-                                  handleAction(async () => {
-                                    if (view !== "explainer") {
-                                      await switchWorkspace("explainer", {
-                                        episodeId: item.episode_id,
-                                      });
-                                    } else {
-                                      await selectExplainerEpisode(item.episode_id);
-                                    }
-                                    setMobileSidebarOpen(false);
-                                  })
+                      return (
+                        <div
+                          key={item.episode_id}
+                          role="listitem"
+                          className={cn("relative", item.is_pending && "apple-fade")}
+                        >
+                          <button
+                            type="button"
+                            aria-current={isCurrent && !isGlobalView ? "true" : undefined}
+                            onClick={() =>
+                              handleAction(async () => {
+                                if (view !== "explainer") {
+                                  await switchWorkspace("explainer", {
+                                    episodeId: item.episode_id,
+                                  });
+                                } else {
+                                  await selectExplainerEpisode(item.episode_id);
                                 }
+                                setMobileSidebarOpen(false);
+                              })
+                            }
+                            className={cn(
+                              "relative flex w-full flex-col gap-1 overflow-hidden rounded-[10px] px-2.5 py-2 text-left transition",
+                              isCurrent && !isGlobalView
+                                ? "bg-[var(--surface)] text-[var(--ink)] shadow-[0_1px_3px_rgba(0,0,0,0.08),0_0_0_1px_var(--edge)] dark:bg-white/11"
+                                : isCurrent && isGlobalView
+                                  ? "bg-black/[0.045] text-[var(--ink)] shadow-[inset_0_0_0_1px_var(--edge)] dark:bg-white/[0.06]"
+                                  : "text-[var(--ink-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]",
+                              item.is_pending &&
+                                isRunning &&
+                                "ring-1 ring-[var(--accent)]/35",
+                              item.is_pending &&
+                                failedJob &&
+                                !isRunning &&
+                                "ring-1 ring-[var(--red)]/35",
+                            )}
+                          >
+                            <div
+                              className={cn(
+                                "flex items-center justify-between gap-1.5",
+                                canDismiss && "pr-5",
+                              )}
+                            >
+                              <span
                                 className={cn(
-                                  "relative flex w-full flex-col gap-1 overflow-hidden rounded-[10px] px-2.5 py-2 text-left transition",
-                                  isCurrent && !isGlobalView
-                                    ? "bg-[var(--surface)] text-[var(--ink)] shadow-[0_1px_3px_rgba(0,0,0,0.08),0_0_0_1px_var(--edge)] dark:bg-white/11"
-                                    : isCurrent && isGlobalView
-                                      ? "bg-black/[0.045] text-[var(--ink)] shadow-[inset_0_0_0_1px_var(--edge)] dark:bg-white/[0.06]"
-                                      : "text-[var(--ink-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]",
-                                  item.is_pending &&
-                                    isRunning &&
-                                    "ring-1 ring-[var(--accent)]/35",
-                                  item.is_pending &&
-                                    failedJob &&
-                                    !isRunning &&
-                                    "ring-1 ring-[var(--red)]/35",
+                                  "font-[var(--mono)] text-[10.5px] font-bold",
+                                  isRunning || (isCurrent && !isGlobalView)
+                                    ? "text-[var(--accent-text)]"
+                                    : "text-[var(--muted)]",
                                 )}
                               >
-                                <div
-                                  className={cn(
-                                    "flex items-center justify-between gap-1.5",
-                                    canDismiss && "pr-5",
+                                EP{item.episode_number || "--"}
+                              </span>
+
+                              {activeJob ? (
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent)] ring-2 ring-[var(--accent)]/25" />
+                                  <span className="truncate text-[10px] font-semibold text-[var(--accent-text)] tabular-nums">
+                                    {formatExplainerJobBadge(activeJob)}
+                                  </span>
+                                </div>
+                              ) : failedJob ? (
+                                <div className="flex items-center gap-1">
+                                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--red)]" />
+                                  <span className="text-[10px] font-semibold text-[var(--red)]">
+                                    失败
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-1.5 font-[var(--mono)] text-[10.5px] text-[var(--muted)]">
+                                  {item.duration_sec != null && (
+                                    <span>{item.duration_sec}s</span>
                                   )}
-                                >
                                   <span
                                     className={cn(
-                                      "font-[var(--mono)] text-[10.5px] font-bold",
-                                      isRunning || (isCurrent && !isGlobalView)
-                                        ? "text-[var(--accent-text)]"
-                                        : "text-[var(--muted)]",
+                                      "h-1.5 w-1.5 rounded-full",
+                                      item.has_video
+                                        ? "bg-[var(--green-dot)]"
+                                        : "bg-[var(--tertiary)]",
                                     )}
-                                  >
-                                    EP{item.episode_number || "--"}
-                                  </span>
-
-                                  {activeJob ? (
-                                    <div className="flex min-w-0 items-center gap-1.5">
-                                      <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent)] ring-2 ring-[var(--accent)]/25" />
-                                      <span className="truncate text-[10px] font-semibold text-[var(--accent-text)] tabular-nums">
-                                        {formatExplainerJobBadge(activeJob)}
-                                      </span>
-                                    </div>
-                                  ) : failedJob ? (
-                                    <div className="flex items-center gap-1">
-                                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--red)]" />
-                                      <span className="text-[10px] font-semibold text-[var(--red)]">
-                                        失败
-                                      </span>
-                                    </div>
-                                  ) : (
-                                    <div className="flex items-center gap-1.5 font-[var(--mono)] text-[10.5px] text-[var(--muted)]">
-                                      {item.duration_sec != null && (
-                                        <span>{item.duration_sec}s</span>
-                                      )}
-                                      <span
-                                        className={cn(
-                                          "h-1.5 w-1.5 rounded-full",
-                                          item.has_video
-                                            ? "bg-[var(--green-dot)]"
-                                            : "bg-[var(--tertiary)]",
-                                        )}
-                                      />
-                                    </div>
-                                  )}
+                                  />
                                 </div>
-
-                                <span
-                                  className={cn(
-                                    "line-clamp-2 text-[12.5px] leading-snug break-words",
-                                    isCurrent ? "font-semibold" : "font-medium",
-                                    item.is_pending &&
-                                      !item.active_job?.title &&
-                                      !item.failed_job?.title &&
-                                      "text-[var(--ink-2)]",
-                                  )}
-                                >
-                                  {item.title}
-                                </span>
-
-                                {activeJob && (
-                                  <div
-                                    aria-hidden="true"
-                                    className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden bg-[var(--accent)]/15"
-                                  >
-                                    {pct !== null ? (
-                                      <div
-                                        className="h-full bg-[var(--accent)] transition-all duration-500"
-                                        style={{ width: `${pct}%` }}
-                                      />
-                                    ) : (
-                                      <div className="cue-indeterminate h-full rounded-full bg-[var(--accent)]" />
-                                    )}
-                                  </div>
-                                )}
-                              </button>
-
-                              {canDismiss && failedJob && (
-                                <button
-                                  type="button"
-                                  title="移除失败任务"
-                                  aria-label={`移除失败任务 EP${item.episode_number}`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    dismissExplainerJob(failedJob.job_id);
-                                  }}
-                                  className="absolute top-1.5 right-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--red-soft)] hover:text-[var(--red)]"
-                                >
-                                  <X className="h-3 w-3" />
-                                </button>
                               )}
                             </div>
-                          );
-                        })}
-                      </div>
-                    ))
+
+                            <span
+                              className={cn(
+                                "line-clamp-2 text-[12.5px] leading-snug break-words",
+                                isCurrent ? "font-semibold" : "font-medium",
+                                item.is_pending &&
+                                  !item.active_job?.title &&
+                                  !item.failed_job?.title &&
+                                  "text-[var(--ink-2)]",
+                              )}
+                            >
+                              {item.title}
+                            </span>
+
+                            {activeJob && (
+                              <div
+                                aria-hidden="true"
+                                className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden bg-[var(--accent)]/15"
+                              >
+                                {pct !== null ? (
+                                  <div
+                                    className="h-full bg-[var(--accent)] transition-all duration-500"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                ) : (
+                                  <div className="cue-indeterminate h-full rounded-full bg-[var(--accent)]" />
+                                )}
+                              </div>
+                            )}
+                          </button>
+
+                          {canDismiss && failedJob && (
+                            <button
+                              type="button"
+                              title="移除失败任务"
+                              aria-label={`移除失败任务 EP${item.episode_number}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                dismissExplainerJob(failedJob.job_id);
+                              }}
+                              className="absolute top-1.5 right-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--red-soft)] hover:text-[var(--red)]"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               </div>

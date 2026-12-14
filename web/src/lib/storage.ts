@@ -7,6 +7,7 @@ const KEYS = {
   legacyChannel: "newsvideostudio.channel.v1",
   workspace: "cuestudio.workspace.v1",
   legacyWorkspace: "newsvideostudio.workspace.v1",
+  explainerSeries: "cuestudio.explainerSeries.v1",
   pending: "cuestudio.pending.v1",
   legacyPending: "newsvideostudio.pending.v1",
 };
@@ -57,6 +58,22 @@ export function readStoredWorkspace(): WorkspaceId | "" {
 export function writeStoredWorkspace(ws: WorkspaceId): void {
   try {
     localStorage.setItem(KEYS.workspace, ws);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function readStoredExplainerSeries(): string {
+  try {
+    return localStorage.getItem(KEYS.explainerSeries) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function writeStoredExplainerSeries(seriesId: string): void {
+  try {
+    localStorage.setItem(KEYS.explainerSeries, seriesId);
   } catch {
     // Ignore storage errors
   }

@@ -14,10 +14,12 @@ from dotenv import load_dotenv
 import llm_client
 from broadcast import normalized
 from explainer.alignment import check_script
+from explainer.github_ingest import dossier_to_source_repo_meta, format_star_count
 from explainer.pronunciation import resolve_spoken_text
 from explainer.schema import (
     REGISTERED_COMPONENTS,
     ExplainerScript,
+    SourceRepoMeta,
     load_script,
     validate_scene_props,
 )
@@ -27,6 +29,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TTS_CONTEXT = (
     "请用标准大陆普通话、年轻清亮、干脆利落的硬核科技科普解说女声来讲述，语调自然克制不拖腔。"
 )
+DEFAULT_GITHUB_SERIES_TITLE = "3分钟开源拆解"
+DEFAULT_GITHUB_DURATION_SEC = 180
 
 LlmJsonFn = Callable[..., tuple[str, str]]
 
@@ -290,7 +294,9 @@ def _extract_json_object(raw: str) -> dict[str, Any]:
     return parsed
 
 
-def _slugify_episode_id(prompt: str, episode_number: str) -> str:
+def _slugify_episode_id(
+    prompt: str, episode_number: str, *, id_prefix: str = "ep"
+) -> str:
     tokens = re.findall(r"[A-Za-z0-9]+", prompt.lower())
     # Drop pure short noise numbers if there are meaningful ascii tokens
     words = [t for t in tokens if len(t) >= 2 or not t.isdigit()][:3]
@@ -298,7 +304,8 @@ def _slugify_episode_id(prompt: str, episode_number: str) -> str:
     if not slug:
         slug = hashlib.sha1(prompt.encode("utf-8")).hexdigest()[:6]
     num_clean = re.sub(r"[^A-Za-z0-9]+", "", episode_number) or "02"
-    cand = f"ep{num_clean}-{slug}"
+    prefix_clean = re.sub(r"[^A-Za-z0-9]+", "", id_prefix.lower()) or "ep"
+    cand = f"{prefix_clean}{num_clean}-{slug}"
     return cand[:56].rstrip("-")
 
 
@@ -306,29 +313,39 @@ def next_episode_slot(
     episodes_dir: Path,
     prompt: str,
     *,
+    series_title: str | None = None,
+    id_prefix: str = "ep",
     reserved_ids: set[str] | None = None,
     reserved_numbers: set[int] | None = None,
 ) -> tuple[str, str]:
     """Pick the next available sequential `episode_number` and safe `episode_id`."""
     existing_ids: set[str] = set(reserved_ids or set())
     existing_nums: list[int] = list(reserved_numbers or set())
-    for rid in existing_ids:
-        m = re.search(r"\d+", rid)
-        if m:
-            existing_nums.append(int(m.group(0)))
+    target_series = series_title.strip() if series_title and series_title.strip() else None
+
+    if target_series is None:
+        for rid in existing_ids:
+            m = re.search(r"\d+", rid)
+            if m:
+                existing_nums.append(int(m.group(0)))
+
     if episodes_dir.is_dir():
         for path in sorted(episodes_dir.glob("*.json")):
             try:
                 sc = load_script(path)
                 existing_ids.add(sc.episode_id)
+                if target_series is not None and sc.series_title.strip() != target_series:
+                    continue
                 m = re.search(r"\d+", sc.episode_number)
                 if m:
                     existing_nums.append(int(m.group(0)))
             except Exception:
                 continue
-    next_num = (max(existing_nums) + 1) if existing_nums else 2
+
+    default_start = 1 if target_series is not None else 2
+    next_num = (max(existing_nums) + 1) if existing_nums else default_start
     ep_num_str = f"{next_num:02d}"
-    base_id = _slugify_episode_id(prompt, ep_num_str)
+    base_id = _slugify_episode_id(prompt, ep_num_str, id_prefix=id_prefix)
     cand = base_id
     suffix = 2
     while cand in existing_ids or (episodes_dir / f"{cand.replace('-', '_')}.json").exists():
@@ -337,11 +354,21 @@ def next_episode_slot(
     return ep_num_str, cand
 
 
-def _fallback_component(name: str, scene_idx: int, total_scenes: int) -> str:
+def _fallback_component(
+    name: str, scene_idx: int, total_scenes: int, props: Any = None
+) -> str:
     clean = (name or "").strip()
     if clean in REGISTERED_COMPONENTS:
         return clean
     low = clean.lower()
+    if any(k in low for k in ("repo", "hero")):
+        return "RepoHeroScene"
+    if any(k in low for k in ("media", "showcase", "screenshot", "capture")):
+        return "MediaShowcaseScene"
+    if any(k in low for k in ("terminal", "cli", "quickstart", "shell")):
+        return "TerminalDemoScene"
+    if any(k in low for k in ("compare", "matrix", "versus")):
+        return "CompareMatrixScene"
     if any(k in low for k in ("bar", "dist", "prob", "chart", "hist")):
         return "BarDistributionScene"
     if any(k in low for k in ("takeaway", "summary", "outro", "card", "sheet")):
@@ -352,6 +379,15 @@ def _fallback_component(name: str, scene_idx: int, total_scenes: int) -> str:
         return "TitleRevealScene"
     if any(k in low for k in ("token", "split")):
         return "TokenSplitScene"
+    if isinstance(props, dict):
+        if "fullName" in props:
+            return "RepoHeroScene"
+        if "imageFile" in props or "calloutTitle" in props:
+            return "MediaShowcaseScene"
+        if "commands" in props:
+            return "TerminalDemoScene"
+        if "rows" in props and "leftLabel" in props:
+            return "CompareMatrixScene"
     if scene_idx == 0:
         return "TitleRevealScene"
     if total_scenes >= 2 and scene_idx == total_scenes - 1:
@@ -380,6 +416,72 @@ def _repair_scene_props(component: str, props: Any) -> dict[str, Any]:
             n = min(len(toks), len(ids))
             merged["tokens"] = toks[:n]
             merged["tokenIds"] = ids[:n]
+    if component == "RepoHeroScene":
+        if "fullName" in merged and (
+            not isinstance(merged["fullName"], str) or not merged["fullName"].strip()
+        ):
+            merged["fullName"] = defaults["fullName"]
+        for num_key in ("stars", "forks"):
+            val = merged.get(num_key)
+            if val is not None and (not isinstance(val, (int, float)) or isinstance(val, bool)):
+                try:
+                    merged[num_key] = int(str(val).replace(",", "").strip())
+                except ValueError:
+                    merged[num_key] = defaults[num_key]
+        if "highlights" in merged and not isinstance(merged["highlights"], list):
+            merged["highlights"] = list(defaults["highlights"])
+    if component == "MediaShowcaseScene":
+        img = merged.get("imageFile")
+        if img is not None:
+            if not isinstance(img, str):
+                merged["imageFile"] = ""
+            else:
+                norm_img = img.strip().replace("\\", "/")
+                if norm_img.startswith("/") or ".." in Path(norm_img).parts:
+                    merged["imageFile"] = ""
+                else:
+                    merged["imageFile"] = norm_img
+        if "fallbackBullets" in merged and not isinstance(merged["fallbackBullets"], list):
+            merged["fallbackBullets"] = list(defaults["fallbackBullets"])
+        if "focusRegion" in merged and not isinstance(merged["focusRegion"], dict):
+            merged["focusRegion"] = dict(defaults["focusRegion"])
+    if component == "TerminalDemoScene":
+        cmds = merged.get("commands")
+        if not isinstance(cmds, list) or not cmds:
+            merged["commands"] = list(defaults["commands"])
+        else:
+            cleaned_cmds = []
+            for idx, item in enumerate(cmds):
+                if isinstance(item, dict) and str(item.get("cmd") or "").strip():
+                    out_raw = item.get("output")
+                    if isinstance(out_raw, str):
+                        out_lines = [line for line in out_raw.splitlines() if line.strip()]
+                    elif isinstance(out_raw, list):
+                        out_lines = [str(line) for line in out_raw]
+                    else:
+                        out_lines = []
+                    cleaned_cmds.append(
+                        {
+                            "cue": str(item.get("cue") or f"cmd_{idx + 1}"),
+                            "prompt": str(item.get("prompt") or "$"),
+                            "cmd": str(item.get("cmd")).strip(),
+                            "output": out_lines,
+                            "note": str(item.get("note") or "").strip(),
+                        }
+                    )
+            merged["commands"] = cleaned_cmds or list(defaults["commands"])
+    if component == "CompareMatrixScene":
+        rows = merged.get("rows")
+        if not isinstance(rows, list) or not rows:
+            merged["rows"] = list(defaults["rows"])
+        else:
+            cleaned_rows = [
+                row
+                for row in rows
+                if isinstance(row, dict) and str(row.get("dimension") or "").strip()
+            ]
+            merged["rows"] = cleaned_rows or list(defaults["rows"])
+
     errors = validate_scene_props(component, merged)
     if not errors:
         return merged
@@ -397,7 +499,20 @@ def _repair_scene_props(component: str, props: Any) -> dict[str, Any]:
     ):
         merged["cards"] = list(defaults["cards"])
     if validate_scene_props(component, merged):
-        return {**defaults, **{k: v for k, v in merged.items() if k not in ("steps", "bars", "cards", "codeLines", "tokens", "tokenIds")}}
+        structural = {
+            "steps",
+            "bars",
+            "cards",
+            "codeLines",
+            "tokens",
+            "tokenIds",
+            "commands",
+            "rows",
+            "highlights",
+            "fallbackBullets",
+            "focusRegion",
+        }
+        return {**defaults, **{k: v for k, v in merged.items() if k not in structural}}
     return merged
 
 
@@ -420,6 +535,7 @@ def _sanitize_script_payload(
     tts_context: str,
     bgm_enabled: bool = True,
     bgm_gain: float = 0.22,
+    source_repo: SourceRepoMeta | dict[str, Any] | None = None,
 ) -> ExplainerScript:
     title = str(raw_obj.get("title") or "").strip() or "AI 原理解说"
     pron_map_raw = raw_obj.get("pronunciation_map")
@@ -448,19 +564,19 @@ def _sanitize_script_payload(
             sid = f"{sid}_{s_idx + 1}"
         seen_scene_ids.add(sid)
 
-        comp = _fallback_component(str(raw_sc.get("component") or ""), s_idx, total_raw)
+        comp = _fallback_component(
+            str(raw_sc.get("component") or ""),
+            s_idx,
+            total_raw,
+            props=raw_sc.get("props"),
+        )
         props = _repair_scene_props(comp, raw_sc.get("props"))
 
         raw_lines = raw_sc.get("lines")
         if not isinstance(raw_lines, list) or not raw_lines:
-            raw_lines = [
-                {
-                    "id": f"l{s_idx + 1}_1",
-                    "text": str(raw_sc.get("title") or title),
-                    "hold": 0.22,
-                    "cues": [],
-                }
-            ]
+            raise ValueError(
+                f"分镜 '{sid}' 缺少非空 lines 口播数组（每幕需包含 3-6 条 lines[].text）。"
+            )
 
         seen_line_ids: set[str] = set()
         seen_cue_ids: set[str] = set()
@@ -542,16 +658,8 @@ def _sanitize_script_payload(
             )
 
         if not clean_lines:
-            clean_lines.append(
-                {
-                    "id": f"l{s_idx + 1}_1",
-                    "text": str(raw_sc.get("title") or title),
-                    "spoken": None,
-                    "direction": "",
-                    "hold": 0.22,
-                    "sfx_at_start": None,
-                    "cues": [],
-                }
+            raise ValueError(
+                f"分镜 '{sid}' 的 lines 数组为空或缺少有效的 text 口播内容。"
             )
 
         try:
@@ -582,6 +690,13 @@ def _sanitize_script_payload(
     cover_highlight = str(raw_obj.get("cover_highlight") or "").strip()[:12]
     cover_badge = str(raw_obj.get("cover_badge") or f"{series_title} · EP{episode_number}").strip()[:28]
 
+    if isinstance(source_repo, SourceRepoMeta):
+        repo_meta_dict = source_repo.model_dump()
+    elif isinstance(source_repo, dict):
+        repo_meta_dict = SourceRepoMeta.model_validate(source_repo).model_dump()
+    else:
+        repo_meta_dict = None
+
     assembled = {
         "episode_id": episode_id,
         "series_title": str(raw_obj.get("series_title") or series_title).strip(),
@@ -601,6 +716,7 @@ def _sanitize_script_payload(
         "bgm_gain": float(bgm_gain),
         "bgm_path": None,
         "pronunciation_map": pron_map,
+        "source_repo": repo_meta_dict,
         "scenes": clean_scenes,
     }
     return ExplainerScript.model_validate(assembled)
@@ -675,74 +791,45 @@ def _build_system_prompt(target_duration_sec: int, speech_rate: int = 12) -> str
 }}"""
 
 
-def generate_script_from_prompt(
-    prompt: str,
+def _run_generation_loop(
+    messages: list[dict[str, str]],
     *,
-    episode_id: str | None = None,
-    episode_number: str = "02",
-    series_title: str = "AI 黑盒手记",
-    target_duration_sec: int = 60,
-    speaker: str | None = None,
-    tts_provider: str = "volc",
-    speech_rate: int = 12,
-    tts_context: str | None = None,
-    llm_fn: LlmJsonFn | None = None,
+    invoke_llm: Callable[[list[dict[str, str]]], tuple[str, str]],
+    episode_id: str,
+    episode_number: str,
+    series_title: str,
+    target_duration_sec: int,
+    speech_rate: int,
+    default_speaker: str,
+    tts_provider: str,
+    tts_context: str,
+    source_repo: SourceRepoMeta | None = None,
+    post_sanitize_fn: Callable[[ExplainerScript], ExplainerScript] | None = None,
 ) -> tuple[ExplainerScript, dict[str, Any]]:
-    """Generate a validated, check-passing `ExplainerScript` directly from a user prompt."""
-    clean_prompt = (prompt or "").strip()
-    if len(clean_prompt) < 2:
-        raise ValueError("请输入至少 2 个字符的视频提示词。")
-
-    load_dotenv(ROOT / ".env", override=False)
-    eff_provider = tts_provider if tts_provider in ("volc", "mlx") else "volc"
-    eff_speaker = (speaker or "").strip() or (
-        "Vivian" if eff_provider == "mlx" else "zh_female_tianmeixiaoyuan_uranus_bigtts"
-    )
-    eff_ctx = DEFAULT_TTS_CONTEXT if tts_context is None else tts_context
-    ep_id = episode_id or _slugify_episode_id(clean_prompt, episode_number)
     budget = _plan_duration_budget(target_duration_sec, speech_rate)
     dur_label = _format_duration_label(target_duration_sec)
-
-    def _invoke_llm(msgs: list[dict[str, str]]) -> tuple[str, str]:
-        if llm_fn is not None:
-            return llm_fn(msgs, max_tokens=budget["max_tokens"])
-        return llm_client.complete_json(
-            msgs, max_tokens=budget["max_tokens"], timeout=180.0
-        )
-
-    messages: list[dict[str, str]] = [
-        {"role": "system", "content": _build_system_prompt(target_duration_sec, speech_rate)},
-        {
-            "role": "user",
-            "content": (
-                f"系列名：{series_title}（第 {episode_number} 期）\n"
-                f"用户需求提示词：{clean_prompt}\n"
-                f"请严格按 {budget['scene_count']} 幕、总字数约 {budget['est_chars']} 字"
-                f"（目标成片约 {dur_label} / {target_duration_sec} 秒）输出完整严格 JSON。"
-                "不要出现与目标时长不符的时长说法，结尾不要写下集预告。"
-            ),
-        },
-    ]
-
     last_err: Exception | None = None
     best_valid: tuple[ExplainerScript, dict[str, Any], tuple[bool, bool, float]] | None = None
     min_acceptable_sec = max(20.0, float(target_duration_sec) * 0.75)
 
     for attempt in range(3):
-        raw_reply, _model = _invoke_llm(messages)
+        raw_reply, _model = invoke_llm(messages)
         feedback_msg: str | None = None
         try:
             obj = _extract_json_object(raw_reply)
             script = _sanitize_script_payload(
                 obj,
-                episode_id=ep_id,
+                episode_id=episode_id,
                 episode_number=episode_number,
                 series_title=series_title,
-                default_speaker=eff_speaker,
-                tts_provider=eff_provider,
+                default_speaker=default_speaker,
+                tts_provider=tts_provider,
                 speech_rate=speech_rate,
-                tts_context=eff_ctx,
+                tts_context=tts_context,
+                source_repo=source_repo,
             )
+            if post_sanitize_fn is not None:
+                script = post_sanitize_fn(script)
             report = check_script(script)
             if report["ok"]:
                 est_sec = estimate_script_duration_sec(script)
@@ -794,6 +881,336 @@ def generate_script_from_prompt(
             return cleaned, check_script(cleaned)
         return best_valid[0], best_valid[1]
     raise RuntimeError(f"提示词生成脚本失败：{last_err}")
+
+
+def generate_script_from_prompt(
+    prompt: str,
+    *,
+    episode_id: str | None = None,
+    episode_number: str = "02",
+    series_title: str = "AI 黑盒手记",
+    target_duration_sec: int = 60,
+    speaker: str | None = None,
+    tts_provider: str = "volc",
+    speech_rate: int = 12,
+    tts_context: str | None = None,
+    llm_fn: LlmJsonFn | None = None,
+) -> tuple[ExplainerScript, dict[str, Any]]:
+    """Generate a validated, check-passing `ExplainerScript` directly from a user prompt."""
+    clean_prompt = (prompt or "").strip()
+    if len(clean_prompt) < 2:
+        raise ValueError("请输入至少 2 个字符的视频提示词。")
+
+    load_dotenv(ROOT / ".env", override=False)
+    eff_provider = tts_provider if tts_provider in ("volc", "mlx") else "volc"
+    eff_speaker = (speaker or "").strip() or (
+        "Vivian" if eff_provider == "mlx" else "zh_female_tianmeixiaoyuan_uranus_bigtts"
+    )
+    eff_ctx = DEFAULT_TTS_CONTEXT if tts_context is None else tts_context
+    ep_id = episode_id or _slugify_episode_id(clean_prompt, episode_number)
+    budget = _plan_duration_budget(target_duration_sec, speech_rate)
+    dur_label = _format_duration_label(target_duration_sec)
+
+    def _invoke_llm(msgs: list[dict[str, str]]) -> tuple[str, str]:
+        if llm_fn is not None:
+            return llm_fn(msgs, max_tokens=budget["max_tokens"])
+        return llm_client.complete_json(
+            msgs, max_tokens=budget["max_tokens"], timeout=180.0
+        )
+
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": _build_system_prompt(target_duration_sec, speech_rate)},
+        {
+            "role": "user",
+            "content": (
+                f"系列名：{series_title}（第 {episode_number} 期）\n"
+                f"用户需求提示词：{clean_prompt}\n"
+                f"请严格按 {budget['scene_count']} 幕、总字数约 {budget['est_chars']} 字"
+                f"（目标成片约 {dur_label} / {target_duration_sec} 秒）输出完整严格 JSON。"
+                "不要出现与目标时长不符的时长说法，结尾不要写下集预告。"
+            ),
+        },
+    ]
+
+    return _run_generation_loop(
+        messages,
+        invoke_llm=_invoke_llm,
+        episode_id=ep_id,
+        episode_number=episode_number,
+        series_title=series_title,
+        target_duration_sec=target_duration_sec,
+        speech_rate=speech_rate,
+        default_speaker=eff_speaker,
+        tts_provider=eff_provider,
+        tts_context=eff_ctx,
+    )
+
+
+def _github_component_catalog_guide() -> str:
+    preferred_order = (
+        "RepoHeroScene",
+        "MediaShowcaseScene",
+        "AlgoStepBoardScene",
+        "TerminalDemoScene",
+        "CompareMatrixScene",
+        "BarDistributionScene",
+        "ChatBugScene",
+        "TakeawaySheetScene",
+    )
+    parts: list[str] = []
+    for name in preferred_order:
+        info = REGISTERED_COMPONENTS[name]
+        parts.append(
+            f"- {name} ({info['label']}): {info['description']}\n"
+            f"  默认 cues: {json.dumps(info['default_cues'], ensure_ascii=False)}\n"
+            f"  props 示例: {json.dumps(info['default_props'], ensure_ascii=False)}"
+        )
+    return "\n".join(parts)
+
+
+def _build_github_system_prompt(
+    target_duration_sec: int,
+    speech_rate: int,
+    available_media: list[dict[str, str]],
+) -> str:
+    budget = _plan_duration_budget(target_duration_sec, speech_rate)
+    dur_label = _format_duration_label(target_duration_sec)
+    est_chars = budget["est_chars"]
+    min_chars = int(est_chars * 0.92)
+    max_chars = int(est_chars * 1.1)
+    if available_media:
+        media_lines = "\n".join(
+            f"  - imageFile: \"{item['remotion_path']}\"（{item['kind']}：{item.get('caption', '')}）"
+            for item in available_media
+            if item.get("remotion_path")
+        )
+        media_rule = (
+            "可用本地实拍图片（MediaShowcaseScene.props.imageFile 只能从以下路径严格选择，禁止自行编造路径）：\n"
+            + media_lines
+        )
+    else:
+        media_rule = (
+            "本次未采集到本地图片，MediaShowcaseScene.props.imageFile 请留空字符串 \"\"，"
+            "并务必填写清晰的 fallbackBullets（3 条真实项目亮点）用于暖白规格卡展示。"
+        )
+
+    return f"""你是顶级「GitHub 开源项目深度拆解」不露脸科技视频导演，负责根据一份已核验的仓库事实档案（repo_dossier JSON）编排成一套【暖白手记风 · 1080p】Audio-First 分镜剧本 JSON（仅输出严格 JSON 对象，不要任何多余解释）。
+
+事实忠实性铁律（严禁幻觉）：
+1. 只能陈述 `repo_dossier` 中明确存在的仓库事实（full_name、stars、forks、language、license、latest_release、tree 目录结构、manifest 依赖、readme_commands 安装命令、readme_excerpt 功能说明）。绝对不要编造 Star 数、虚构目录名或瞎编安装命令！
+2. 安装与上手命令必须来自 `readme_commands` 或 `readme_excerpt` 中的真实命令，不可臆造不存在的 CLI 参数。
+3. 竞品对比与工程局限必须客观诚实：既讲清楚为什么它受欢迎，也要明确指出它的前置条件、学习成本或真实局限（不可无脑吹捧）。
+
+3 分钟栏目标准 6 幕节奏与字数预算（目标 {dur_label} / {target_duration_sec} 秒，总字数 {min_chars}~{max_chars} 字）：
+- 第 1 幕 `RepoHeroScene`（`01 · 痛点引入与项目亮相`，约 20s）：前 5 秒先抛出真实开发痛点，再亮出仓库名片、`stars`、`forks`、`language`、`license` 与核心定位。
+- 第 2 幕 `MediaShowcaseScene`（`02 · 真实效果速览`，约 30s）：展示真实项目界面/效果截图或规格亮点，讲清“它到底能做出什么效果”。
+- 第 3 幕 `AlgoStepBoardScene`（`03 · 核心架构拆解`，约 40s）：结合 `tree` 与 `manifest` 拆解 3~4 步核心工作流/数据流，讲透底层为什么快或好用。
+- 第 4 幕 `TerminalDemoScene`（`04 · 30 秒极速上手`，约 30s）：用 `readme_commands` 的真实安装与启动命令做终端演示（为命令 cue 配 `type_clack` 键盘拟音）。
+- 第 5 幕 `CompareMatrixScene`（`05 · 竞品对比与真实边界`，约 30s）：对比传统方案/常见替代品，并点出真实局限与踩坑提示（`caveatPoints`）。
+- 第 6 幕 `TakeawaySheetScene`（`06 · 适不适合你`，约 30s）：3 张总结卡分别讲清「适合谁 / 核心亮点 / 上手前提」，口播结尾提醒「仓库地址放在视频简介区，感兴趣可以点开 Star 收藏」，严禁输出任何「下集预告 / 下期再见」字样！
+注意：每幕建议安排 4~6 句口播，每句 18~42 字，停顿 `hold` 取 `0.18~0.30`。若口播提及视频时长，必须严格与「{dur_label}」一致。
+
+发音保真与节点对齐规则：
+- 严禁在 `pronunciation_map` 或 `spoken` 中输出任何 IPA 国际音标！英文项目名与常用开发术语（如 `GitHub`、`Docker`、`CLI`、`API`、`FastAPI`、`TypeScript`、`Rust`）直接保留在原句由双语 TTS 朗读，仅在 `pronunciation_map` 中为易读错缩写或版本号提供自然中文/字母读法（如 `"README": "read me"`、`"CLI": "C L I"`）。
+- 每条 cue 的 `match` 必须是该句实际读音中连续出现的子串！
+
+{media_rule}
+
+可用的视觉组件与 Props 格式：
+{_github_component_catalog_guide()}
+
+可用手绘/纸笔/终端音效（`transition_sfx`, `sfx_at_start`, `cue.sfx`）：
+{", ".join(sorted(SUPPORTED_SFX))}
+
+输出 JSON 顶层结构（严格保持以下字段名，每幕必须包含 component、chapter、title、props 和 4~6 条 lines，严禁把 component/chapter/lines 改名）：
+{{
+  "title": "B站吸引程序员点击的标题（含项目名与核心价值）",
+  "cover_headline": "16字以内的封面主标题（突出痛点或项目卖点）",
+  "cover_highlight": "cover_headline 中要加琥珀色荧光笔底纹的2-5个核心词",
+  "cover_badge": "封面副标签（如 3分钟拆解 owner/repo）",
+  "pronunciation_map": {{"CLI": "C L I"}},
+  "scenes": [
+    {{
+      "id": "s01_hero",
+      "component": "RepoHeroScene | MediaShowcaseScene | AlgoStepBoardScene | TerminalDemoScene | CompareMatrixScene | TakeawaySheetScene",
+      "chapter": "01 · 痛点引入与项目亮相",
+      "title": "分镜抬头标题",
+      "subtitle": "一句话副标题",
+      "transition_sfx": "page_turn 或 null",
+      "lead_in": 0.12,
+      "tail_out": 0.26,
+      "props": {{ "... 严格符合对应组件字段并贴合本仓库事实 ..." }},
+      "lines": [
+        {{
+          "id": "l1_1",
+          "text": "18到42字的口播展示与字幕文案",
+          "spoken": null,
+          "hold": 0.22,
+          "cues": [
+            {{"id": "与组件匹配的节点ID", "match": "本句text中出现的触发词", "sfx": "wood_tick"}}
+          ]
+        }}
+      ]
+    }}
+  ]
+}}"""
+
+
+def _ground_github_script(
+    script: ExplainerScript,
+    dossier: dict[str, Any],
+) -> ExplainerScript:
+    """Enforce authoritative repo metadata and verified local media paths on a generated script."""
+    repo_meta = dossier_to_source_repo_meta(dossier)
+    repo = dossier.get("repo") or {}
+    media_assets = [m for m in (dossier.get("media_assets") or []) if isinstance(m, dict)]
+    allowed_paths = [
+        str(m.get("remotion_path") or "").strip()
+        for m in media_assets
+        if str(m.get("remotion_path") or "").strip()
+    ]
+    preferred_media = next(
+        (
+            str(m.get("remotion_path") or "").strip()
+            for m in media_assets
+            if m.get("kind") == "readme_image" and str(m.get("remotion_path") or "").strip()
+        ),
+        allowed_paths[0] if allowed_paths else "",
+    )
+
+    data = script.model_dump()
+    data["source_repo"] = repo_meta.model_dump()
+    stars_display = format_star_count(repo_meta.stars)
+    langs_top = repo.get("languages_top") or []
+    lang_ratio = (
+        f"{langs_top[0]['pct']}%"
+        if isinstance(langs_top, list) and langs_top and isinstance(langs_top[0], dict)
+        else ""
+    )
+
+    for sc in data["scenes"]:
+        comp = sc.get("component")
+        props = dict(sc.get("props") or {})
+        if comp == "RepoHeroScene":
+            props["fullName"] = repo_meta.full_name
+            props["stars"] = repo_meta.stars
+            props["forks"] = repo_meta.forks
+            if repo_meta.language:
+                props["language"] = repo_meta.language
+            if lang_ratio and not props.get("languageRatio"):
+                props["languageRatio"] = lang_ratio
+            if repo_meta.license:
+                props["license"] = repo_meta.license
+            if repo_meta.latest_release:
+                props["latestRelease"] = repo_meta.latest_release
+            if not str(props.get("hookBadge") or "").strip():
+                props["hookBadge"] = f"GITHUB ★ {stars_display}"
+        elif comp == "MediaShowcaseScene":
+            chosen = str(props.get("imageFile") or "").strip()
+            if chosen not in allowed_paths:
+                props["imageFile"] = preferred_media
+            if not str(props.get("browserUrl") or "").strip():
+                props["browserUrl"] = repo_meta.url
+        sc["props"] = props
+
+    return ExplainerScript.model_validate(data)
+
+
+def generate_github_repo_script(
+    dossier: dict[str, Any],
+    *,
+    extra_instruction: str = "",
+    episode_id: str | None = None,
+    episode_number: str = "01",
+    series_title: str = DEFAULT_GITHUB_SERIES_TITLE,
+    target_duration_sec: int = DEFAULT_GITHUB_DURATION_SEC,
+    speaker: str | None = None,
+    tts_provider: str = "volc",
+    speech_rate: int = 12,
+    tts_context: str | None = None,
+    llm_fn: LlmJsonFn | None = None,
+) -> tuple[ExplainerScript, dict[str, Any]]:
+    """Generate a fact-grounded 3-minute GitHub explainer script from a repository dossier."""
+    repo = dossier.get("repo") or {}
+    full_name = str(repo.get("full_name") or "").strip()
+    if not full_name:
+        raise ValueError("repo_dossier 缺少有效的 repo.full_name。")
+
+    load_dotenv(ROOT / ".env", override=False)
+    eff_provider = tts_provider if tts_provider in ("volc", "mlx") else "volc"
+    eff_speaker = (speaker or "").strip() or (
+        "Vivian" if eff_provider == "mlx" else "zh_female_tianmeixiaoyuan_uranus_bigtts"
+    )
+    eff_ctx = DEFAULT_TTS_CONTEXT if tts_context is None else tts_context
+    ep_id = episode_id or _slugify_episode_id(full_name, episode_number, id_prefix="gh")
+    budget = _plan_duration_budget(target_duration_sec, speech_rate)
+    dur_label = _format_duration_label(target_duration_sec)
+    media_assets = [m for m in (dossier.get("media_assets") or []) if isinstance(m, dict)]
+
+    def _invoke_llm(msgs: list[dict[str, str]]) -> tuple[str, str]:
+        if llm_fn is not None:
+            return llm_fn(msgs, max_tokens=budget["max_tokens"])
+        return llm_client.complete_json(
+            msgs, max_tokens=budget["max_tokens"], timeout=180.0
+        )
+
+    repo_meta = dossier_to_source_repo_meta(dossier)
+    dossier_for_llm = {
+        "repo": repo,
+        "tree": dossier.get("tree") or [],
+        "manifest": dossier.get("manifest"),
+        "readme_headings": dossier.get("readme_headings") or [],
+        "readme_commands": dossier.get("readme_commands") or [],
+        "readme_excerpt": dossier.get("readme_excerpt") or "",
+        "media_assets": [
+            {
+                "kind": m.get("kind"),
+                "caption": m.get("caption"),
+                "imageFile": m.get("remotion_path"),
+            }
+            for m in media_assets
+        ],
+    }
+
+    extra_line = (
+        f"\n用户补充侧重点：{extra_instruction.strip()}"
+        if extra_instruction and extra_instruction.strip()
+        else ""
+    )
+    messages: list[dict[str, str]] = [
+        {
+            "role": "system",
+            "content": _build_github_system_prompt(
+                target_duration_sec, speech_rate, media_assets
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"系列名：{series_title}（第 {episode_number} 期）\n"
+                f"目标 GitHub 仓库：{full_name}（{repo_meta.url}）\n"
+                f"请严格按 6 幕结构、总字数约 {budget['est_chars']} 字"
+                f"（目标成片约 {dur_label} / {target_duration_sec} 秒）输出完整严格 JSON。{extra_line}\n\n"
+                f"以下为已核验的仓库事实档案（repo_dossier）：\n"
+                f"{json.dumps(dossier_for_llm, ensure_ascii=False, indent=2)}"
+            ),
+        },
+    ]
+
+    return _run_generation_loop(
+        messages,
+        invoke_llm=_invoke_llm,
+        episode_id=ep_id,
+        episode_number=episode_number,
+        series_title=series_title,
+        target_duration_sec=target_duration_sec,
+        speech_rate=speech_rate,
+        default_speaker=eff_speaker,
+        tts_provider=eff_provider,
+        tts_context=eff_ctx,
+        source_repo=repo_meta,
+        post_sanitize_fn=lambda sc: _ground_github_script(sc, dossier),
+    )
 
 
 def revise_script_with_prompt(
@@ -857,6 +1274,7 @@ def revise_script_with_prompt(
                 tts_context=script.tts_context,
                 bgm_enabled=script.bgm_enabled,
                 bgm_gain=script.bgm_gain,
+                source_repo=script.source_repo,
             )
             report = check_script(updated)
             if report["ok"]:

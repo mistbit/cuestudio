@@ -33,6 +33,7 @@ from bilibili_publish import (
     strip_ansi,
 )
 from explainer.alignment import format_bilibili_chapters
+from explainer.github_ingest import format_star_count
 from explainer.schema import ExplainerScript
 from pipeline_tasks import sanitize_text
 
@@ -57,7 +58,26 @@ def _default_explainer_title(script: ExplainerScript) -> str:
 
 
 def _default_explainer_desc(script: ExplainerScript) -> str:
-    parts: list[str] = [script.title.strip()]
+    parts: list[str] = []
+    repo = script.source_repo
+    if repo is not None:
+        meta_bits = [f"★ {format_star_count(repo.stars)}"]
+        if repo.language:
+            meta_bits.append(repo.language)
+        if repo.license:
+            meta_bits.append(repo.license)
+        if repo.captured_at:
+            meta_bits.append(f"抓取于 {repo.captured_at[:10]}")
+        repo_lines = [
+            f"开源项目：{repo.full_name}",
+            f"GitHub 地址：{repo.url}",
+            f"项目信息：{' · '.join(meta_bits)}",
+        ]
+        if repo.homepage:
+            repo_lines.append(f"项目主页：{repo.homepage}")
+        parts.append("\n".join(repo_lines))
+
+    parts.append(script.title.strip())
     highlights = [
         f"· {sc.title.strip()}" if sc.title.strip() else f"· {sc.chapter.strip()}"
         for sc in script.scenes
@@ -135,7 +155,16 @@ def build_explainer_bilibili_payload(
     if len(desc) > 2000:
         raise BilibiliPublishError(f"视频简介不能超过 2000 字（当前 {len(desc)} 字）")
 
-    fallback_tags = ("科普动画", "人工智能", "计算机科普", script.series_title, "AI原理")
+    if script.source_repo is not None:
+        fallback_tags = (
+            "GitHub",
+            "开源项目",
+            "程序员",
+            script.series_title,
+            script.source_repo.language or "开发工具",
+        )
+    else:
+        fallback_tags = ("科普动画", "人工智能", "计算机科普", script.series_title, "AI原理")
     tags = normalize_tags(parsed_req.tags, fallback=fallback_tags)
     if not tags:
         raise BilibiliPublishError("至少需要 1 个视频标签")

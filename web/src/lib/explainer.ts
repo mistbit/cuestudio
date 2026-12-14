@@ -3,6 +3,7 @@ import type { ExplainerEpisodeSummary, ExplainerJob } from "./types";
 export const EXPLAINER_STAGE_NAMES: Record<string, string> = {
   queued: "任务排队中",
   starting: "初始化任务",
+  github_ingest: "采集 GitHub 仓库与截图",
   ai_plan: "大模型编排剧本",
   llm: "大模型编排剧本",
   check: "脚本预检",
@@ -26,6 +27,7 @@ export const EXPLAINER_STAGE_NAMES: Record<string, string> = {
 export const EXPLAINER_STAGE_SHORT: Record<string, string> = {
   queued: "排队中",
   starting: "准备中",
+  github_ingest: "采编仓库",
   ai_plan: "编排剧本",
   llm: "编排剧本",
   check: "脚本预检",
@@ -69,6 +71,7 @@ export function formatExplainerJobBadge(job: ExplainerJob): string {
   const cur = job.progress?.current || 0;
   const tot = job.progress?.total || 0;
 
+  if (stage === "github_ingest") return "采编仓库";
   if (stage === "tts") return "合成配音";
   if (stage === "align" || stage === "mix") return "对齐混音";
   if (
@@ -113,6 +116,7 @@ export function getExplainerJobPercent(job: ExplainerJob): number | null {
   }
 
   if (job.kind === "ai_generate" && job.auto_build === false) {
+    if (stage === "github_ingest") return 35;
     if (stage === "queued" || stage === "starting" || stage === "ai_plan" || stage === "llm") {
       return null;
     }
@@ -124,6 +128,8 @@ export function getExplainerJobPercent(job: ExplainerJob): number | null {
       case "queued":
       case "starting":
         return 5;
+      case "github_ingest":
+        return 8;
       case "ai_plan":
       case "llm":
         return 14;
@@ -306,6 +312,15 @@ export function buildExplainerSidebarItems(
   }
 
   return items;
+}
+
+export function filterSidebarItemsBySeries(
+  items: ExplainerSidebarItem[],
+  seriesTitle: string,
+): ExplainerSidebarItem[] {
+  const target = (seriesTitle || "").trim();
+  if (!target) return items;
+  return items.filter((item) => (item.series_title || "").trim() === target);
 }
 
 export function groupSidebarItemsBySeries(

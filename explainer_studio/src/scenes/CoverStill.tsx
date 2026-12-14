@@ -16,6 +16,13 @@ function formatCoverDuration(sec?: number): string {
   return `${m}:${String(r).padStart(2, "0")}`;
 }
 
+function formatCoverStarCount(count: number): string {
+  const n = Math.max(0, Math.round(count));
+  if (n >= 10000) return `${(n / 1000).toFixed(1)}k`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return String(n);
+}
+
 export const CoverStill: React.FC<ExplainerTimelineProps> = (props) => {
   const headline = props.cover_headline || props.title || "AI 原理解析";
   const highlight = props.cover_highlight || "";
@@ -75,9 +82,24 @@ export const CoverStill: React.FC<ExplainerTimelineProps> = (props) => {
     { bg: NOTEBOOK_THEME.colors.cardWarm, border: NOTEBOOK_THEME.colors.borderStrong, fg: NOTEBOOK_THEME.colors.inkSoft },
   ];
 
-  const stampLabel = hasTokenHero
-    ? "AI 的眼睛长这样"
-    : `${scenes.length} 幕动画 · ${formatCoverDuration(props.duration_sec)}`;
+  const sourceRepo = props.source_repo ?? null;
+  const repoHeroScene = scenes.find((s) => s.component === "RepoHeroScene");
+  const repoHighlightsRaw = Array.isArray(repoHeroScene?.props?.highlights)
+    ? (repoHeroScene?.props?.highlights as unknown[]).map((v) => String(v).trim()).filter(Boolean)
+    : [];
+  const repoPills = (
+    repoHighlightsRaw.length > 0
+      ? repoHighlightsRaw
+      : Array.isArray(sourceRepo?.topics)
+        ? sourceRepo.topics
+        : []
+  ).slice(0, 3);
+
+  const stampLabel = sourceRepo
+    ? "3 分钟看懂"
+    : hasTokenHero
+      ? "AI 的眼睛长这样"
+      : `${scenes.length} 幕动画 · ${formatCoverDuration(props.duration_sec)}`;
 
   return (
     <AbsoluteFill
@@ -144,6 +166,22 @@ export const CoverStill: React.FC<ExplainerTimelineProps> = (props) => {
           >
             {badge}
           </span>
+          {sourceRepo ? (
+            <span
+              style={{
+                padding: "10px 22px",
+                borderRadius: 999,
+                background: NOTEBOOK_THEME.colors.amberSoft,
+                border: `2px solid ${NOTEBOOK_THEME.colors.amberBorder}`,
+                fontFamily: NOTEBOOK_THEME.fonts.mono,
+                fontSize: 26,
+                fontWeight: 800,
+                color: NOTEBOOK_THEME.colors.amber,
+              }}
+            >
+              ★ {formatCoverStarCount(sourceRepo.stars)}
+            </span>
+          ) : null}
         </div>
 
         <span
@@ -207,7 +245,169 @@ export const CoverStill: React.FC<ExplainerTimelineProps> = (props) => {
       </div>
 
       {/* Bottom Hero Visual Notebook Card */}
-      {hasTokenHero ? (
+      {sourceRepo ? (
+        <div
+          style={{
+            position: "relative",
+            zIndex: 2,
+            padding: "36px 46px",
+            borderRadius: 28,
+            background: NOTEBOOK_THEME.colors.card,
+            border: `2px solid ${NOTEBOOK_THEME.colors.borderStrong}`,
+            boxShadow: cardShadow,
+            display: "flex",
+            flexDirection: "column",
+            gap: 24,
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 24,
+            }}
+          >
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div
+                style={{
+                  fontFamily: NOTEBOOK_THEME.fonts.mono,
+                  fontSize: 40,
+                  fontWeight: 800,
+                  color: NOTEBOOK_THEME.colors.blue,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  marginBottom: 8,
+                }}
+              >
+                <span style={{ color: NOTEBOOK_THEME.colors.muted, fontWeight: 600 }}>
+                  github.com /{" "}
+                </span>
+                {sourceRepo.full_name}
+              </div>
+              {sourceRepo.description ? (
+                <div
+                  style={{
+                    fontSize: 26,
+                    fontWeight: 500,
+                    color: NOTEBOOK_THEME.colors.inkSoft,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {sourceRepo.description}
+                </div>
+              ) : null}
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 14, flexShrink: 0 }}>
+              {sourceRepo.language ? (
+                <span
+                  style={{
+                    padding: "10px 20px",
+                    borderRadius: 14,
+                    background: NOTEBOOK_THEME.colors.blueSoft,
+                    border: `1.5px solid ${NOTEBOOK_THEME.colors.blueBorder}`,
+                    fontFamily: NOTEBOOK_THEME.fonts.mono,
+                    fontSize: 24,
+                    fontWeight: 700,
+                    color: NOTEBOOK_THEME.colors.blue,
+                  }}
+                >
+                  {sourceRepo.language}
+                </span>
+              ) : null}
+              {sourceRepo.license ? (
+                <span
+                  style={{
+                    padding: "10px 20px",
+                    borderRadius: 14,
+                    background: NOTEBOOK_THEME.colors.greenSoft,
+                    border: `1.5px solid ${NOTEBOOK_THEME.colors.greenBorder}`,
+                    fontFamily: NOTEBOOK_THEME.fonts.mono,
+                    fontSize: 24,
+                    fontWeight: 700,
+                    color: NOTEBOOK_THEME.colors.green,
+                  }}
+                >
+                  {sourceRepo.license}
+                </span>
+              ) : null}
+              {sourceRepo.latest_release ? (
+                <span
+                  style={{
+                    padding: "10px 20px",
+                    borderRadius: 14,
+                    background: NOTEBOOK_THEME.colors.paper,
+                    border: `1.5px solid ${NOTEBOOK_THEME.colors.borderStrong}`,
+                    fontFamily: NOTEBOOK_THEME.fonts.mono,
+                    fontSize: 24,
+                    fontWeight: 700,
+                    color: NOTEBOOK_THEME.colors.inkSoft,
+                  }}
+                >
+                  {sourceRepo.latest_release}
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          {repoPills.length > 0 ? (
+            <div style={{ display: "flex", alignItems: "stretch", gap: 18 }}>
+              {repoPills.map((pill, idxPos) => {
+                const tone = cardTones[idxPos % cardTones.length];
+                return (
+                  <div
+                    key={`${pill}-${idxPos}`}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      padding: "18px 22px",
+                      borderRadius: 18,
+                      background: NOTEBOOK_THEME.colors.paper,
+                      border: `1.5px solid ${tone.border}`,
+                      boxShadow: tileShadow,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 12,
+                    }}
+                  >
+                    <span
+                      style={{
+                        padding: "4px 12px",
+                        borderRadius: 999,
+                        background: tone.bg,
+                        border: `1.5px solid ${tone.border}`,
+                        fontFamily: NOTEBOOK_THEME.fonts.mono,
+                        fontSize: 20,
+                        fontWeight: 800,
+                        color: tone.fg,
+                        flexShrink: 0,
+                      }}
+                    >
+                      0{idxPos + 1}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 26,
+                        fontWeight: 700,
+                        color: NOTEBOOK_THEME.colors.ink,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {pill}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : hasTokenHero ? (
         <div
           style={{
             position: "relative",

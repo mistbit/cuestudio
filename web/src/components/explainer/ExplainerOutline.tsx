@@ -11,6 +11,10 @@ const COMP_DOT: Record<string, string> = {
   AlgoStepBoardScene: "bg-[var(--indigo)]",
   BarDistributionScene: "bg-[var(--accent)]",
   TakeawaySheetScene: "bg-[var(--green-dot)]",
+  RepoHeroScene: "bg-[var(--amber)]",
+  MediaShowcaseScene: "bg-[var(--accent)]",
+  TerminalDemoScene: "bg-[var(--green-dot)]",
+  CompareMatrixScene: "bg-[var(--indigo)]",
 };
 
 function cleanChapterLabel(chapter: string): string {

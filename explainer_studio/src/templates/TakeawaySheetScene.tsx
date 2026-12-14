@@ -43,7 +43,10 @@ const DEFAULT_CARDS: TakeawayCardItem[] = [
   },
 ];
 
-export const TakeawaySheetScene: React.FC<{ scene: TimelineScene }> = ({ scene }) => {
+export const TakeawaySheetScene: React.FC<{
+  scene: TimelineScene;
+  seriesTitle?: string;
+}> = ({ scene, seriesTitle }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const p = (scene.props || {}) as TakeawaySheetProps;
@@ -190,7 +193,9 @@ export const TakeawaySheetScene: React.FC<{ scene: TimelineScene }> = ({ scene }
           >
             {footerText}
           </span>
-          <StatusPill tone="green">FIELD NOTES · AI 黑盒手记</StatusPill>
+          <StatusPill tone="green">
+            FIELD NOTES · {(seriesTitle || "").trim() || "AI 黑盒手记"}
+          </StatusPill>
         </NoteCard>
       ) : null}
     </div>

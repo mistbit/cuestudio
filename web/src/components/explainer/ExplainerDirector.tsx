@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Settings2, Sparkles } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { GitBranch, Settings2, Sparkles } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
 import { explainerApi } from "../../lib/api";
 import {
@@ -10,6 +10,64 @@ import {
 import { cn } from "../../lib/format";
 import type { ExplainerJob } from "../../lib/types";
 import { Button, Switch } from "../ui/Primitives";
+
+const RESERVED_GH_OWNERS = new Set([
+  "trending",
+  "topics",
+  "explore",
+  "search",
+  "settings",
+  "marketplace",
+  "sponsors",
+  "orgs",
+  "organizations",
+  "features",
+  "pricing",
+  "login",
+  "signup",
+  "issues",
+  "pulls",
+  "notifications",
+  "collections",
+  "events",
+  "about",
+]);
+
+function parseGithubRepoInput(
+  raw: string,
+): { owner: string; repo: string; fullName: string; url: string } | null {
+  const text = raw.trim();
+  if (!text) return null;
+
+  const shorthand = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(text);
+  if (shorthand) {
+    const owner = shorthand[1];
+    const repo = shorthand[2].replace(/\.git$/i, "");
+    if (owner && repo && !RESERVED_GH_OWNERS.has(owner.toLowerCase())) {
+      return {
+        owner,
+        repo,
+        fullName: `${owner}/${repo}`,
+        url: `https://github.com/${owner}/${repo}`,
+      };
+    }
+  }
+
+  const re = /(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const owner = m[1];
+    const repo = m[2].replace(/\.git$/i, "");
+    if (!owner || !repo || RESERVED_GH_OWNERS.has(owner.toLowerCase())) continue;
+    return {
+      owner,
+      repo,
+      fullName: `${owner}/${repo}`,
+      url: `https://github.com/${owner}/${repo}`,
+    };
+  }
+  return null;
+}
 
 const QUICK_CHIPS = {
   revise: [
@@ -26,7 +84,7 @@ const QUICK_CHIPS = {
       prompt: "在结尾增加一组 3 条核心工程直觉总结卡片，方便观众截图收藏",
     },
   ],
-  new: [
+  general: [
     {
       label: "Transformer ÷√d_k",
       prompt: "为什么 Transformer 注意力计算要除以 √d_k？用反直觉现象切入再拆解原理",
@@ -40,6 +98,23 @@ const QUICK_CHIPS = {
       prompt: "大模型为什么会一本正经地胡说八道？从自回归概率采样原理解释幻觉",
     },
   ],
+  github: [
+    {
+      label: "astral-sh/uv",
+      repoUrl: "https://github.com/astral-sh/uv",
+      prompt: "重点讲清 Rust 实现为何比 pip 快 10-100 倍以及与 poetry/conda 的取舍",
+    },
+    {
+      label: "mistbit/cuestudio",
+      repoUrl: "https://github.com/mistbit/cuestudio",
+      prompt: "重点讲清音画强制对齐与 Remotion 分镜增量缓存流水线",
+    },
+    {
+      label: "browser-use/browser-use",
+      repoUrl: "https://github.com/browser-use/browser-use",
+      prompt: "拆解 AI Agent 如何通过 DOM 抽取与视觉驱动自动化操作浏览器",
+    },
+  ],
 };
 
 function formatDurShort(sec: number): string {
@@ -51,6 +126,7 @@ function formatDurShort(sec: number): string {
 export function ExplainerDirector() {
   const {
     explainerMeta,
+    activeExplainerSeries,
     explainerScript,
     explainerDirty,
     explainerCurrentId,
@@ -67,7 +143,10 @@ export function ExplainerDirector() {
     explainerScript ? "revise" : "new",
   );
   const [promptText, setPromptText] = useState("");
-  const [durationSec, setDurationSec] = useState(180);
+  const [repoInput, setRepoInput] = useState("");
+  const [durationSec, setDurationSec] = useState(
+    () => activeExplainerSeries.default_duration_sec || 180,
+  );
   const [speaker, setSpeaker] = useState("");
   const [autoBuild, setAutoBuild] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -75,6 +154,7 @@ export function ExplainerDirector() {
   const [optsOpen, setOptsOpen] = useState(false);
 
   const dockRef = useRef<HTMLDivElement | null>(null);
+  const repoInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const initializedRef = useRef(false);
 
@@ -88,6 +168,10 @@ export function ExplainerDirector() {
       setPromptMode("new");
     }
   }, [explainerScript]);
+
+  useEffect(() => {
+    setDurationSec(activeExplainerSeries.default_duration_sec || 180);
+  }, [activeExplainerSeries.id, activeExplainerSeries.default_duration_sec]);
 
   useEffect(() => {
     if (!speaker && explainerScript?.default_speaker) {
@@ -139,20 +223,29 @@ export function ExplainerDirector() {
     }
     setFocused(true);
     window.requestAnimationFrame(() => {
-      const ta = textareaRef.current;
-      if (ta) {
-        ta.focus();
-        const len = ta.value.length;
-        ta.setSelectionRange(len, len);
+      if (nextMode === "new" && activeExplainerSeries.kind === "github_repo") {
+        repoInputRef.current?.focus();
+      } else {
+        const ta = textareaRef.current;
+        if (ta) {
+          ta.focus();
+          const len = ta.value.length;
+          ta.setSelectionRange(len, len);
+        }
       }
     });
-  }, [explainerPromptIntent, explainerScript]);
+  }, [activeExplainerSeries.kind, explainerPromptIntent, explainerScript]);
 
   const isRevise = promptMode === "revise" && Boolean(explainerScript);
+  const isGithubMode = !isRevise && activeExplainerSeries.kind === "github_repo";
+  const parsedRepo = useMemo(
+    () => (isGithubMode ? parseGithubRepoInput(repoInput) : null),
+    [isGithubMode, repoInput],
+  );
+
   const llm = explainerMeta?.llm;
   const rawModel = llm?.model || llm?.provider || "";
   const shortModel = rawModel.split("/").pop() || rawModel;
-  const chips = QUICK_CHIPS[isRevise ? "revise" : "new"];
   const liveAiJobs = explainerJobs.filter(
     (j) => isExplainerJobLive(j) && j.kind === "ai_generate",
   );
@@ -163,8 +256,15 @@ export function ExplainerDirector() {
 
   const handleGenerate = async () => {
     const cleanPrompt = promptText.trim();
-    if (cleanPrompt.length < 2) {
-      notice("请先输入描述视频主题或修改要求的提示词");
+    if (isGithubMode) {
+      if (!parsedRepo) {
+        notice("请先粘贴有效的 GitHub 仓库链接（如 https://github.com/astral-sh/uv）");
+        setFocused(true);
+        repoInputRef.current?.focus();
+        return;
+      }
+    } else if (cleanPrompt.length < 2) {
+      notice(isRevise ? "请输入修改指令" : "请先输入描述视频主题的提示词");
       setFocused(true);
       textareaRef.current?.focus();
       return;
@@ -179,15 +279,19 @@ export function ExplainerDirector() {
       const job = await explainerApi<ExplainerJob>("generate", {
         method: "POST",
         body: {
-          prompt: cleanPrompt,
+          prompt: isGithubMode ? cleanPrompt || parsedRepo!.url : cleanPrompt,
           mode: isRevise ? "revise" : "new",
           episode_id: isRevise ? explainerScript?.episode_id : null,
+          repo_url: isGithubMode ? parsedRepo!.url : null,
+          series_id: isRevise ? undefined : activeExplainerSeries.id,
+          series_title: isRevise ? undefined : activeExplainerSeries.title,
           target_duration_sec: durationSec,
           speaker: speaker || null,
           auto_build: autoBuild,
         },
       });
       setPromptText("");
+      if (isGithubMode) setRepoInput("");
       setFocused(false);
       trackExplainerJob(job, { focusEpisode: !isRevise });
       const epNum = extractEpisodeNumber(job.episode_id, job.episode_number);
@@ -196,8 +300,8 @@ export function ExplainerDirector() {
       } else if (!isRevise) {
         notice(
           autoBuild
-            ? `已创建 EP${epNum}，AI 正在编排剧本并渲染成片`
-            : `已创建 EP${epNum}，AI 正在编排分镜剧本`,
+            ? `已在「${activeExplainerSeries.title}」创建 EP${epNum}，正在生成并渲染`
+            : `已在「${activeExplainerSeries.title}」创建 EP${epNum}，正在编排分镜`,
         );
       } else {
         notice(
@@ -212,6 +316,9 @@ export function ExplainerDirector() {
       setSubmitting(false);
     }
   };
+
+  const showQuickChips =
+    focused && (isGithubMode ? !repoInput.trim() : !promptText.trim());
 
   return (
     <div
@@ -320,26 +427,74 @@ export function ExplainerDirector() {
           </div>
         )}
 
-        {/* Suggestion chips only when focused & empty */}
-        {focused && !promptText.trim() && (
-          <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--edge)] px-3.5 py-2">
-            {chips.map((c) => (
-              <button
-                key={c.label}
-                type="button"
-                onClick={() => {
-                  setPromptText(c.prompt);
-                  textareaRef.current?.focus();
-                }}
-                className="rounded-full border border-[var(--edge)] bg-[var(--surface)]/80 px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-2)] transition hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
-              >
-                {c.label}
-              </button>
-            ))}
+        {/* Explicit GitHub URL bar when active series is github_repo */}
+        {isGithubMode && (
+          <div className="flex items-center gap-2 border-b border-[var(--edge)] bg-[var(--surface-sub)]/60 px-3.5 py-2">
+            <GitBranch className="h-3.5 w-3.5 shrink-0 text-[#ff9500]" />
+            <input
+              ref={repoInputRef}
+              type="text"
+              value={repoInput}
+              onFocus={() => setFocused(true)}
+              onChange={(e) => setRepoInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleGenerate();
+                }
+              }}
+              placeholder="粘贴 GitHub 仓库链接（如 https://github.com/astral-sh/uv）"
+              aria-label="GitHub 仓库链接"
+              className="min-w-0 flex-1 bg-transparent font-mono text-[12.5px] text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--muted)] focus:outline-none"
+            />
+            {parsedRepo ? (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--green-soft)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--green)]">
+                ✓ {parsedRepo.fullName}
+              </span>
+            ) : (
+              <span className="shrink-0 text-[10.5px] font-medium text-[var(--muted)]">
+                {activeExplainerSeries.title}
+              </span>
+            )}
           </div>
         )}
 
-        {/* Compact Input Row (wraps cleanly on < sm mobile; single horizontal dock on >= sm) */}
+        {/* Suggestion chips when focused & empty */}
+        {showQuickChips && (
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--edge)] px-3.5 py-2">
+            {isGithubMode
+              ? QUICK_CHIPS.github.map((c) => (
+                  <button
+                    key={c.label}
+                    type="button"
+                    onClick={() => {
+                      setRepoInput(c.repoUrl);
+                      setPromptText(c.prompt);
+                      textareaRef.current?.focus();
+                    }}
+                    className="rounded-full border border-[var(--edge)] bg-[var(--surface)]/80 px-2.5 py-0.5 font-mono text-[11px] font-medium text-[var(--ink-2)] transition hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+                  >
+                    {c.label}
+                  </button>
+                ))
+              : (isRevise ? QUICK_CHIPS.revise : QUICK_CHIPS.general).map((c) => (
+                  <button
+                    key={c.label}
+                    type="button"
+                    onClick={() => {
+                      setPromptText(c.prompt);
+                      textareaRef.current?.focus();
+                    }}
+                    className="rounded-full border border-[var(--edge)] bg-[var(--surface)]/80 px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-2)] transition hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+                  >
+                    {c.label}
+                  </button>
+                ))}
+          </div>
+        )}
+
+        {/* Compact Input Row */}
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-2 sm:flex-nowrap sm:items-end">
           <div
             role="tablist"
@@ -396,7 +551,9 @@ export function ExplainerDirector() {
             placeholder={
               isRevise
                 ? "告诉 AI 怎么改这一集…（Enter 发送）"
-                : "输入科普主题，AI 生成脚本并出片…（Enter 发送）"
+                : isGithubMode
+                  ? "补充讲解侧重点（可选，如：重点讲架构原理与选型对比）…"
+                  : `在「${activeExplainerSeries.title}」新建一集：输入科普主题…（Enter 发送）`
             }
             className="order-1 w-full resize-none overflow-hidden border-0 bg-transparent py-1 text-[13px] leading-snug text-[var(--ink)] placeholder:truncate placeholder:text-[var(--muted)] focus:outline-none sm:order-2 sm:w-auto sm:min-w-0 sm:flex-1"
           />

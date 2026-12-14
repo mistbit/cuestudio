@@ -11,16 +11,19 @@ import { explainerApi, newsApi, rootApi } from "../lib/api";
 import {
   buildExplainerSidebarItems,
   type ExplainerSidebarItem,
+  filterSidebarItemsBySeries,
   getActiveExplainerJob,
   isExplainerJobLive,
 } from "../lib/explainer";
 import {
   readPendingDrafts,
   readStoredChannel,
+  readStoredExplainerSeries,
   readStoredTheme,
   readStoredWorkspace,
   writePendingDrafts,
   writeStoredChannel,
+  writeStoredExplainerSeries,
   writeStoredTheme,
   writeStoredWorkspace,
 } from "../lib/storage";
@@ -35,6 +38,7 @@ import type {
   ExplainerJob,
   ExplainerMeta,
   ExplainerScript,
+  ExplainerSeries,
   ExplainerSubtab,
   LangCode,
   LibraryResponse,
@@ -67,6 +71,19 @@ const CHANNEL_FALLBACK: ChannelInfo = {
   douyin_tags: "#AI快讯 #科技资讯",
   sections: [],
   builtin: true,
+};
+
+const SERIES_FALLBACK: ExplainerSeries = {
+  id: "ai-blackbox",
+  title: "AI 黑盒手记",
+  kind: "general",
+  accent: "#007aff",
+  description: "一句话生成 3–7 分钟硬核计算机与 AI 原理动画",
+  default_duration_sec: 180,
+  default_speaker: "",
+  builtin: true,
+  episodes_count: 0,
+  active_jobs_count: 0,
 };
 
 function parseHash(hash: string): { view: ViewId; taskId: string | null } {
@@ -156,6 +173,10 @@ interface StudioContextValue {
 
   // Explainer Workspace State
   explainerMeta: ExplainerMeta | null;
+  explainerSeries: ExplainerSeries[];
+  currentExplainerSeriesId: string;
+  activeExplainerSeries: ExplainerSeries;
+  explainerSeriesItems: ExplainerSidebarItem[];
   explainerEpisodes: ExplainerEpisodeSummary[];
   explainerCurrentId: string;
   explainerDetail: ExplainerDetail | null;
@@ -174,9 +195,18 @@ interface StudioContextValue {
   setExplainerAdvancedOpen: React.Dispatch<React.SetStateAction<boolean>>;
   explainerCreateOpen: boolean;
   setExplainerCreateOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  explainerSeriesModalOpen: boolean;
+  editingExplainerSeries: ExplainerSeries | null;
+  openExplainerSeriesModal: (series?: ExplainerSeries | null) => void;
+  closeExplainerSeriesModal: () => void;
   explainerBiliOpen: boolean;
   setExplainerBiliOpen: React.Dispatch<React.SetStateAction<boolean>>;
   loadExplainerOverview: (preferredId?: string | null) => Promise<void>;
+  switchExplainerSeries: (seriesId: string) => Promise<void>;
+  refreshExplainerSeries: (opts?: {
+    preferredSeriesId?: string | null;
+    preferredEpisodeId?: string | null;
+  }) => Promise<void>;
   selectExplainerEpisode: (episodeId: string) => Promise<void>;
   updateExplainerScript: (
     updater: (prev: ExplainerScript) => ExplainerScript,
@@ -268,6 +298,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
   // Explainer state
   const [explainerMeta, setExplainerMeta] = useState<ExplainerMeta | null>(null);
+  const [explainerSeries, setExplainerSeries] = useState<ExplainerSeries[]>([]);
+  const [currentExplainerSeriesId, setCurrentExplainerSeriesId] = useState<string>(
+    () => readStoredExplainerSeries() || "ai-blackbox",
+  );
   const [explainerEpisodes, setExplainerEpisodes] = useState<ExplainerEpisodeSummary[]>([]);
   const [explainerCurrentId, setExplainerCurrentId] = useState<string>("");
   const [explainerDetail, setExplainerDetail] = useState<ExplainerDetail | null>(null);
@@ -281,6 +315,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     useState<ExplainerPromptIntent | null>(null);
   const [explainerAdvancedOpen, setExplainerAdvancedOpen] = useState(false);
   const [explainerCreateOpen, setExplainerCreateOpen] = useState(false);
+  const [explainerSeriesModalOpen, setExplainerSeriesModalOpen] = useState(false);
+  const [editingExplainerSeries, setEditingExplainerSeries] =
+    useState<ExplainerSeries | null>(null);
   const [explainerBiliOpen, setExplainerBiliOpen] = useState(false);
 
   // Global & Overlay states
@@ -313,6 +350,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const expCheckTimerRef = useRef<number | null>(null);
   const suppressHashRef = useRef(false);
   const explainerEpisodesRef = useRef<ExplainerEpisodeSummary[]>([]);
+  const explainerSeriesRef = useRef<ExplainerSeries[]>([]);
+  const currentExplainerSeriesIdRef = useRef<string>(currentExplainerSeriesId);
   const explainerCurrentIdRef = useRef<string>("");
   const explainerScriptRef = useRef<ExplainerScript | null>(null);
   const explainerDirtyRef = useRef<boolean>(false);
@@ -354,7 +393,17 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     return JSON.stringify(explainerScript) !== explainerSavedJson;
   }, [explainerScript, explainerSavedJson]);
 
+  const activeExplainerSeries = useMemo(
+    () =>
+      explainerSeries.find((s) => s.id === currentExplainerSeriesId) ||
+      explainerSeries[0] ||
+      SERIES_FALLBACK,
+    [currentExplainerSeriesId, explainerSeries],
+  );
+
   explainerEpisodesRef.current = explainerEpisodes;
+  explainerSeriesRef.current = explainerSeries;
+  currentExplainerSeriesIdRef.current = currentExplainerSeriesId;
   explainerCurrentIdRef.current = explainerCurrentId;
   explainerScriptRef.current = explainerScript;
   explainerDirtyRef.current = explainerDirty;
@@ -370,6 +419,17 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       ),
     [dismissedExpJobIds, explainerEpisodes, explainerJobs],
   );
+
+  const explainerSeriesItems = useMemo(
+    () => filterSidebarItemsBySeries(explainerSidebarItems, activeExplainerSeries.title),
+    [activeExplainerSeries.title, explainerSidebarItems],
+  );
+
+  useEffect(() => {
+    if (activeExplainerSeries?.id) {
+      writeStoredExplainerSeries(activeExplainerSeries.id);
+    }
+  }, [activeExplainerSeries?.id]);
 
   const explainerActiveJob = useMemo(
     () => getActiveExplainerJob(explainerJobs, explainerCurrentId, dismissedExpJobIds),
@@ -590,38 +650,85 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   );
 
   const loadExplainerOverview = useCallback(
-    async (preferredId?: string | null) => {
+    async (preferredId?: string | null, preferredSeriesId?: string | null) => {
       const [meta, list] = await Promise.all([
         explainerApi<ExplainerMeta>("meta"),
-        explainerApi<{ episodes: ExplainerEpisodeSummary[]; jobs: ExplainerJob[] }>(
-          "episodes",
-        ),
+        explainerApi<{
+          episodes: ExplainerEpisodeSummary[];
+          jobs: ExplainerJob[];
+          series?: ExplainerSeries[];
+        }>("episodes"),
       ]);
       setExplainerMeta(meta);
       const eps = list.episodes || [];
       const jobsList = list.jobs || [];
+      const seriesList =
+        list.series && list.series.length > 0 ? list.series : [SERIES_FALLBACK];
       setExplainerEpisodes(eps);
       setExplainerJobs(jobsList);
+      setExplainerSeries(seriesList);
 
-      const epIds = new Set(eps.map((e) => e.episode_id));
-      const pendingItems = buildExplainerSidebarItems(
+      const allSidebar = buildExplainerSidebarItems(
         eps,
         jobsList,
         dismissedExpJobIdsRef.current,
-      ).filter((i) => i.is_pending);
+      );
+      const epIds = new Set(eps.map((e) => e.episode_id));
+      const pendingItems = allSidebar.filter((i) => i.is_pending);
       const pendingIds = new Set(pendingItems.map((i) => i.episode_id));
       const curId = explainerCurrentIdRef.current;
+
+      // Resolve target series first
+      let chosenSeries: ExplainerSeries | undefined;
+      if (preferredSeriesId) {
+        chosenSeries = seriesList.find((s) => s.id === preferredSeriesId);
+      }
+      if (!chosenSeries && preferredId) {
+        const prefEp = eps.find((e) => e.episode_id === preferredId);
+        const prefJob = jobsList.find((j) => j.episode_id === preferredId);
+        const prefSeriesTitle = (prefEp?.series_title || prefJob?.series_title || "").trim();
+        if (prefSeriesTitle) {
+          chosenSeries = seriesList.find((s) => s.title.trim() === prefSeriesTitle);
+        }
+      }
+      if (!chosenSeries) {
+        chosenSeries = seriesList.find((s) => s.id === currentExplainerSeriesIdRef.current);
+      }
+      if (!chosenSeries) {
+        const storedId = readStoredExplainerSeries();
+        if (storedId) chosenSeries = seriesList.find((s) => s.id === storedId);
+      }
+      if (!chosenSeries) {
+        chosenSeries = seriesList[0];
+      }
+      if (chosenSeries) {
+        setCurrentExplainerSeriesId(chosenSeries.id);
+        currentExplainerSeriesIdRef.current = chosenSeries.id;
+      }
+
+      const activeSeriesTitle = (chosenSeries?.title || "").trim();
+      const seriesEps = activeSeriesTitle
+        ? eps.filter((e) => (e.series_title || "").trim() === activeSeriesTitle)
+        : eps;
+      const seriesPending = activeSeriesTitle
+        ? pendingItems.filter((i) => (i.series_title || "").trim() === activeSeriesTitle)
+        : pendingItems;
+      const seriesEpIds = new Set(seriesEps.map((e) => e.episode_id));
+      const seriesPendingIds = new Set(seriesPending.map((i) => i.episode_id));
 
       let targetId = "";
       if (preferredId && (epIds.has(preferredId) || pendingIds.has(preferredId))) {
         targetId = preferredId;
-      } else if (curId && (epIds.has(curId) || pendingIds.has(curId))) {
+      } else if (
+        curId &&
+        (seriesEpIds.has(curId) || seriesPendingIds.has(curId))
+      ) {
         targetId = curId;
-      } else if (eps.length > 0) {
-        targetId = eps[0].episode_id;
+      } else if (seriesEps.length > 0) {
+        targetId = seriesEps[0].episode_id;
       } else {
-        const firstLivePending = pendingItems.find((i) => i.active_job);
-        targetId = firstLivePending?.episode_id || pendingItems[0]?.episode_id || "";
+        const firstLivePending = seriesPending.find((i) => i.active_job);
+        targetId = firstLivePending?.episode_id || seriesPending[0]?.episode_id || "";
       }
 
       if (targetId && epIds.has(targetId)) {
@@ -644,6 +751,26 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     [loadExplainerEpisode],
   );
 
+  const openExplainerSeriesModal = useCallback((series: ExplainerSeries | null = null) => {
+    setEditingExplainerSeries(series);
+    setExplainerSeriesModalOpen(true);
+  }, []);
+
+  const closeExplainerSeriesModal = useCallback(() => {
+    setExplainerSeriesModalOpen(false);
+    setEditingExplainerSeries(null);
+  }, []);
+
+  const refreshExplainerSeries = useCallback(
+    async (opts?: { preferredSeriesId?: string | null; preferredEpisodeId?: string | null }) => {
+      await loadExplainerOverview(
+        opts?.preferredEpisodeId ?? null,
+        opts?.preferredSeriesId ?? currentExplainerSeriesIdRef.current,
+      );
+    },
+    [loadExplainerOverview],
+  );
+
   const saveExplainerScript = useCallback(
     async (showToast = true, scriptOverride?: ExplainerScript) => {
       const targetScript = scriptOverride || explainerScript;
@@ -659,6 +786,13 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       setExplainerEpisodes((prev) =>
         prev.map((e) => (e.episode_id === res.episode.episode_id ? res.episode : e)),
       );
+      const matchedSeries = explainerSeriesRef.current.find(
+        (s) => s.title.trim() === res.script.series_title.trim(),
+      );
+      if (matchedSeries && matchedSeries.id !== currentExplainerSeriesIdRef.current) {
+        setCurrentExplainerSeriesId(matchedSeries.id);
+        currentExplainerSeriesIdRef.current = matchedSeries.id;
+      }
       if (showToast) notice("已保存科普脚本 JSON");
     },
     [explainerScript, notice],
@@ -667,13 +801,25 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const selectExplainerEpisode = useCallback(
     async (episodeId: string) => {
       if (!episodeId) return;
-      const inPersisted = explainerEpisodesRef.current.some(
+      const matchedEp = explainerEpisodesRef.current.find(
         (e) => e.episode_id === episodeId,
       );
-      const inJobs = explainerJobsRef.current.some(
+      const matchedJob = explainerJobsRef.current.find(
         (j) => j.episode_id === episodeId,
       );
+      const inPersisted = Boolean(matchedEp);
+      const inJobs = Boolean(matchedJob);
       if (!inPersisted && !inJobs) return;
+      const targetSeriesTitle = (matchedEp?.series_title || matchedJob?.series_title || "").trim();
+      if (targetSeriesTitle) {
+        const foundSeries = explainerSeriesRef.current.find(
+          (s) => s.title.trim() === targetSeriesTitle,
+        );
+        if (foundSeries && foundSeries.id !== currentExplainerSeriesIdRef.current) {
+          setCurrentExplainerSeriesId(foundSeries.id);
+          currentExplainerSeriesIdRef.current = foundSeries.id;
+        }
+      }
       if (
         episodeId === explainerCurrentIdRef.current &&
         ((inPersisted && explainerScriptRef.current) || !inPersisted)
@@ -695,6 +841,58 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [loadExplainerEpisode, saveExplainerScript],
+  );
+
+  const switchExplainerSeries = useCallback(
+    async (seriesId: string) => {
+      if (!seriesId) return;
+      if (seriesId === currentExplainerSeriesIdRef.current && view === "explainer") {
+        setMobileSidebarOpen(false);
+        return;
+      }
+      if (!(await guardUnsaved())) return;
+      setMobileSidebarOpen(false);
+      setCurrentExplainerSeriesId(seriesId);
+      currentExplainerSeriesIdRef.current = seriesId;
+      writeStoredExplainerSeries(seriesId);
+
+      if (view !== "explainer") {
+        setWorkspace("explainer");
+        setView("explainer");
+        await loadExplainerOverview(null, seriesId);
+        return;
+      }
+
+      const targetSeries = explainerSeriesRef.current.find((s) => s.id === seriesId);
+      const title = (targetSeries?.title || "").trim();
+      const items = filterSidebarItemsBySeries(
+        buildExplainerSidebarItems(
+          explainerEpisodesRef.current,
+          explainerJobsRef.current,
+          dismissedExpJobIdsRef.current,
+        ),
+        title,
+      );
+      const firstPersisted = items.find((i) => !i.is_pending && i.episode);
+      const firstPending = items.find((i) => i.is_pending);
+      if (firstPersisted) {
+        await loadExplainerEpisode(firstPersisted.episode_id);
+      } else if (firstPending) {
+        setExplainerCurrentId(firstPending.episode_id);
+        setExplainerDetail(null);
+        setExplainerScript(null);
+        setExplainerSavedJson("");
+        setExplainerCheck(null);
+        setExplainerSubtab("outline");
+      } else {
+        setExplainerCurrentId("");
+        setExplainerDetail(null);
+        setExplainerScript(null);
+        setExplainerSavedJson("");
+        setExplainerCheck(null);
+      }
+    },
+    [guardUnsaved, loadExplainerEpisode, loadExplainerOverview, view],
   );
 
   const dismissExplainerJob = useCallback(
@@ -792,6 +990,15 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
       if (opts?.focusEpisode && !explainerDirtyRef.current) {
+        if (job.series_title) {
+          const matchedSeries = explainerSeriesRef.current.find(
+            (s) => s.title.trim() === job.series_title?.trim(),
+          );
+          if (matchedSeries && matchedSeries.id !== currentExplainerSeriesIdRef.current) {
+            setCurrentExplainerSeriesId(matchedSeries.id);
+            currentExplainerSeriesIdRef.current = matchedSeries.id;
+          }
+        }
         setExplainerCurrentId(job.episode_id);
         setExplainerSubtab("outline");
         const isPersisted = explainerEpisodesRef.current.some(
@@ -1030,18 +1237,32 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         if (initialUrl.view === "explainer") {
           await loadExplainerOverview();
         } else {
-          void explainerApi<{ episodes: ExplainerEpisodeSummary[]; jobs: ExplainerJob[] }>(
-            "episodes",
-          )
+          void explainerApi<{
+            episodes: ExplainerEpisodeSummary[];
+            jobs: ExplainerJob[];
+            series?: ExplainerSeries[];
+          }>("episodes")
             .then((res) => {
               if (cancelled) return;
               const eps = res.episodes || [];
               const jobsList = res.jobs || [];
+              const seriesList =
+                res.series && res.series.length > 0 ? res.series : [SERIES_FALLBACK];
               setExplainerEpisodes(eps);
               setExplainerJobs(jobsList);
+              setExplainerSeries(seriesList);
               if (!explainerCurrentIdRef.current) {
+                const storedSeriesId = readStoredExplainerSeries();
+                const chosen =
+                  seriesList.find((s) => s.id === storedSeriesId) || seriesList[0];
+                if (chosen) setCurrentExplainerSeriesId(chosen.id);
+                const chosenTitle = (chosen?.title || "").trim();
+                const inSeriesEp = eps.find(
+                  (e) => (e.series_title || "").trim() === chosenTitle,
+                );
                 const liveJob = jobsList.find(isExplainerJobLive);
-                const firstId = eps[0]?.episode_id || liveJob?.episode_id || "";
+                const firstId =
+                  inSeriesEp?.episode_id || eps[0]?.episode_id || liveJob?.episode_id || "";
                 if (firstId) setExplainerCurrentId(firstId);
               }
             })
@@ -1222,9 +1443,13 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
             const list = await explainerApi<{
               episodes: ExplainerEpisodeSummary[];
               jobs: ExplainerJob[];
+              series?: ExplainerSeries[];
             }>("episodes");
             if (!cancelled) {
               setExplainerEpisodes(list.episodes || []);
+              if (list.series && list.series.length > 0) {
+                setExplainerSeries(list.series);
+              }
             }
           } catch {
             // Non-fatal; loadTargetId may still update the episode
@@ -1352,6 +1577,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     launchNewsJob,
     setChannels,
     explainerMeta,
+    explainerSeries,
+    currentExplainerSeriesId,
+    activeExplainerSeries,
+    explainerSeriesItems,
     explainerEpisodes,
     explainerCurrentId,
     explainerDetail,
@@ -1370,9 +1599,15 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     setExplainerAdvancedOpen,
     explainerCreateOpen,
     setExplainerCreateOpen,
+    explainerSeriesModalOpen,
+    editingExplainerSeries,
+    openExplainerSeriesModal,
+    closeExplainerSeriesModal,
     explainerBiliOpen,
     setExplainerBiliOpen,
     loadExplainerOverview,
+    switchExplainerSeries,
+    refreshExplainerSeries,
     selectExplainerEpisode,
     updateExplainerScript,
     saveExplainerScript,

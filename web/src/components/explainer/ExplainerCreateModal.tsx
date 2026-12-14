@@ -9,6 +9,8 @@ export function ExplainerCreateModal() {
   const {
     explainerCreateOpen,
     setExplainerCreateOpen,
+    explainerSeries,
+    activeExplainerSeries,
     explainerSidebarItems,
     loadExplainerOverview,
     notice,
@@ -16,23 +18,34 @@ export function ExplainerCreateModal() {
 
   const [episodeId, setEpisodeId] = useState("");
   const [episodeNumber, setEpisodeNumber] = useState("02");
-  const [seriesTitle, setSeriesTitle] = useState("AI 黑盒手记");
+  const [seriesTitle, setSeriesTitle] = useState(activeExplainerSeries.title || "AI 黑盒手记");
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    if (!explainerCreateOpen) return;
-    const maxNum = explainerSidebarItems.reduce((acc, item) => {
+  const computeNextSlotForSeries = (targetTitle: string) => {
+    const selectedSeries = explainerSeries.find((s) => s.title === targetTitle);
+    const inSeries = explainerSidebarItems.filter(
+      (item) => (item.series_title || "").trim() === targetTitle.trim(),
+    );
+    const maxNum = inSeries.reduce((acc, item) => {
       const n = parseInt(item.episode_number, 10);
       return Number.isNaN(n) ? acc : Math.max(acc, n);
     }, 0);
-    const nextNum = Math.max(maxNum + 1, explainerSidebarItems.length + 1);
+    const nextNum = inSeries.length === 0 ? 1 : Math.max(maxNum + 1, inSeries.length + 1);
     const padded = formatPadTwo(nextNum);
+    const prefix = selectedSeries?.kind === "github_repo" ? "gh" : "ep";
+    return { padded, defaultId: `${prefix}${padded}-topic` };
+  };
+
+  useEffect(() => {
+    if (!explainerCreateOpen) return;
+    const initTitle = activeExplainerSeries.title || "AI 黑盒手记";
+    const { padded, defaultId } = computeNextSlotForSeries(initTitle);
+    setSeriesTitle(initTitle);
     setEpisodeNumber(padded);
-    setEpisodeId(`ep${padded}-topic`);
-    setSeriesTitle("AI 黑盒手记");
+    setEpisodeId(defaultId);
     setTitle("");
-  }, [explainerCreateOpen, explainerSidebarItems]);
+  }, [explainerCreateOpen, activeExplainerSeries.title]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,13 +100,24 @@ export function ExplainerCreateModal() {
           </Field>
         </div>
 
-        <Field label="系列名称">
-          <input
-            required
+        <Field label="所属栏目">
+          <select
             value={seriesTitle}
-            onChange={(e) => setSeriesTitle(e.target.value)}
+            onChange={(e) => {
+              const nextTitle = e.target.value;
+              setSeriesTitle(nextTitle);
+              const { padded, defaultId } = computeNextSlotForSeries(nextTitle);
+              setEpisodeNumber(padded);
+              setEpisodeId(defaultId);
+            }}
             className="apple-input w-full"
-          />
+          >
+            {explainerSeries.map((s) => (
+              <option key={s.id} value={s.title}>
+                {s.title}
+              </option>
+            ))}
+          </select>
         </Field>
 
         <Field label="剧集主标题">

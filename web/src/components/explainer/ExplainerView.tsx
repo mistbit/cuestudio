@@ -26,6 +26,9 @@ import { ExplainerVoiceCover } from "./ExplainerVoiceCover";
 export function ExplainerView() {
   const {
     explainerMeta,
+    explainerSeries,
+    activeExplainerSeries,
+    explainerSeriesItems,
     explainerSidebarItems,
     explainerCurrentId,
     explainerDetail,
@@ -36,6 +39,7 @@ export function ExplainerView() {
     setExplainerAdvancedOpen,
     setExplainerCreateOpen,
     setExplainerBiliOpen,
+    switchExplainerSeries,
     selectExplainerEpisode,
     saveExplainerScript,
     runExplainerCheck,
@@ -155,23 +159,37 @@ export function ExplainerView() {
           {/* Clean Single-Row Episode Header */}
           <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
-              <select
-                value={explainerCurrentId}
-                onChange={(e) => void selectExplainerEpisode(e.target.value)}
-                aria-label="选择科普剧集"
-                className="apple-input h-9 w-full truncate py-1.5 text-[12.5px] font-semibold lg:hidden"
-              >
-                {explainerSidebarItems.map((ep) => (
-                  <option key={ep.episode_id} value={ep.episode_id}>
-                    EP{ep.episode_number} · {ep.title}
-                    {ep.active_job
-                      ? ` (${formatExplainerJobBadge(ep.active_job)})`
-                      : ep.failed_job
-                        ? " (失败)"
-                        : ""}
-                  </option>
-                ))}
-              </select>
+              <div className="grid w-full grid-cols-2 gap-2 lg:hidden">
+                <select
+                  value={activeExplainerSeries.id}
+                  onChange={(e) => void switchExplainerSeries(e.target.value)}
+                  aria-label="选择科普栏目"
+                  className="apple-input h-9 w-full truncate py-1.5 text-[12.5px] font-semibold"
+                >
+                  {explainerSeries.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.title}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={explainerCurrentId}
+                  onChange={(e) => void selectExplainerEpisode(e.target.value)}
+                  aria-label="选择科普剧集"
+                  className="apple-input h-9 w-full truncate py-1.5 text-[12.5px] font-semibold"
+                >
+                  {explainerSeriesItems.map((ep) => (
+                    <option key={ep.episode_id} value={ep.episode_id}>
+                      EP{ep.episode_number} · {ep.title}
+                      {ep.active_job
+                        ? ` (${formatExplainerJobBadge(ep.active_job)})`
+                        : ep.failed_job
+                          ? " (失败)"
+                          : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
               <div className="hidden min-w-0 max-w-full items-center gap-2 lg:flex">
                 <span className="shrink-0 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[11px] font-bold text-[var(--accent-text)]">
@@ -184,6 +202,23 @@ export function ExplainerView() {
               <span className="shrink-0 text-[12px] text-[var(--muted)] tabular-nums">
                 {durStr} · {speakerDisplayName(explainerScript.default_speaker)}
               </span>
+              {explainerScript.source_repo?.url && (
+                <a
+                  href={explainerScript.source_repo.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--edge)] bg-[var(--surface-sub)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--ink-2)] transition hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+                >
+                  <span>{explainerScript.source_repo.full_name}</span>
+                  <span>
+                    · ★{" "}
+                    {explainerScript.source_repo.stars >= 1000
+                      ? `${(explainerScript.source_repo.stars / 1000).toFixed(1).replace(/\.0$/, "")}k`
+                      : explainerScript.source_repo.stars}
+                  </span>
+                  <ExternalLink className="h-2.5 w-2.5" />
+                </a>
+              )}
               {latestBili?.url && (
                 <a
                   href={latestBili.url}
@@ -359,9 +394,20 @@ export function ExplainerView() {
       ) : (
         <div className="mx-auto max-w-[820px] space-y-6 pb-8">
           <Card className="p-8 text-center">
-            <div className="text-[16px] font-bold text-[var(--ink)]">还没有科普动画剧集</div>
+            <div className="inline-flex items-center gap-2 rounded-full border border-[var(--edge)] bg-[var(--surface-sub)] px-3 py-1 text-[12px] font-semibold text-[var(--ink-2)]">
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ background: activeExplainerSeries.accent || "#007aff" }}
+              />
+              <span>{activeExplainerSeries.title}</span>
+            </div>
+            <div className="mt-3 text-[16px] font-bold text-[var(--ink)]">
+              「{activeExplainerSeries.title}」还没有剧集
+            </div>
             <p className="mt-1.5 text-[13px] text-[var(--muted)]">
-              在下方输入科普主题，AI 导演将自动生成分镜剧本并渲染成片。
+              {activeExplainerSeries.kind === "github_repo"
+                ? "在下方粘贴 GitHub 仓库链接，AI 导演将自动采编并渲染 3 分钟开源拆解成片。"
+                : "在下方输入科普主题，AI 导演将自动生成分镜剧本并渲染成片。"}
             </p>
             <div className="mt-4 flex justify-center gap-2">
               <Button

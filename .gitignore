@@ -14,3 +14,4 @@ output/
 # Earlier local voice take; the daily pipeline uses assets/serena-reference.wav.
 /assets/narrator.wav
 explainer_studio/public/preview_audio.wav
+explainer_studio/public/episode_media/

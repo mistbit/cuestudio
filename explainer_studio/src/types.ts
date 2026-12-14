@@ -39,6 +39,20 @@ export interface TimelineChapter {
   start_frame: number;
 }
 
+export interface SourceRepoMeta {
+  url: string;
+  full_name: string;
+  description: string;
+  stars: number;
+  forks: number;
+  language: string;
+  license: string;
+  homepage: string;
+  latest_release: string;
+  topics: string[];
+  captured_at: string;
+}
+
 export interface ExplainerTimelineProps extends Record<string, unknown> {
   episode_id: string;
   series_title: string;
@@ -53,6 +67,7 @@ export interface ExplainerTimelineProps extends Record<string, unknown> {
   total_frames: number;
   duration_sec: number;
   speaker: string;
+  source_repo?: SourceRepoMeta | null;
   chapters: TimelineChapter[];
   scenes: TimelineScene[];
   preview_audio_file?: string;

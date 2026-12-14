@@ -29,8 +29,9 @@ export function Topbar() {
     activeChannel,
     edition,
     tasks,
+    activeExplainerSeries,
     explainerScript,
-    explainerSidebarItems,
+    explainerSeriesItems,
     explainerCurrentId,
     explainerActiveJob,
     setEditionDrawerOpen,
@@ -42,7 +43,7 @@ export function Topbar() {
   } = useStudio();
 
   const isEditionView = view === "film" || view === "edit";
-  const activeExpEp = explainerSidebarItems.find(
+  const activeExpEp = explainerSeriesItems.find(
     (e) => e.episode_id === explainerCurrentId,
   );
   const expNum = explainerScript?.episode_number || activeExpEp?.episode_number || "";
@@ -53,7 +54,7 @@ export function Topbar() {
     crumbGroup = "全局系统";
     crumbPage = "环境与维护";
   } else if (workspace === "explainer") {
-    crumbGroup = "科普动画工坊";
+    crumbGroup = activeExplainerSeries.title || "科普动画工坊";
     crumbPage = expNum ? `EP${expNum}` : "剧集工作区";
   }
 

@@ -15,7 +15,14 @@ from explainer.bilibili import (
     BilibiliUploadRequest,
     publish_explainer_to_bilibili,
 )
-from explainer.planner import generate_script_from_prompt, next_episode_slot
+from explainer.github_ingest import fetch_github_dossier, parse_github_repo_url
+from explainer.planner import (
+    DEFAULT_GITHUB_DURATION_SEC,
+    DEFAULT_GITHUB_SERIES_TITLE,
+    generate_github_repo_script,
+    generate_script_from_prompt,
+    next_episode_slot,
+)
 from explainer.providers import generate_voice_auditions, synthesize_script_lines
 from explainer.render import render_episode_incremental
 from explainer.schema import ExplainerScript, load_script
@@ -221,6 +228,85 @@ def cmd_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_plan_github(args: argparse.Namespace) -> int:
+    parsed = parse_github_repo_url(args.repo_url)
+    if parsed is None:
+        print(
+            f"[ERR] 无法识别有效的 GitHub 仓库地址：{args.repo_url}（示例：https://github.com/owner/repo）",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 1
+    owner, repo = parsed
+    ep_dir = (args.episodes_dir or ROOT / "explainer" / "episodes").resolve()
+    ep_dir.mkdir(parents=True, exist_ok=True)
+    ep_num, auto_id = next_episode_slot(
+        ep_dir,
+        f"{owner} {repo}",
+        series_title=args.series_title,
+        id_prefix="gh",
+    )
+    ep_id = args.episode_id or auto_id
+    eff_num = args.episode_number or ep_num
+    ep_out_dir = (
+        Path(args.out_dir) if args.out_dir else ROOT / "output" / "explainer" / ep_id
+    ).resolve()
+    ep_out_dir.mkdir(parents=True, exist_ok=True)
+
+    print(
+        f"[GitHub] 采集仓库事实档案 {owner}/{repo} -> {ep_out_dir / 'media'}...",
+        flush=True,
+    )
+    dossier = fetch_github_dossier(
+        owner,
+        repo,
+        media_dir=ep_out_dir / "media",
+        episode_id=ep_id,
+        capture_screenshot=not bool(args.no_screenshot),
+        log_fn=lambda msg: print(msg, flush=True),
+    )
+
+    print(
+        f"[AI] 编排 {args.series_title} EP{eff_num} ({ep_id}, 目标 {args.duration}s)...",
+        flush=True,
+    )
+    script, report = generate_github_repo_script(
+        dossier,
+        extra_instruction=args.prompt,
+        episode_id=ep_id,
+        episode_number=eff_num,
+        series_title=args.series_title,
+        target_duration_sec=args.duration,
+        speaker=args.speaker,
+        tts_provider=args.provider,
+    )
+    dest = ep_dir / f"{ep_id.replace('-', '_')}.json"
+    dest.write_text(
+        json.dumps(script.model_dump(), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(
+        f"剧本已生成：{dest} ({report['scenes_checked']} 分镜 / {report['lines_checked']} 句)",
+        flush=True,
+    )
+    if args.auto_build:
+        build_args = argparse.Namespace(
+            script=dest,
+            provider=None,
+            speaker=None,
+            speech_rate=None,
+            tts_context=None,
+            bgm=None,
+            out_dir=ep_out_dir,
+            scene=None,
+            force=False,
+            skip_render=False,
+            verify_frames=True,
+        )
+        return cmd_build(build_args)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m explainer.cli",
@@ -329,6 +415,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--episodes-dir", type=Path, default=None, help="脚本输出目录")
     p_plan.add_argument("--auto-build", action="store_true", help="生成脚本后立即渲染 1080p 成片")
     p_plan.set_defaults(func=cmd_plan)
+
+    p_gh = sub.add_parser("plan-github", help="输入 GitHub 仓库链接，生成 3 分钟开源项目拆解剧本")
+    p_gh.add_argument("repo_url", type=str, help="GitHub 仓库链接或 owner/repo")
+    p_gh.add_argument("--prompt", type=str, default="", help="补充讲解侧重点或要求")
+    p_gh.add_argument("--episode-id", type=str, default=None, help="自定义剧集 ID")
+    p_gh.add_argument("--episode-number", type=str, default=None, help="自定义期号")
+    p_gh.add_argument(
+        "--series-title",
+        type=str,
+        default=DEFAULT_GITHUB_SERIES_TITLE,
+        help="栏目系列名称",
+    )
+    p_gh.add_argument(
+        "--duration",
+        type=int,
+        default=DEFAULT_GITHUB_DURATION_SEC,
+        help="目标时长（秒，默认 180）",
+    )
+    p_gh.add_argument("--provider", choices=("volc", "mlx"), default="volc", help="配音后端")
+    p_gh.add_argument("--speaker", type=str, default=None, help="默认音色 ID")
+    p_gh.add_argument("--episodes-dir", type=Path, default=None, help="脚本输出目录")
+    p_gh.add_argument("--out-dir", type=Path, default=None, help="成片与截图输出目录")
+    p_gh.add_argument("--no-screenshot", action="store_true", help="跳过 Playwright 网页实拍截图")
+    p_gh.add_argument("--auto-build", action="store_true", help="生成脚本后立即渲染 1080p 成片")
+    p_gh.set_defaults(func=cmd_plan_github)
     return parser
 
 

@@ -574,6 +574,7 @@ def align_and_assemble(
         "total_frames": total_frames,
         "duration_sec": round(total_frames / fps, 3),
         "speaker": speaker,
+        "source_repo": script.source_repo.model_dump() if script.source_repo else None,
         "chapters": chapters_out,
         "scenes": scenes_out,
     }
