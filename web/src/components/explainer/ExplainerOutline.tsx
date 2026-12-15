@@ -1,14 +1,18 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Film,
   Image as ImageIcon,
+  Loader2,
+  RefreshCw,
+  Search,
   Settings2,
   Sparkles,
   X,
   Zap,
 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
+import { explainerApi } from "../../lib/api";
 import { cn, formatPadTwo } from "../../lib/format";
 import { Button, Card, Subcard } from "../ui/Primitives";
 
@@ -88,14 +92,71 @@ export function ExplainerOutline({
     explainerDetail,
     explainerScript,
     explainerCheck,
+    explainerDirty,
     updateExplainerScript,
+    saveExplainerScript,
+    selectExplainerEpisode,
     triggerExplainerPrompt,
     setLightbox,
+    notice,
   } = useStudio();
+
+  const [castingBusySceneId, setCastingBusySceneId] = useState<string | null>(null);
 
   if (!explainerScript) return null;
   const timeline = explainerDetail?.timeline;
   const fps = Number(timeline?.fps || explainerScript.fps || 30);
+
+  const handleCycleCandidate = async (sceneId: string, candidateIndex: number) => {
+    if (castingBusySceneId) return;
+    setCastingBusySceneId(sceneId);
+    try {
+      if (explainerDirty) {
+        await saveExplainerScript(false);
+      }
+      await explainerApi(
+        `episodes/${encodeURIComponent(explainerScript.episode_id)}/media/apply-candidate`,
+        {
+          method: "POST",
+          body: { scene_id: sceneId, candidate_index: candidateIndex },
+        },
+      );
+      await selectExplainerEpisode(explainerScript.episode_id);
+      notice(`已切换第 ${candidateIndex + 1} 号候选素材`);
+    } catch (err) {
+      notice(err instanceof Error ? err.message : "切换候选素材失败");
+    } finally {
+      setCastingBusySceneId(null);
+    }
+  };
+
+  const handleRecastScene = async (sceneId: string) => {
+    if (castingBusySceneId) return;
+    setCastingBusySceneId(sceneId);
+    try {
+      if (explainerDirty) {
+        await saveExplainerScript(false);
+      }
+      const res = await explainerApi<{
+        matched?: boolean;
+        reason?: string;
+        media_casting?: Record<string, { reason?: string }>;
+      }>(
+        `episodes/${encodeURIComponent(explainerScript.episode_id)}/scenes/${encodeURIComponent(sceneId)}/recast-media`,
+        { method: "POST", body: {} },
+      );
+      await selectExplainerEpisode(explainerScript.episode_id);
+      notice(
+        res?.reason ||
+          res?.media_casting?.[sceneId]?.reason ||
+          (res?.matched ? "已完成该幕素材重搜与视觉选片" : "未找到更契合的外部素材，已保持原样"),
+      );
+    } catch (err) {
+      notice(err instanceof Error ? err.message : "AI 重搜素材失败");
+    } finally {
+      setCastingBusySceneId(null);
+    }
+  };
 
   const toMediaUrl = (studioRel: string): string => {
     const fname = String(studioRel || "").split("/").filter(Boolean).pop() || "";
@@ -162,6 +223,13 @@ export function ExplainerOutline({
           const durSec = tls ? `${(tls.duration_frames / fps).toFixed(1)}s` : "";
           const seekSec = tls ? tls.start_frame / fps : null;
           const chapterClean = cleanChapterLabel(sc.chapter);
+          const casting = explainerDetail?.media_casting?.[sc.id];
+          const candidates = casting?.candidates || [];
+          const selectedIdx =
+            typeof casting?.selected_index === "number" && casting.selected_index >= 0
+              ? casting.selected_index
+              : 0;
+          const sceneBusy = castingBusySceneId === sc.id;
 
           return (
             <section
@@ -286,6 +354,15 @@ export function ExplainerOutline({
                               {sc.props.sourceLabel}
                             </div>
                           ) : null}
+                          {casting?.reason ? (
+                            <div
+                              className="mt-0.5 flex items-center gap-1 text-[11px] text-[var(--accent-text)]"
+                              title={casting.reason}
+                            >
+                              <Sparkles className="h-3 w-3 shrink-0" />
+                              <span className="truncate">{casting.reason}</span>
+                            </div>
+                          ) : null}
                         </div>
                       </div>
 
@@ -380,6 +457,41 @@ export function ExplainerOutline({
                         >
                           {currentLayout === "full" ? "版式：全屏画布" : "版式：左图右注"}
                         </button>
+                        {candidates.length > 1 && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={sceneBusy}
+                            title="切换到 AI 筛选的下一个备选素材"
+                            onClick={() =>
+                              void handleCycleCandidate(
+                                sc.id,
+                                (selectedIdx + 1) % candidates.length,
+                              )
+                            }
+                          >
+                            {sceneBusy ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <RefreshCw className="h-3 w-3" />
+                            )}
+                            换备选 ({Math.min(selectedIdx + 1, candidates.length)}/{candidates.length})
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={sceneBusy}
+                          title="让 AI 根据当前台词重新搜索并选片"
+                          onClick={() => void handleRecastScene(sc.id)}
+                        >
+                          {sceneBusy && candidates.length <= 1 ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Search className="h-3 w-3" />
+                          )}
+                          AI 重搜
+                        </Button>
                         <Button
                           size="sm"
                           variant="ghost"
@@ -411,6 +523,48 @@ export function ExplainerOutline({
                     </div>
                   );
                 })()
+              ) : casting || sc.component === "MediaShowcaseScene" ? (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-dashed border-[var(--edge-strong)] bg-[var(--surface-sub)]/50 px-3 py-2 text-[11.5px]">
+                  <div className="flex min-w-0 items-center gap-1.5 text-[var(--muted)]">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" />
+                    <span className="truncate">
+                      {casting?.reason || "尚未绑定画面素材，可让 AI 重搜或手动从素材库挑选"}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {candidates.length > 0 && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={sceneBusy}
+                        onClick={() => void handleCycleCandidate(sc.id, 0)}
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        选用候选 (1/{candidates.length})
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={sceneBusy}
+                      onClick={() => void handleRecastScene(sc.id)}
+                    >
+                      {sceneBusy ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Search className="h-3 w-3" />
+                      )}
+                      AI 重搜
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => onOpenMediaPicker(sc.id)}
+                    >
+                      手动选图
+                    </Button>
+                  </div>
+                </div>
               ) : null}
 
               <div className="space-y-1 pl-3">

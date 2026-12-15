@@ -2089,6 +2089,679 @@ class ExplainerMediaAssetsTests(unittest.TestCase):
             self.assertEqual(clip_rec["title"], "Conference Keynote")
             self.assertGreater(clip_rec["duration_sec"], 0.8)
 
+    def test_llm_client_complete_vision_json_protocols(self) -> None:
+        from types import SimpleNamespace
+
+        import httpx
+
+        import llm_client
+
+        jpg_bytes = self._make_png_bytes(64, 64)
+
+        # 1. OpenAI multimodal payload
+        openai_calls: list[dict] = []
+
+        class FakeOpenAI:
+            def __init__(self, **kw):
+                self.chat = SimpleNamespace(
+                    completions=SimpleNamespace(create=self._create)
+                )
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def _create(self, **kw):
+                openai_calls.append(kw)
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(content='{"summary":"架构框图"}')
+                        )
+                    ]
+                )
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "LLM_PROVIDER": "openai",
+                "OPENAI_API_KEY": "sk-test-openai",
+                "LLM_MODEL": "gpt-4.1-mini",
+            },
+            clear=True,
+        ):
+            raw, used = llm_client.complete_vision_json(
+                "sys prompt",
+                "user prompt",
+                jpg_bytes,
+                mime_type="image/png",
+                openai_cls=FakeOpenAI,
+            )
+            self.assertEqual(used, "gpt-4.1-mini")
+            self.assertEqual(json.loads(raw)["summary"], "架构框图")
+            self.assertEqual(len(openai_calls), 1)
+            msg_content = openai_calls[0]["messages"][1]["content"]
+            self.assertTrue(
+                any(
+                    part.get("type") == "image_url"
+                    and part["image_url"]["url"].startswith("data:image/png;base64,")
+                    for part in msg_content
+                )
+            )
+
+        # 2. Anthropic & 3. Gemini payloads via httpx MockTransport
+        seen_bodies: list[tuple[str, dict]] = []
+        orig_client = httpx.Client
+
+        def transport_handler(req: httpx.Request) -> httpx.Response:
+            body = json.loads(req.read().decode("utf-8"))
+            seen_bodies.append((str(req.url), body))
+            if "anthropic" in str(req.url):
+                return httpx.Response(
+                    200,
+                    json={"content": [{"type": "text", "text": '{"summary":"Anthropic ok"}'}]},
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {"content": {"parts": [{"text": '{"summary":"Gemini ok"}'}]}}
+                    ]
+                },
+            )
+
+        mock_transport = httpx.MockTransport(transport_handler)
+        with (
+            mock.patch.dict(
+                os.environ,
+                {
+                    "LLM_PROVIDER": "anthropic",
+                    "ANTHROPIC_API_KEY": "sk-ant-test",
+                    "LLM_MODEL": "claude-sonnet-4-5",
+                },
+                clear=True,
+            ),
+            mock.patch(
+                "llm_client.httpx.Client",
+                side_effect=lambda **kw: orig_client(transport=mock_transport, **kw),
+            ),
+        ):
+            raw_ant, _ = llm_client.complete_vision_json("sys", "usr", jpg_bytes)
+            self.assertEqual(json.loads(raw_ant)["summary"], "Anthropic ok")
+
+        with (
+            mock.patch.dict(
+                os.environ,
+                {
+                    "LLM_PROVIDER": "gemini",
+                    "GEMINI_API_KEY": "gm-test-key",
+                    "LLM_MODEL": "gemini-2.5-flash",
+                },
+                clear=True,
+            ),
+            mock.patch(
+                "llm_client.httpx.Client",
+                side_effect=lambda **kw: orig_client(transport=mock_transport, **kw),
+            ),
+        ):
+            raw_gem, _ = llm_client.complete_vision_json("sys", "usr", jpg_bytes)
+            self.assertEqual(json.loads(raw_gem)["summary"], "Gemini ok")
+
+        self.assertEqual(len(seen_bodies), 2)
+        ant_parts = seen_bodies[0][1]["messages"][0]["content"]
+        self.assertTrue(any(p.get("type") == "image" for p in ant_parts))
+        gem_parts = seen_bodies[1][1]["contents"][0]["parts"]
+        self.assertTrue(any("inlineData" in p for p in gem_parts))
+
+    def test_media_director_enrich_cast_and_candidates(self) -> None:
+        from explainer.media_assets import ingest_uploaded_media
+        from explainer.media_director import (
+            apply_casting_candidate,
+            auto_cast_episode_media,
+            build_contact_sheet,
+            cast_media_for_scene,
+            enrich_episode_media_summaries,
+            extract_asset_preview_jpeg,
+        )
+        from explainer.schema import ExplainerScript, LineSpec, SceneSpec
+
+        img1 = self._make_png_bytes(640, 360)
+        # Checkerboard texture for sharp Laplacian heuristic score
+        arr = np.zeros((360, 640, 3), dtype=np.uint8)
+        arr[::4, ::4] = 240
+        import io as _io
+
+        from PIL import Image as _Image
+
+        buf = _io.BytesIO()
+        _Image.fromarray(arr).save(buf, format="PNG")
+        img2 = buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_root = Path(tmp)
+            saved = ingest_uploaded_media(
+                "ep01-dir",
+                "arch_board.png",
+                img2,
+                title="系统架构图",
+                output_root=out_root,
+            )
+            preview = extract_asset_preview_jpeg(
+                out_root / "ep01-dir" / "media" / saved["filename"],
+                "image",
+            )
+            self.assertTrue(preview.startswith(b"\xff\xd8"))
+
+            # Enrich with VLM
+            enriched = enrich_episode_media_summaries(
+                "ep01-dir",
+                output_root=out_root,
+                vision_fn=lambda s, u, b: ('{"summary":"微服务网关拓扑示意图"}', "vlm"),
+            )
+            self.assertEqual(enriched[0]["vision_summary"], "微服务网关拓扑示意图")
+
+            # Fallback summary when VLM fails on fresh upload
+            ingest_uploaded_media(
+                "ep01-dir",
+                "plain.png",
+                img1,
+                title="白板草图",
+                output_root=out_root,
+            )
+
+            def broken_vlm(s, u, b):
+                raise RuntimeError("no vision")
+
+            enriched2 = enrich_episode_media_summaries(
+                "ep01-dir",
+                output_root=out_root,
+                vision_fn=broken_vlm,
+            )
+            plain_item = next(a for a in enriched2 if a["title"] == "白板草图")
+            self.assertIn("白板草图", plain_item["vision_summary"])
+
+            # Contact sheet grid generation
+            sheet = build_contact_sheet([(1, img1, "First"), (2, img2, "Second")])
+            self.assertTrue(sheet.startswith(b"\xff\xd8"))
+
+            scene = SceneSpec(
+                id="s02",
+                component="MediaShowcaseScene",
+                chapter="02 · 核心机制",
+                title="Transformer Attention Diagram",
+                props={"eyebrow": "MECHANISM", "heading": "Attention"},
+                lines=[LineSpec(id="l1", text="观察矩阵乘法与权重分布。")],
+            )
+            script = ExplainerScript(
+                episode_id="ep01-dir",
+                episode_number="01",
+                series_title="测试栏目",
+                title="视觉编排测试",
+                cover_headline="视觉测试",
+                cover_highlight="视觉",
+                scenes=[scene],
+            )
+
+            fake_search_res = {
+                "query": "transformer attention diagram",
+                "kind": "image",
+                "errors": {},
+                "items": [
+                    {
+                        "id": "cand-1",
+                        "source": "openverse",
+                        "kind": "image",
+                        "title": "Blurred sky",
+                        "thumb_url": "https://cdn.example.org/t1.jpg",
+                        "download_url": "https://cdn.example.org/d1.png",
+                        "page_url": "https://example.org/1",
+                        "attribution": "Author A",
+                        "license": "CC-BY",
+                        "width": 640,
+                        "height": 360,
+                    },
+                    {
+                        "id": "cand-2",
+                        "source": "wikimedia",
+                        "kind": "image",
+                        "title": "Attention Transformer Matrix",
+                        "thumb_url": "https://cdn.example.org/t2.jpg",
+                        "download_url": "https://cdn.example.org/d2.png",
+                        "page_url": "https://example.org/2",
+                        "attribution": "Author B",
+                        "license": "CC0",
+                        "width": 1280,
+                        "height": 720,
+                    },
+                ],
+            }
+
+            with (
+                mock.patch(
+                    "explainer.media_director.search_external_media",
+                    return_value=fake_search_res,
+                ),
+                mock.patch(
+                    "explainer.media_director._download_thumbnails",
+                    return_value={0: img1, 1: img2},
+                ),
+                mock.patch(
+                    "explainer.media_director.ingest_remote_media",
+                    side_effect=lambda ep, url, **kw: ingest_uploaded_media(
+                        ep,
+                        "picked_2.png" if "d2" in url else "picked_1.png",
+                        img2 if "d2" in url else img1,
+                        title=kw.get("title", ""),
+                        source=kw.get("source", "wikimedia"),
+                        output_root=out_root,
+                    ),
+                ),
+            ):
+                # 1. VLM selects tile #2 with runner-up [1] + focusRegion
+                patch_ok, entry_ok = cast_media_for_scene(
+                    "ep01-dir",
+                    scene,
+                    {"mode": "search", "query": "transformer attention"},
+                    output_root=out_root,
+                    vision_fn=lambda s, u, b: (
+                        json.dumps(
+                            {
+                                "best_index": 2,
+                                "runner_up_indices": [1],
+                                "reason": "清晰呈现注意力矩阵结构",
+                                "layout": "split",
+                                "focusRegion": {"x": 45, "y": 50, "scale": 1.18, "showRing": True},
+                            }
+                        ),
+                        "vlm",
+                    ),
+                )
+                self.assertIn("picked_2", patch_ok["imageFile"])
+                self.assertEqual(patch_ok["focusRegion"]["x"], 45.0)
+                self.assertIsNotNone(entry_ok)
+                self.assertEqual(len(entry_ok["candidates"]), 2)
+                self.assertEqual(entry_ok["reason"], "清晰呈现注意力矩阵结构")
+
+                # 2. VLM conservative rejection (best_index == 0)
+                patch_rej, entry_rej = cast_media_for_scene(
+                    "ep01-dir",
+                    scene,
+                    {"mode": "search", "query": "unrelated"},
+                    output_root=out_root,
+                    vision_fn=lambda s, u, b: ('{"best_index": 0, "reason": "图不对题"}', "vlm"),
+                )
+                self.assertEqual(patch_rej, {})
+                self.assertIsNone(entry_rej)
+
+                # 3. auto_cast_episode_media + apply_casting_candidate runner-up swap
+                new_script, casting_map = auto_cast_episode_media(
+                    "ep01-dir",
+                    script,
+                    {"s02": {"mode": "search", "query": "transformer attention"}},
+                    output_root=out_root,
+                    vision_fn=broken_vlm,  # exercises heuristic fallback too
+                )
+                self.assertTrue(new_script.scenes[0].props["imageFile"])
+                self.assertIn("s02", casting_map)
+                self.assertEqual(len(casting_map["s02"]["candidates"]), 2)
+
+                swapped_script, updated_casting = apply_casting_candidate(
+                    "ep01-dir",
+                    new_script,
+                    "s02",
+                    1,
+                    output_root=out_root,
+                )
+                self.assertEqual(updated_casting["s02"]["selected_index"], 1)
+                self.assertNotEqual(
+                    swapped_script.scenes[0].props["imageFile"],
+                    new_script.scenes[0].props["imageFile"],
+                )
+
+    def test_planner_media_inventory_grounding_and_intents(self) -> None:
+        staged_media = [
+            {
+                "id": "ast_pre1",
+                "filename": "kv_diagram.png",
+                "kind": "image",
+                "studio_rel": "explainer/ep08/media/kv_diagram.png",
+                "title": "KV Cache 显存变化图",
+                "vision_summary": "展示 batch 与上下文长度下显存线性增长曲线",
+                "note": "放到第二幕重点讲解",
+                "duration_sec": 0.0,
+            }
+        ]
+        captured_system_prompts: list[str] = []
+
+        def fake_complete(messages, **kwargs):
+            del kwargs
+            captured_system_prompts.append(str(messages[0]["content"]))
+            return (
+                json.dumps(
+                    {
+                        "title": "KV Cache 深度拆解",
+                        "cover_headline": "为什么长上下文特别吃显存",
+                        "cover_highlight": "显存",
+                        "scenes": [
+                            {
+                                "id": "s01",
+                                "component": "TitleRevealScene",
+                                "chapter": "01 · 开场",
+                                "title": "显存去哪了",
+                                "media_intent": {
+                                    "mode": "search",
+                                    "query": "gpu server rack",
+                                    "prefer_kind": "image",
+                                },
+                                "props": {
+                                    "eyebrow": "INTRO",
+                                    "headline": "长上下文显存账本",
+                                },
+                                "lines": [
+                                    {
+                                        "id": "l1",
+                                        "text": "模型变聪明的同时，显存占用也在悄悄翻倍。",
+                                        "cues": [],
+                                    }
+                                ],
+                            },
+                            {
+                                "id": "s02",
+                                "component": "MediaShowcaseScene",
+                                "chapter": "02 · 曲线对比",
+                                "title": "看真实显存曲线",
+                                "props": {
+                                    "eyebrow": "BENCHMARK",
+                                    "heading": "实测显存增长",
+                                    "imageFile": "explainer/ep08/media/kv_diagram.png",
+                                    "layout": "split",
+                                },
+                                "lines": [
+                                    {
+                                        "id": "l2",
+                                        "text": "这张对比图里能看到上下文拉长后的显存曲线。",
+                                        "cues": [],
+                                    }
+                                ],
+                            },
+                            {
+                                "id": "s03",
+                                "component": "TakeawaySheetScene",
+                                "chapter": "03 · 总结",
+                                "title": "关键结论",
+                                "props": {
+                                    "cards": [{"title": "压缩", "body": "PagedAttention 降碎片"}],
+                                    "imageFile": "explainer/ep08/media/fake_hallucinated.png",
+                                },
+                                "lines": [
+                                    {
+                                        "id": "l3",
+                                        "text": "合理复用缓存能让吞吐稳稳上去。",
+                                        "cues": [],
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                "mock-gpt",
+            )
+
+        intents_out: dict[str, dict] = {}
+        with mock.patch("explainer.planner.llm_client.complete_json", side_effect=fake_complete):
+            script, _ = generate_script_from_prompt(
+                "讲解 KV Cache 原理",
+                episode_id="ep08-kv",
+                episode_number="08",
+                series_title="AI 黑盒手记",
+                target_duration_sec=30,
+                media_assets=staged_media,
+                allow_auto_media=True,
+                media_intents_out=intents_out,
+            )
+
+        # Prompt must expose staged assets and their notes/vision summaries
+        self.assertTrue(captured_system_prompts)
+        self.assertIn("explainer/ep08/media/kv_diagram.png", captured_system_prompts[0])
+        self.assertIn("放到第二幕重点讲解", captured_system_prompts[0])
+        self.assertIn("展示 batch 与上下文长度下显存线性增长曲线", captured_system_prompts[0])
+
+        # Scene 1: media_intent extracted out & stripped cleanly from props
+        self.assertIn("s01", intents_out)
+        self.assertEqual(intents_out["s01"]["query"], "gpu server rack")
+        self.assertNotIn("media_intent", script.scenes[0].props)
+
+        # Scene 2: valid studio_rel preserved & metadata enriched
+        self.assertEqual(
+            script.scenes[1].props["imageFile"],
+            "explainer/ep08/media/kv_diagram.png",
+        )
+        self.assertEqual(script.scenes[1].props["caption"], "KV Cache 显存变化图")
+
+        # Scene 3: hallucinated imageFile cleared cleanly
+        self.assertEqual(script.scenes[2].props.get("imageFile", ""), "")
+
+    def test_smart_media_web_routes_draft_patch_and_recast(self) -> None:
+        import time
+
+        from fastapi.testclient import TestClient
+
+        from local_editor import create_app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            news_root = tmp_root / "news"
+            ep_dir = tmp_root / "episodes"
+            out_dir = tmp_root / "explainer_out"
+            ep_dir.mkdir(parents=True)
+            out_dir.mkdir(parents=True)
+
+            client = TestClient(
+                create_app(
+                    news_root,
+                    explainer_episodes_dir=ep_dir,
+                    explainer_output_dir=out_dir,
+                )
+            )
+            hdr = {"X-Editor": "studio"}
+
+            # 1. Create pre-staged draft episode
+            draft_res = client.post(
+                "/api/explainer/episodes",
+                headers=hdr,
+                json={
+                    "episode_id": "ep02-draft-abcd",
+                    "episode_number": "02",
+                    "series_title": "AI 黑盒手记",
+                    "title": "草稿 EP02",
+                },
+            )
+            self.assertEqual(draft_res.status_code, 201)
+
+            # 2. Upload media & PATCH AI note
+            png_bytes = self._make_png_bytes(800, 450)
+            up_res = client.post(
+                "/api/explainer/episodes/ep02-draft-abcd/media/upload?filename=arch.png",
+                headers=hdr,
+                content=png_bytes,
+            )
+            self.assertEqual(up_res.status_code, 201)
+            up_item = up_res.json()["item"]
+            asset_id = up_item["id"]
+
+            patch_res = client.patch(
+                f"/api/explainer/episodes/ep02-draft-abcd/media/{asset_id}",
+                headers=hdr,
+                json={"note": "开篇直接展示系统结构图"},
+            )
+            self.assertEqual(patch_res.status_code, 200)
+            self.assertEqual(patch_res.json()["item"]["note"], "开篇直接展示系统结构图")
+
+            # 3. Overwrite draft with /generate (auto_source_media + enrich + auto_cast)
+            gen_json = json.dumps(
+                {
+                    "title": "AI 智能备料实战",
+                    "cover_headline": "提前备好素材再开拍",
+                    "cover_highlight": "备料",
+                    "scenes": [
+                        {
+                            "id": "s01",
+                            "component": "MediaShowcaseScene",
+                            "chapter": "01 · 架构一览",
+                            "title": "系统结构总览",
+                            "props": {"imageFile": up_item["studio_rel"], "eyebrow": "ARCH", "heading": "结构图"},
+                            "lines": [{"id": "l1", "text": "先看这张我们提前准备好的架构图。", "cues": []}],
+                        },
+                        {
+                            "id": "s02",
+                            "component": "TitleRevealScene",
+                            "chapter": "02 · 自动配图",
+                            "title": "按台词找配图",
+                            "props": {
+                                "eyebrow": "SEARCH",
+                                "headline": "AI 自动配图",
+                                "media_intent": {"mode": "search", "query": "server room"},
+                            },
+                            "lines": [{"id": "l2", "text": "没有图的地方，AI 也会自动去检索。", "cues": []}],
+                        },
+                    ],
+                },
+                ensure_ascii=False,
+            )
+
+            with (
+                mock.patch(
+                    "explainer.web_api.llm_status",
+                    return_value={"ready": True, "provider": "openai", "model": "gpt-4.1-mini", "is_local": False},
+                ),
+                mock.patch(
+                    "explainer.media_director.llm_client.complete_vision_json",
+                    return_value=('{"summary":"清晰的三层服务架构图"}', "gpt-4.1-mini"),
+                ),
+                mock.patch(
+                    "explainer.planner.llm_client.complete_json",
+                    return_value=(gen_json, "gpt-4.1-mini"),
+                ),
+                mock.patch(
+                    "explainer.web_api.auto_cast_episode_media",
+                    side_effect=lambda ep_id, scr, intents, **kw: (
+                        scr,
+                        {
+                            "s02": {
+                                "scene_id": "s02",
+                                "mode": "search",
+                                "query": "server room",
+                                "reason": "多模态选出清晰机房图",
+                                "selected_index": 0,
+                                "candidates": [
+                                    {
+                                        "id": "c1",
+                                        "source": "openverse",
+                                        "kind": "image",
+                                        "title": "Data Center A",
+                                        "studio_rel": f"explainer/{ep_id}/media/{up_res.json()['item']['filename']}",
+                                    },
+                                    {
+                                        "id": "c2",
+                                        "source": "wikimedia",
+                                        "kind": "image",
+                                        "title": "Data Center B",
+                                        "studio_rel": f"explainer/{ep_id}/media/{up_res.json()['item']['filename']}",
+                                    },
+                                ],
+                            }
+                        },
+                    ),
+                ),
+            ):
+                gen_res = client.post(
+                    "/api/explainer/generate",
+                    headers=hdr,
+                    json={
+                        "prompt": "演示前置备料与智能配图",
+                        "mode": "new",
+                        "episode_id": "ep02-draft-abcd",
+                        "overwrite_draft": True,
+                        "auto_source_media": True,
+                        "auto_build": False,
+                    },
+                )
+                self.assertEqual(gen_res.status_code, 200)
+                job_id = gen_res.json()["job_id"]
+
+                for _ in range(40):
+                    st = client.get(f"/api/explainer/jobs/{job_id}").json()
+                    if st["state"] in ("done", "failed"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(st["state"], "done", st.get("error"))
+
+            # Save casting fixture so recast & apply-candidate routes work deterministically
+            ep_detail = client.get("/api/explainer/episodes/ep02-draft-abcd").json()
+            self.assertEqual(ep_detail["script"]["title"], "AI 智能备料实战")
+            self.assertEqual(
+                ep_detail["script"]["scenes"][0]["props"]["imageFile"],
+                up_res.json()["item"]["studio_rel"],
+            )
+
+            # 4. Exercise /scenes/{scene_id}/recast-media and /media/apply-candidate
+            with mock.patch(
+                "explainer.web_api.cast_media_for_scene",
+                return_value=(
+                    {
+                        "imageFile": up_res.json()["item"]["studio_rel"],
+                        "videoFile": "",
+                        "sourceLabel": "openverse · Author",
+                    },
+                    {
+                        "scene_id": "s02",
+                        "mode": "search",
+                        "query": "server room",
+                        "reason": "重搜优选机柜特写",
+                        "selected_index": 0,
+                        "candidates": [
+                            {
+                                "id": "c1",
+                                "source": "openverse",
+                                "kind": "image",
+                                "title": "Rack A",
+                                "studio_rel": up_res.json()["item"]["studio_rel"],
+                            },
+                            {
+                                "id": "c2",
+                                "source": "wikimedia",
+                                "kind": "image",
+                                "title": "Rack B",
+                                "studio_rel": up_res.json()["item"]["studio_rel"],
+                            },
+                        ],
+                    },
+                ),
+            ):
+                recast_res = client.post(
+                    "/api/explainer/episodes/ep02-draft-abcd/scenes/s02/recast-media",
+                    headers=hdr,
+                    json={"query": "server room"},
+                )
+                self.assertEqual(recast_res.status_code, 200)
+                self.assertTrue(recast_res.json()["matched"])
+                self.assertEqual(recast_res.json()["reason"], "重搜优选机柜特写")
+                self.assertEqual(recast_res.json()["media_casting"]["s02"]["reason"], "重搜优选机柜特写")
+
+            swap_res = client.post(
+                "/api/explainer/episodes/ep02-draft-abcd/media/apply-candidate",
+                headers=hdr,
+                json={"scene_id": "s02", "candidate_index": 1},
+            )
+            self.assertEqual(swap_res.status_code, 200)
+            self.assertEqual(
+                swap_res.json()["media_casting"]["s02"]["selected_index"],
+                1,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

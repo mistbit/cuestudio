@@ -100,6 +100,8 @@ export function ExplainerMediaLibrary({
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [savingNoteId, setSavingNoteId] = useState<string | null>(null);
   const [selectedSceneByAsset, setSelectedSceneByAsset] = useState<Record<string, string>>({});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -240,6 +242,30 @@ export function ExplainerMediaLibrary({
       notice(err instanceof Error ? err.message : "删除失败");
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const handleSaveNote = async (asset: ExplainerMediaAsset) => {
+    const nextNote = (noteDrafts[asset.id] ?? asset.note ?? "").trim();
+    setSavingNoteId(asset.id);
+    try {
+      const res = await explainerApi<{
+        item: ExplainerMediaAsset;
+        items: ExplainerMediaAsset[];
+      }>(`episodes/${encodeURIComponent(episodeId)}/media/${encodeURIComponent(asset.id)}`, {
+        method: "PATCH",
+        body: { note: nextNote },
+      });
+      setAssets(res.items || []);
+      setNoteDrafts((prev) => ({
+        ...prev,
+        [asset.id]: res.item?.note ?? nextNote,
+      }));
+      notice("已保存素材 AI 用途备注");
+    } catch (err) {
+      notice(err instanceof Error ? err.message : "保存备注失败");
+    } finally {
+      setSavingNoteId(null);
     }
   };
 
@@ -526,6 +552,21 @@ export function ExplainerMediaLibrary({
             </div>
           </div>
 
+          {/* Pre-staged Media AI Director Banner */}
+          {assets.length > 0 && !targetSceneId && (
+            <div className="flex items-start gap-2.5 rounded-[12px] border border-[var(--edge)] bg-[var(--accent-soft)]/50 px-3.5 py-2.5 text-[12px] text-[var(--ink)]">
+              <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-text)]" />
+              <div className="min-w-0 leading-relaxed">
+                <span className="font-semibold">
+                  前置备料已就绪（{assets.length} 份素材）
+                </span>
+                <span className="text-[var(--muted)]">
+                  ：在底部 AI 导演框输入主题点击「生成脚本」或「改写脚本」，AI 会自动读取每份素材的视觉摘要与下方用途备注，围绕它们编排分镜并绑定入镜。
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Asset Grid */}
           {loadingList && assets.length === 0 ? (
             <div className="py-10 text-center text-[12.5px] text-[var(--muted)]">
@@ -625,6 +666,57 @@ export function ExplainerMediaLibrary({
                             署名：{asset.attribution}
                           </div>
                         )}
+                        {asset.vision_summary && (
+                          <div
+                            className="mt-1.5 flex items-start gap-1.5 rounded-[8px] bg-[var(--surface-sub)] px-2 py-1 text-[11px] leading-snug text-[var(--ink-soft)]"
+                            title={asset.vision_summary}
+                          >
+                            <Sparkles className="mt-0.5 h-3 w-3 shrink-0 text-[var(--accent-text)]" />
+                            <span className="line-clamp-2">{asset.vision_summary}</span>
+                          </div>
+                        )}
+                        {(() => {
+                          const savedNote = asset.note ?? "";
+                          const draftNote = noteDrafts[asset.id] ?? savedNote;
+                          const noteDirty = draftNote.trim() !== savedNote.trim();
+                          return (
+                            <div className="mt-2 flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={draftNote}
+                                onChange={(e) =>
+                                  setNoteDrafts((prev) => ({
+                                    ...prev,
+                                    [asset.id]: e.target.value,
+                                  }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && noteDirty) {
+                                    e.preventDefault();
+                                    void handleSaveNote(asset);
+                                  }
+                                }}
+                                placeholder="AI 用途备注（如：开场放左半屏对比）"
+                                aria-label="AI 用途备注"
+                                className="apple-input h-7 min-w-0 flex-1 px-2 text-[11.5px]"
+                              />
+                              {noteDirty && (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  disabled={savingNoteId === asset.id}
+                                  onClick={() => void handleSaveNote(asset)}
+                                >
+                                  {savingNoteId === asset.id ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    "保存"
+                                  )}
+                                </Button>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--edge)] pt-2">

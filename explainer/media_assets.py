@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 import uuid
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
@@ -645,6 +646,8 @@ def _hydrate_loose_asset(episode_id: str, file_path: Path) -> dict[str, Any]:
         "size_bytes": file_path.stat().st_size,
         "studio_rel": _studio_rel(episode_id, name),
         "url": _media_url(episode_id, name),
+        "note": "",
+        "vision_summary": "",
         "created_at": mtime,
     }
 
@@ -680,6 +683,8 @@ def list_episode_media(
             item["size_bytes"] = target.stat().st_size
             item["studio_rel"] = _studio_rel(clean_id, fname)
             item["url"] = _media_url(clean_id, fname)
+            item.setdefault("note", "")
+            item.setdefault("vision_summary", "")
             if not item.get("id"):
                 item["id"] = f"asset_{uuid.uuid4().hex[:10]}"
                 dirty = True
@@ -717,6 +722,8 @@ def _register_asset(
     width: int = 0,
     height: int = 0,
     duration_sec: float = 0.0,
+    note: str = "",
+    vision_summary: str = "",
     output_root: Path | None = None,
 ) -> dict[str, Any]:
     clean_id = _clean_episode_id(episode_id)
@@ -740,6 +747,8 @@ def _register_asset(
         "size_bytes": target.stat().st_size,
         "studio_rel": _studio_rel(clean_id, filename),
         "url": _media_url(clean_id, filename),
+        "note": (note or "").strip()[:300],
+        "vision_summary": (vision_summary or "").strip()[:300],
         "created_at": _now_iso(),
     }
 
@@ -802,6 +811,129 @@ def delete_episode_media(
         except OSError:
             pass
     return True
+
+
+def update_episode_media_meta(
+    episode_id: str,
+    asset_id_or_filename: str,
+    *,
+    title: str | None = None,
+    note: str | None = None,
+    vision_summary: str | None = None,
+    output_root: Path | None = None,
+) -> dict[str, Any] | None:
+    """Update editable metadata (`title`, `note`, `vision_summary`) for an episode asset."""
+    clean_id = _clean_episode_id(episode_id)
+    token = (asset_id_or_filename or "").strip()
+    if not token or "/" in token or "\\" in token:
+        raise ValueError("无效的素材标识。")
+    media_dir = episode_media_dir(clean_id, output_root=output_root)
+    if not media_dir.is_dir():
+        return None
+
+    with _MANIFEST_LOCK:
+        items = list_episode_media(clean_id, output_root=output_root)
+        updated_item: dict[str, Any] | None = None
+        for item in items:
+            if item.get("id") == token or item.get("filename") == token:
+                if title is not None:
+                    item["title"] = title.strip()[:120] or item["filename"]
+                if note is not None:
+                    item["note"] = note.strip()[:300]
+                if vision_summary is not None:
+                    item["vision_summary"] = vision_summary.strip()[:300]
+                updated_item = dict(item)
+                break
+        if updated_item is None:
+            return None
+        _write_manifest_unlocked(media_dir, items)
+        return updated_item
+
+
+def load_episode_casting(
+    episode_id: str,
+    *,
+    output_root: Path | None = None,
+) -> dict[str, Any]:
+    """Load AI visual casting ledger (`casting.json`) keyed by `scene_id`."""
+    clean_id = _clean_episode_id(episode_id)
+    path = episode_media_dir(clean_id, output_root=output_root) / "casting.json"
+    if not path.is_file():
+        return {}
+    with _MANIFEST_LOCK:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+        scenes = raw.get("scenes") if isinstance(raw, dict) else raw
+        if not isinstance(scenes, dict):
+            return {}
+        return {str(k): dict(v) for k, v in scenes.items() if isinstance(v, dict)}
+
+
+def save_episode_casting(
+    episode_id: str,
+    casting: dict[str, Any],
+    *,
+    output_root: Path | None = None,
+) -> None:
+    """Atomically persist AI visual casting ledger (`casting.json`) for an episode."""
+    clean_id = _clean_episode_id(episode_id)
+    media_dir = episode_media_dir(clean_id, output_root=output_root)
+    media_dir.mkdir(parents=True, exist_ok=True)
+    path = media_dir / "casting.json"
+    encoded = json.dumps({"version": 1, "scenes": casting}, ensure_ascii=False, indent=2) + "\n"
+    with _MANIFEST_LOCK:
+        with tempfile.TemporaryDirectory(dir=media_dir) as tmp:
+            tmp_file = Path(tmp) / "casting.json"
+            tmp_file.write_text(encoded, encoding="utf-8")
+            tmp_file.replace(path)
+
+
+def search_arxiv_papers(query: str, *, limit: int = 3) -> list[dict[str, Any]]:
+    """Query arXiv public Atom API and prefer entries that expose an HTML full-text page."""
+    clean_q = (query or "").strip()
+    if not clean_q:
+        return []
+    per = max(1, min(int(limit), 5))
+    with httpx.Client(timeout=12.0, follow_redirects=True, headers={"User-Agent": _USER_AGENT}) as client:
+        resp = client.get(
+            "https://export.arxiv.org/api/query",
+            params={"search_query": f"all:{clean_q}", "start": 0, "max_results": per},
+        )
+        resp.raise_for_status()
+        root = ET.fromstring(resp.text)
+
+        ns = {"atom": "http://www.w3.org/2005/Atom"}
+        papers: list[dict[str, Any]] = []
+        for entry in root.findall("atom:entry", ns)[:per]:
+            raw_id = (entry.findtext("atom:id", "", ns) or "").strip()
+            m = re.search(r"arxiv\.org/abs/([A-Za-z0-9.\-]+)", raw_id)
+            if not m:
+                continue
+            arxiv_id = m.group(1)
+            title = re.sub(r"\s+", " ", (entry.findtext("atom:title", "", ns) or "").strip())
+            summary = re.sub(r"\s+", " ", (entry.findtext("atom:summary", "", ns) or "").strip())[:320]
+            html_cand = f"https://arxiv.org/html/{arxiv_id}"
+            abs_url = f"https://arxiv.org/abs/{arxiv_id}"
+            has_html = False
+            try:
+                chk = client.head(html_cand, timeout=6.0)
+                has_html = chk.status_code == 200
+            except Exception:
+                has_html = False
+            papers.append(
+                {
+                    "arxiv_id": arxiv_id,
+                    "title": title,
+                    "summary": summary,
+                    "url": html_cand if has_html else abs_url,
+                    "abs_url": abs_url,
+                    "has_html": has_html,
+                }
+            )
+    papers.sort(key=lambda p: bool(p["has_html"]), reverse=True)
+    return papers
 
 
 def _strip_html(text: str) -> str:

@@ -628,7 +628,35 @@ export interface ExplainerMediaAsset {
   size_bytes: number;
   studio_rel: string;
   url: string;
+  note?: string;
+  vision_summary?: string;
   created_at: string;
+}
+
+export interface ExplainerMediaCandidate {
+  id: string;
+  source: string;
+  kind: "image" | "video" | string;
+  title: string;
+  thumb_url: string;
+  download_url: string;
+  page_url: string;
+  attribution: string;
+  license: string;
+  width: number;
+  height: number;
+  duration_sec: number;
+  studio_rel?: string;
+}
+
+export interface ExplainerSceneCasting {
+  scene_id: string;
+  mode: string;
+  query: string;
+  reason: string;
+  selected_index: number;
+  updated_at?: string;
+  candidates: ExplainerMediaCandidate[];
 }
 
 export interface ExplainerExtractedVideo {
@@ -800,6 +828,7 @@ export interface ExplainerDetail {
   timeline: ExplainerTimeline | null;
   chapters_text: string;
   srt_text: string;
+  media_casting?: Record<string, ExplainerSceneCasting>;
 }
 
 export interface ExplainerJob {

@@ -50,9 +50,18 @@ from explainer.media_assets import (
     ingest_uploaded_media,
     ingest_video_clip,
     list_episode_media,
+    load_episode_casting,
     media_provider_status,
+    save_episode_casting,
     search_external_media,
+    update_episode_media_meta,
     yt_dlp_available,
+)
+from explainer.media_director import (
+    apply_casting_candidate,
+    auto_cast_episode_media,
+    cast_media_for_scene,
+    enrich_episode_media_summaries,
 )
 from explainer.planner import (
     DEFAULT_GITHUB_SERIES_TITLE,
@@ -347,7 +356,26 @@ class GenerateEpisodeRequest(BaseModel):
     speaker: str | None = None
     tts_provider: Literal["volc", "mlx"] | None = None
     capture_screenshot: bool = True
+    auto_source_media: bool = True
+    overwrite_draft: bool = False
     auto_build: bool = True
+
+
+class UpdateMediaMetaRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+    note: str | None = Field(default=None, max_length=300)
+
+
+class ApplyCandidateRequest(BaseModel):
+    scene_id: str = Field(min_length=1, max_length=64)
+    candidate_index: int = Field(ge=0, le=20)
+
+
+class RecastSceneMediaRequest(BaseModel):
+    query: str = Field(default="", max_length=200)
+    prefer_kind: Literal["any", "image", "video"] = "any"
+    mode: Literal["search", "arxiv_paper", "web_screenshot", "web_scroll"] = "search"
+    url: str = Field(default="", max_length=2048)
 
 
 class CreateSeriesRequest(BaseModel):
@@ -865,14 +893,26 @@ def build_explainer_router(
                         reserved_numbers=reserved_numbers,
                     )
                 ep_num = auto_num
-                target_id = (
-                    _validate_episode_id(body.episode_id)
-                    if body.episode_id and body.episode_id.strip()
-                    else auto_id
-                )
-                if _find_episode_file(ep_dir, target_id) is not None:
-                    raise HTTPException(409, f"剧集 ID '{target_id}' 已存在。")
-                script_path = ep_dir / f"{target_id.replace('-', '_')}.json"
+                if body.overwrite_draft and body.episode_id and body.episode_id.strip():
+                    req_id = _validate_episode_id(body.episode_id)
+                    existing_draft_file = _find_episode_file(ep_dir, req_id)
+                    if existing_draft_file is not None:
+                        target_id, script_path, draft_script = _load_or_404(req_id)
+                        ep_num = draft_script.episode_number
+                        if not req_series:
+                            eff_series = draft_script.series_title
+                    else:
+                        target_id = req_id
+                        script_path = ep_dir / f"{target_id.replace('-', '_')}.json"
+                else:
+                    target_id = (
+                        _validate_episode_id(body.episode_id)
+                        if body.episode_id and body.episode_id.strip()
+                        else auto_id
+                    )
+                    if _find_episode_file(ep_dir, target_id) is not None:
+                        raise HTTPException(409, f"剧集 ID '{target_id}' 已存在。")
+                    script_path = ep_dir / f"{target_id.replace('-', '_')}.json"
 
             display_prompt = body.prompt.strip() or (
                 f"https://github.com/{gh_repo[0]}/{gh_repo[1]}" if gh_repo else ""
@@ -894,23 +934,52 @@ def build_explainer_router(
             }
 
             def _work(log_fn: Any, set_progress: Any, update_meta: Any) -> dict[str, Any]:
+                ep_out = out_dir / target_id
+                pre_media = list_episode_media(target_id, output_root=out_dir) if gh_repo is None else []
                 total_steps = (
                     (5 if body.auto_build else 2)
                     if gh_repo is not None
-                    else (4 if body.auto_build else 1)
+                    else (
+                        1
+                        + (1 if pre_media else 0)
+                        + (1 if body.auto_source_media else 0)
+                        + (3 if body.auto_build else 0)
+                    )
                 )
                 step_cursor = 1
-                ep_out = out_dir / target_id
 
                 if body.mode == "revise":
                     assert existing_script is not None
-                    set_progress({"stage": "ai_plan", "current": 1, "total": total_steps})
+                    if pre_media:
+                        set_progress({"stage": "media_enrich", "current": step_cursor, "total": total_steps})
+                        log_fn(f"[素材] 分析 {len(pre_media)} 份已有素材画面与用途...")
+                        pre_media = enrich_episode_media_summaries(
+                            target_id, output_root=out_dir, log_fn=log_fn
+                        )
+                        step_cursor += 1
+                    set_progress({"stage": "ai_plan", "current": step_cursor, "total": total_steps})
                     log_fn(f"[AI] 根据提示词改写剧本 ({target_id})...")
+                    planned_intents: dict[str, dict[str, Any]] = {}
                     script, report = revise_script_with_prompt(
                         existing_script,
                         body.prompt,
                         target_duration_sec=body.target_duration_sec,
+                        media_assets=pre_media,
+                        allow_auto_media=body.auto_source_media,
+                        media_intents_out=planned_intents,
                     )
+                    if body.auto_source_media and planned_intents:
+                        step_cursor += 1
+                        set_progress({"stage": "media_cast", "current": step_cursor, "total": total_steps})
+                        log_fn(f"[AI] 为 {len(planned_intents)} 个视觉分镜检索并挑选外部素材...")
+                        script, _ = auto_cast_episode_media(
+                            target_id,
+                            script,
+                            planned_intents,
+                            output_root=out_dir,
+                            log_fn=log_fn,
+                        )
+                        report = check_script(script)
                 elif gh_repo is not None:
                     gh_owner, gh_repo_name = gh_repo
                     set_progress(
@@ -943,12 +1012,20 @@ def build_explainer_router(
                         tts_provider=body.tts_provider or "volc",
                     )
                 else:
+                    if pre_media:
+                        set_progress({"stage": "media_enrich", "current": step_cursor, "total": total_steps})
+                        log_fn(f"[素材] 分析 {len(pre_media)} 份前置素材内容并生成视觉摘要...")
+                        pre_media = enrich_episode_media_summaries(
+                            target_id, output_root=out_dir, log_fn=log_fn
+                        )
+                        step_cursor += 1
                     set_progress(
                         {"stage": "ai_plan", "current": step_cursor, "total": total_steps}
                     )
                     log_fn(
                         f"[AI] 根据提示词编排分镜与口播 ({target_id}, 目标 {body.target_duration_sec}s)..."
                     )
+                    planned_intents = {}
                     script, report = generate_script_from_prompt(
                         body.prompt,
                         episode_id=target_id,
@@ -957,7 +1034,22 @@ def build_explainer_router(
                         target_duration_sec=body.target_duration_sec,
                         speaker=body.speaker,
                         tts_provider=body.tts_provider or "volc",
+                        media_assets=pre_media,
+                        allow_auto_media=body.auto_source_media,
+                        media_intents_out=planned_intents,
                     )
+                    if body.auto_source_media and planned_intents:
+                        step_cursor += 1
+                        set_progress({"stage": "media_cast", "current": step_cursor, "total": total_steps})
+                        log_fn(f"[AI] 为 {len(planned_intents)} 个视觉分镜检索并挑选外部素材...")
+                        script, _ = auto_cast_episode_media(
+                            target_id,
+                            script,
+                            planned_intents,
+                            output_root=out_dir,
+                            log_fn=log_fn,
+                        )
+                        report = check_script(script)
                 _atomic_write_json(script_path, script.model_dump())
                 update_meta(
                     {
@@ -1063,6 +1155,7 @@ def build_explainer_router(
             "timeline": timeline,
             "chapters_text": chapters_text,
             "srt_text": srt_text,
+            "media_casting": load_episode_casting(clean, output_root=out_dir),
         }
 
     @router.put("/api/explainer/episodes/{episode_id}")
@@ -1080,6 +1173,7 @@ def build_explainer_router(
             "episode": _build_episode_summary(script_path, script, out_dir),
             "script": script.model_dump(),
             "check": check_script(script),
+            "media_casting": load_episode_casting(clean, output_root=out_dir),
         }
 
     @router.delete("/api/explainer/episodes/{episode_id}")
@@ -1276,6 +1370,116 @@ def build_explainer_router(
         return {
             "ok": True,
             "items": list_episode_media(clean, output_root=out_dir),
+        }
+
+    @router.patch("/api/explainer/episodes/{episode_id}/media/{asset_id}")
+    def patch_episode_asset_meta(
+        episode_id: str,
+        asset_id: str,
+        body: UpdateMediaMetaRequest,
+    ) -> dict[str, Any]:
+        clean, _, _ = _load_or_404(episode_id)
+        try:
+            updated = update_episode_media_meta(
+                clean,
+                asset_id,
+                title=body.title,
+                note=body.note,
+                output_root=out_dir,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if updated is None:
+            raise HTTPException(404, f"找不到素材 '{asset_id}'。")
+        return {
+            "item": updated,
+            "items": list_episode_media(clean, output_root=out_dir),
+        }
+
+    @router.post("/api/explainer/episodes/{episode_id}/media/apply-candidate")
+    def apply_episode_casting_candidate(
+        episode_id: str,
+        body: ApplyCandidateRequest,
+    ) -> dict[str, Any]:
+        clean, script_path, script = _load_or_404(episode_id)
+        try:
+            updated_script, casting = apply_casting_candidate(
+                clean,
+                script,
+                body.scene_id,
+                body.candidate_index,
+                output_root=out_dir,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"下载备选素材失败：{exc}") from exc
+        _atomic_write_json(script_path, updated_script.model_dump())
+        return {
+            "episode": _build_episode_summary(script_path, updated_script, out_dir),
+            "script": updated_script.model_dump(),
+            "check": check_script(updated_script),
+            "media_casting": casting,
+        }
+
+    @router.post("/api/explainer/episodes/{episode_id}/scenes/{scene_id}/recast-media")
+    def recast_scene_media(
+        episode_id: str,
+        scene_id: str,
+        body: RecastSceneMediaRequest,
+    ) -> dict[str, Any]:
+        clean, script_path, script = _load_or_404(episode_id)
+        target_sc = next((sc for sc in script.scenes if sc.id == scene_id), None)
+        if target_sc is None:
+            raise HTTPException(404, f"找不到分镜 '{scene_id}'。")
+
+        casting = load_episode_casting(clean, output_root=out_dir)
+        prev_query = str((casting.get(scene_id) or {}).get("query") or "")
+        eff_query = body.query.strip() or prev_query or target_sc.title or script.title
+        try:
+            patch, entry = cast_media_for_scene(
+                clean,
+                target_sc,
+                {
+                    "mode": body.mode,
+                    "query": eff_query,
+                    "prefer_kind": body.prefer_kind,
+                    "url": body.url.strip(),
+                },
+                output_root=out_dir,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except (httpx.HTTPError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            raise HTTPException(502, f"重搜素材失败：{exc}") from exc
+
+        updated_script = script
+        matched = bool(patch and entry)
+        if matched and entry is not None:
+            casting[scene_id] = entry
+            save_episode_casting(clean, casting, output_root=out_dir)
+            new_scenes = []
+            for sc in script.scenes:
+                if sc.id == scene_id:
+                    next_props = dict(sc.props or {})
+                    next_props.update(patch)
+                    new_scenes.append(
+                        sc.model_copy(
+                            update={"component": "MediaShowcaseScene", "props": next_props}
+                        )
+                    )
+                else:
+                    new_scenes.append(sc)
+            updated_script = script.model_copy(update={"scenes": new_scenes})
+            _atomic_write_json(script_path, updated_script.model_dump())
+
+        return {
+            "episode": _build_episode_summary(script_path, updated_script, out_dir),
+            "script": updated_script.model_dump(),
+            "check": check_script(updated_script),
+            "media_casting": casting,
+            "matched": matched,
+            "reason": str((entry or {}).get("reason") or ""),
         }
 
     @router.post("/api/explainer/episodes/{episode_id}/check")

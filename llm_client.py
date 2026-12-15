@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import ipaddress
 import os
 import time
@@ -468,6 +469,193 @@ def complete_json(
     )
     if not text.strip() and finish_reason in ("SAFETY", "RECITATION", "PROHIBITED_CONTENT"):
         raise LLMError(f"Gemini 未返回有效内容（finishReason={finish_reason}）")
+    return text, model
+
+
+def complete_vision_json(
+    system_prompt: str,
+    user_text: str,
+    image_bytes: bytes,
+    *,
+    mime_type: str = "image/jpeg",
+    max_tokens: int = 1024,
+    timeout: float = 45.0,
+    max_retries: int = 1,
+    openai_cls: Any = None,
+) -> tuple[str, str]:
+    """Execute one multimodal image + text JSON completion across OpenAI, Anthropic, or Gemini."""
+    cfg = resolve_llm_config()
+    if not cfg["ready"]:
+        raise ValueError("请在「制作环境 → 文稿大模型」或 .env 中配置 LLM_API_KEY")
+    if not image_bytes:
+        raise ValueError("视觉模型输入图片为空")
+
+    b64 = base64.b64encode(image_bytes).decode("ascii")
+    provider = cfg["provider"]
+    base_url = cfg["base_url"]
+    api_key = cfg["api_key"]
+    model = cfg["model"]
+    effort = cfg["reasoning_effort"]
+
+    if provider == "openai":
+        cls = openai_cls or OpenAI
+        req_key = api_key or "ollama"
+        vision_messages: list[dict[str, Any]] = []
+        if system_prompt.strip():
+            vision_messages.append({"role": "system", "content": system_prompt.strip()})
+        vision_messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": user_text},
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:{mime_type};base64,{b64}",
+                            "detail": "low",
+                        },
+                    },
+                ],
+            }
+        )
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "messages": vision_messages,
+            "response_format": {"type": "json_object"},
+            "max_tokens": max_tokens,
+        }
+        if effort in ("low", "medium", "high"):
+            kwargs["reasoning_effort"] = effort
+        with cls(
+            api_key=req_key,
+            base_url=base_url,
+            timeout=timeout,
+            max_retries=max_retries,
+        ) as client:
+            reply = None
+            for _ in range(4):
+                try:
+                    reply = client.chat.completions.create(**kwargs)
+                    break
+                except BadRequestError as exc:
+                    err_low = str(exc).lower()
+                    if "reasoning_effort" in kwargs and (
+                        "reasoning" in err_low
+                        or (
+                            "max_completion_tokens" not in err_low
+                            and "response_format" not in err_low
+                            and "json_object" not in err_low
+                        )
+                    ):
+                        kwargs.pop("reasoning_effort", None)
+                        continue
+                    if "max_tokens" in kwargs and "max_completion_tokens" in err_low:
+                        kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
+                        continue
+                    if "response_format" in kwargs and any(
+                        k in err_low for k in ("response_format", "json_object", "json mode")
+                    ):
+                        kwargs.pop("response_format", None)
+                        continue
+                    raise
+            if reply is None:
+                raise LLMError("OpenAI 兼容视觉接口未返回有效响应")
+        return (reply.choices[0].message.content or ""), model
+
+    if provider == "anthropic":
+        payload: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": mime_type,
+                                "data": b64,
+                            },
+                        },
+                        {"type": "text", "text": user_text},
+                    ],
+                }
+            ],
+        }
+        if system_prompt.strip():
+            payload["system"] = system_prompt.strip()
+        headers = {
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        url = _anthropic_url(base_url, "messages")
+        with httpx.Client(timeout=timeout) as client:
+            res = _post_with_retry(
+                client,
+                url,
+                json_payload=payload,
+                headers=headers,
+                max_retries=max_retries,
+                label="Anthropic Vision",
+            )
+        if res.status_code >= 400:
+            raise LLMError(f"Anthropic Vision HTTP {res.status_code}: {_sanitize(res.text)}")
+        data = res.json()
+        blocks = data.get("content") or []
+        text = "".join(
+            str(b.get("text") or "")
+            for b in blocks
+            if isinstance(b, dict) and b.get("type") == "text"
+        )
+        return text, model
+
+    # Gemini generateContent multimodal protocol
+    gen_cfg: dict[str, Any] = {
+        "maxOutputTokens": max_tokens,
+        "responseMimeType": "application/json",
+    }
+    payload = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {"inlineData": {"mimeType": mime_type, "data": b64}},
+                    {"text": user_text},
+                ],
+            }
+        ],
+        "generationConfig": gen_cfg,
+    }
+    if system_prompt.strip():
+        payload["systemInstruction"] = {"parts": [{"text": system_prompt.strip()}]}
+    headers = {
+        "x-goog-api-key": api_key,
+        "content-type": "application/json",
+    }
+    url = _gemini_url(base_url, f"models/{model}:generateContent")
+    with httpx.Client(timeout=timeout) as client:
+        res = _post_with_retry(
+            client,
+            url,
+            json_payload=payload,
+            headers=headers,
+            max_retries=max_retries,
+            label="Gemini Vision",
+        )
+    if res.status_code >= 400:
+        raise LLMError(f"Gemini Vision HTTP {res.status_code}: {_sanitize(res.text)}")
+    data = res.json()
+    cands = data.get("candidates") or []
+    if not cands:
+        raise LLMError("Gemini Vision 未返回任何候选输出")
+    parts = (cands[0].get("content") or {}).get("parts") or []
+    text = "".join(
+        str(p.get("text") or "")
+        for p in parts
+        if isinstance(p, dict) and not p.get("thought")
+    )
     return text, model
 
 

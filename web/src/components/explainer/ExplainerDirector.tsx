@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { GitBranch, Settings2, Sparkles } from "lucide-react";
+import { FolderPlus, GitBranch, Paperclip, Settings2, Sparkles, X } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
-import { explainerApi } from "../../lib/api";
+import { explainerApi, explainerUploadMedia } from "../../lib/api";
 import {
   extractEpisodeNumber,
   formatExplainerJobBadge,
   isExplainerJobLive,
 } from "../../lib/explainer";
 import { cn } from "../../lib/format";
-import type { ExplainerJob } from "../../lib/types";
+import type { ExplainerDetail, ExplainerJob } from "../../lib/types";
 import { Button, Switch } from "../ui/Primitives";
+
+const AUTO_BUILD_STORAGE_KEY = "cuestudio_explainer_auto_build";
 
 const RESERVED_GH_OWNERS = new Set([
   "trending",
@@ -127,14 +129,19 @@ export function ExplainerDirector() {
   const {
     explainerMeta,
     activeExplainerSeries,
+    explainerDetail,
     explainerScript,
     explainerDirty,
     explainerCurrentId,
     explainerJobs,
+    explainerSidebarItems,
     explainerPromptIntent,
     saveExplainerScript,
     selectExplainerEpisode,
+    loadExplainerOverview,
     trackExplainerJob,
+    setExplainerSubtab,
+    setExplainerCreateOpen,
     navigateToView,
     notice,
   } = useStudio();
@@ -148,14 +155,32 @@ export function ExplainerDirector() {
     () => activeExplainerSeries.default_duration_sec || 180,
   );
   const [speaker, setSpeaker] = useState("");
-  const [autoBuild, setAutoBuild] = useState(true);
+  const [autoBuild, setAutoBuildState] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(AUTO_BUILD_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [autoSourceMedia, setAutoSourceMedia] = useState(true);
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
+
+  const setAutoBuild = useCallback((next: boolean) => {
+    setAutoBuildState(next);
+    try {
+      window.localStorage.setItem(AUTO_BUILD_STORAGE_KEY, next ? "1" : "0");
+    } catch {
+      // Ignore storage failures
+    }
+  }, []);
   const [focused, setFocused] = useState(false);
   const [optsOpen, setOptsOpen] = useState(false);
 
   const dockRef = useRef<HTMLDivElement | null>(null);
   const repoInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const initializedRef = useRef(false);
 
   const speakers = explainerMeta?.volc_speakers || [];
@@ -237,10 +262,29 @@ export function ExplainerDirector() {
   }, [activeExplainerSeries.kind, explainerPromptIntent, explainerScript]);
 
   const isRevise = promptMode === "revise" && Boolean(explainerScript);
+  const isDraftStub = Boolean(
+    isRevise &&
+      explainerScript &&
+      (/^草稿\s*/i.test(explainerScript.title || "") ||
+        ((explainerScript.scenes?.length || 0) <= 1 &&
+          (explainerScript.scenes?.[0]?.title || "") === "开场引入")),
+  );
+  const stagedAssetsCount = explainerDetail?.episode?.assets?.media_count || 0;
   const isGithubMode = !isRevise && activeExplainerSeries.kind === "github_repo";
   const parsedRepo = useMemo(
     () => (isGithubMode ? parseGithubRepoInput(repoInput) : null),
     [isGithubMode, repoInput],
+  );
+
+  const handleAppendPendingFiles = useCallback(
+    (incoming: FileList | File[]) => {
+      const list = Array.from(incoming || []).filter((f) => f.size > 0);
+      if (!list.length) return;
+      setPendingFiles((prev) => [...prev, ...list]);
+      setFocused(true);
+      notice(`已附加 ${list.length} 份素材（发送指令后自动入库并纳入 AI 编排）`);
+    },
+    [notice],
   );
 
   const llm = explainerMeta?.llm;
@@ -276,32 +320,77 @@ export function ExplainerDirector() {
       if (isRevise && explainerDirty) {
         await saveExplainerScript(false);
       }
+
+      let targetEpisodeId: string | null = isRevise ? explainerScript?.episode_id || null : null;
+      let overwriteDraft = isDraftStub;
+
+      if (!isRevise && pendingFiles.length > 0) {
+        const maxEpNum = explainerSidebarItems.reduce(
+          (acc, it) => Math.max(acc, Number(it.episode_number || 0)),
+          0,
+        );
+        const nextNum = maxEpNum + 1;
+        const padNum = String(nextNum).padStart(2, "0");
+        const suffix = Math.random().toString(36).slice(2, 6);
+        const draftId = `${activeExplainerSeries.kind === "github_repo" ? "gh" : "ep"}${padNum}-draft-${suffix}`;
+        const created = await explainerApi<ExplainerDetail>("episodes", {
+          method: "POST",
+          body: {
+            episode_id: draftId,
+            episode_number: padNum,
+            series_title: activeExplainerSeries.title,
+            title: `草稿 EP${padNum}`,
+          },
+        });
+        const uploadedEpisodeId: string = created.episode?.episode_id || draftId;
+        targetEpisodeId = uploadedEpisodeId;
+        for (const f of pendingFiles) {
+          await explainerUploadMedia(uploadedEpisodeId, f, {
+            filename: f.name || `clipboard-${Date.now()}.png`,
+          });
+        }
+        setPendingFiles([]);
+        overwriteDraft = true;
+        void loadExplainerOverview(uploadedEpisodeId);
+      } else if (isRevise && targetEpisodeId && pendingFiles.length > 0) {
+        const existingEpisodeId: string = targetEpisodeId;
+        for (const f of pendingFiles) {
+          await explainerUploadMedia(existingEpisodeId, f, {
+            filename: f.name || `clipboard-${Date.now()}.png`,
+          });
+        }
+        setPendingFiles([]);
+      }
+
+      const effectiveNewFlow = !isRevise || isDraftStub;
       const job = await explainerApi<ExplainerJob>("generate", {
         method: "POST",
         body: {
           prompt: isGithubMode ? cleanPrompt || parsedRepo!.url : cleanPrompt,
-          mode: isRevise ? "revise" : "new",
-          episode_id: isRevise ? explainerScript?.episode_id : null,
+          mode: effectiveNewFlow ? "new" : "revise",
+          episode_id: targetEpisodeId,
           repo_url: isGithubMode ? parsedRepo!.url : null,
-          series_id: isRevise ? undefined : activeExplainerSeries.id,
-          series_title: isRevise ? undefined : activeExplainerSeries.title,
+          series_id: effectiveNewFlow ? activeExplainerSeries.id : undefined,
+          series_title: effectiveNewFlow ? activeExplainerSeries.title : undefined,
           target_duration_sec: durationSec,
           speaker: speaker || null,
+          auto_source_media: autoSourceMedia,
+          overwrite_draft: overwriteDraft,
           auto_build: autoBuild,
         },
       });
       setPromptText("");
       if (isGithubMode) setRepoInput("");
       setFocused(false);
-      trackExplainerJob(job, { focusEpisode: !isRevise });
+      trackExplainerJob(job, { focusEpisode: effectiveNewFlow });
       const epNum = extractEpisodeNumber(job.episode_id, job.episode_number);
       if (!isRevise && explainerDirty) {
         notice(`已创建 EP${epNum} 后台任务（左侧剧集列表可查看），当前脚本有未保存改动`);
-      } else if (!isRevise) {
+      } else if (effectiveNewFlow) {
         notice(
           autoBuild
-            ? `已在「${activeExplainerSeries.title}」创建 EP${epNum}，正在生成并渲染`
-            : `已在「${activeExplainerSeries.title}」创建 EP${epNum}，正在编排分镜`,
+            ? `已启动 EP${epNum}（${activeExplainerSeries.title}）AI 配料并渲染成片`
+            : `已启动 EP${epNum}（${activeExplainerSeries.title}）AI 编排剧本`,
         );
       } else {
         notice(
@@ -386,6 +475,16 @@ export function ExplainerDirector() {
             </div>
           )}
 
+          <label className="flex cursor-pointer items-center justify-between gap-2 text-[12px]">
+            <div>
+              <div className="text-[var(--ink-2)]">AI 自动搜配素材</div>
+              <div className="text-[10.5px] text-[var(--muted)]">
+                无指定图时检索开源库、arXiv 与网页截图
+              </div>
+            </div>
+            <Switch checked={autoSourceMedia} onChange={setAutoSourceMedia} />
+          </label>
+
           <label className="flex cursor-pointer items-center justify-between text-[12px]">
             <span className="text-[var(--muted)]">生成后自动渲染成片</span>
             <Switch checked={autoBuild} onChange={setAutoBuild} />
@@ -424,6 +523,47 @@ export function ExplainerDirector() {
                 查看
               </button>
             )}
+          </div>
+        )}
+
+        {/* Pre-staged media visibility & pending attachments bar */}
+        {((isRevise && stagedAssetsCount > 0) || pendingFiles.length > 0) && (
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--edge)] bg-[var(--surface-sub)]/45 px-3.5 py-1.5 text-[11px]">
+            {isRevise && stagedAssetsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setExplainerSubtab("media")}
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 font-medium text-[var(--accent-text)] transition hover:brightness-95"
+                title="查看或编辑本集前置素材与 AI 用途备注"
+              >
+                <Sparkles className="h-3 w-3" />
+                <span>已备 {stagedAssetsCount} 份素材（AI 可见）</span>
+              </button>
+            )}
+            {isDraftStub && (
+              <span className="rounded-full bg-[var(--amber-soft)] px-2 py-0.5 font-medium text-[var(--amber)]">
+                草稿模式 · 将基于素材整集规划
+              </span>
+            )}
+            {pendingFiles.map((file, idx) => (
+              <span
+                key={`${file.name}-${idx}`}
+                className="inline-flex max-w-[190px] items-center gap-1 rounded-full border border-[var(--edge)] bg-[var(--surface)] px-2 py-0.5 text-[var(--ink-2)]"
+              >
+                <Paperclip className="h-3 w-3 shrink-0 text-[var(--muted)]" />
+                <span className="truncate font-mono text-[10.5px]">{file.name}</span>
+                <button
+                  type="button"
+                  aria-label={`移除附件 ${file.name}`}
+                  onClick={() =>
+                    setPendingFiles((prev) => prev.filter((_, i) => i !== idx))
+                  }
+                  className="ml-0.5 text-[var(--muted)] hover:text-[var(--red)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
           </div>
         )}
 
@@ -491,6 +631,20 @@ export function ExplainerDirector() {
                     {c.label}
                   </button>
                 ))}
+            <button
+              type="button"
+              onClick={() => {
+                if (isRevise && explainerScript) {
+                  setExplainerSubtab("media");
+                } else {
+                  setExplainerCreateOpen(true);
+                }
+              }}
+              className="ml-auto inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--edge-strong)] bg-[var(--surface-sub)]/70 px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-text)] transition hover:border-[var(--accent)]"
+            >
+              <FolderPlus className="h-3 w-3" />
+              <span>先去备素材…</span>
+            </button>
           </div>
         )}
 
@@ -538,6 +692,27 @@ export function ExplainerDirector() {
             value={promptText}
             onFocus={() => setFocused(true)}
             onChange={(e) => setPromptText(e.target.value)}
+            onPaste={(e) => {
+              const items = e.clipboardData?.items;
+              if (!items) return;
+              const pasted: File[] = [];
+              for (let i = 0; i < items.length; i++) {
+                const it = items[i];
+                if (it.kind === "file" && it.type.startsWith("image/")) {
+                  const blob = it.getAsFile();
+                  if (blob) {
+                    const ext = it.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
+                    pasted.push(
+                      new File([blob], `clipboard-${Date.now()}.${ext}`, { type: it.type }),
+                    );
+                  }
+                }
+              }
+              if (pasted.length > 0) {
+                e.preventDefault();
+                handleAppendPendingFiles(pasted);
+              }
+            }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
               if (
@@ -549,20 +724,87 @@ export function ExplainerDirector() {
               }
             }}
             placeholder={
-              isRevise
-                ? "告诉 AI 怎么改这一集…（Enter 发送）"
-                : isGithubMode
-                  ? "补充讲解侧重点（可选，如：重点讲架构原理与选型对比）…"
-                  : `在「${activeExplainerSeries.title}」新建一集：输入科普主题…（Enter 发送）`
+              isDraftStub
+                ? "本集已准备草稿，输入科普主题并按 Enter，AI 将围绕已备素材整集生成…"
+                : isRevise
+                  ? "告诉 AI 怎么改这一集…（支持 ⌘V 贴图，Enter 发送）"
+                  : isGithubMode
+                    ? "补充讲解侧重点（可选，如：重点讲架构原理与选型对比）…"
+                    : `在「${activeExplainerSeries.title}」新建一集：输入主题或 ⌘V 贴图…`
             }
             className="order-1 w-full resize-none overflow-hidden border-0 bg-transparent py-1 text-[13px] leading-snug text-[var(--ink)] placeholder:truncate placeholder:text-[var(--muted)] focus:outline-none sm:order-2 sm:w-auto sm:min-w-0 sm:flex-1"
           />
 
           <div className="order-3 flex shrink-0 items-center gap-1.5">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/*,video/mp4,video/webm,video/quicktime,.mov,.mp4,.webm"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  handleAppendPendingFiles(e.target.files);
+                  e.target.value = "";
+                }
+              }}
+            />
+            <button
+              type="button"
+              aria-label="附加前置图片或视频素材"
+              title="附加本地图片/视频（或直接 ⌘V 粘贴截图）"
+              onClick={() => fileInputRef.current?.click()}
+              className={cn(
+                "relative inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]",
+                pendingFiles.length > 0 &&
+                  "bg-[var(--accent-soft)] text-[var(--accent-text)]",
+              )}
+            >
+              <Paperclip className="h-3.5 w-3.5" />
+              {pendingFiles.length > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[9.5px] font-bold text-white">
+                  {pendingFiles.length}
+                </span>
+              )}
+            </button>
+
+            <div
+              role="group"
+              aria-label="生成流程模式"
+              className="hidden items-center rounded-full bg-[var(--seg-track)] p-0.5 text-[11px] sm:inline-flex"
+            >
+              <button
+                type="button"
+                aria-pressed={!autoBuild}
+                onClick={() => setAutoBuild(false)}
+                className={cn(
+                  "rounded-full px-2 py-1 transition",
+                  !autoBuild
+                    ? "bg-[var(--seg-active)] font-semibold text-[var(--ink)] shadow-xs"
+                    : "text-[var(--muted)] hover:text-[var(--ink)]",
+                )}
+              >
+                先出剧本
+              </button>
+              <button
+                type="button"
+                aria-pressed={autoBuild}
+                onClick={() => setAutoBuild(true)}
+                className={cn(
+                  "rounded-full px-2 py-1 transition",
+                  autoBuild
+                    ? "bg-[var(--seg-active)] font-semibold text-[var(--ink)] shadow-xs"
+                    : "text-[var(--muted)] hover:text-[var(--ink)]",
+                )}
+              >
+                直接出片
+              </button>
+            </div>
+
             <button
               type="button"
               aria-label="生成参数设置"
-              title="时长 / 音色 / 模型参数"
+              title="时长 / 音色 / AI 搜素材 / 模型参数"
               onClick={() => setOptsOpen((v) => !v)}
               className={cn(
                 "inline-flex h-8 items-center justify-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium tabular-nums text-[var(--muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]",
@@ -583,15 +825,19 @@ export function ExplainerDirector() {
             >
               <Sparkles className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">
-                {isRevise
+                {isDraftStub
                   ? autoBuild
-                    ? "改写并出片"
-                    : "改写脚本"
-                  : autoBuild
-                    ? "生成并出片"
-                    : "生成脚本"}
+                    ? "按素材出片"
+                    : "按素材出稿"
+                  : isRevise
+                    ? autoBuild
+                      ? "改写并出片"
+                      : "改写脚本"
+                    : autoBuild
+                      ? "生成并出片"
+                      : "生成脚本"}
               </span>
-              <span className="sm:hidden">{isRevise ? "改写" : "生成"}</span>
+              <span className="sm:hidden">{isRevise && !isDraftStub ? "改写" : "生成"}</span>
             </Button>
           </div>
         </div>

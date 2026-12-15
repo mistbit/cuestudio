@@ -431,16 +431,17 @@ def _repair_scene_props(component: str, props: Any) -> dict[str, Any]:
         if "highlights" in merged and not isinstance(merged["highlights"], list):
             merged["highlights"] = list(defaults["highlights"])
     if component == "MediaShowcaseScene":
-        img = merged.get("imageFile")
-        if img is not None:
-            if not isinstance(img, str):
-                merged["imageFile"] = ""
-            else:
-                norm_img = img.strip().replace("\\", "/")
-                if norm_img.startswith("/") or ".." in Path(norm_img).parts:
-                    merged["imageFile"] = ""
+        for media_key in ("imageFile", "videoFile"):
+            val = merged.get(media_key)
+            if val is not None:
+                if not isinstance(val, str):
+                    merged[media_key] = ""
                 else:
-                    merged["imageFile"] = norm_img
+                    norm_path = val.strip().replace("\\", "/")
+                    if norm_path.startswith("/") or ".." in Path(norm_path).parts:
+                        merged[media_key] = ""
+                    else:
+                        merged[media_key] = norm_path
         if "fallbackBullets" in merged and not isinstance(merged["fallbackBullets"], list):
             merged["fallbackBullets"] = list(defaults["fallbackBullets"])
         if "focusRegion" in merged and not isinstance(merged["focusRegion"], dict):
@@ -523,6 +524,107 @@ def _clean_sfx(name: Any) -> str | None:
     return clean if clean in SUPPORTED_SFX else None
 
 
+def _extract_clean_media_intent(raw_sc: dict[str, Any]) -> dict[str, Any] | None:
+    raw = raw_sc.get("media_intent")
+    if not isinstance(raw, dict):
+        return None
+    mode = str(raw.get("mode") or "search").strip().lower()
+    if mode not in ("search", "arxiv_paper", "web_screenshot", "web_scroll"):
+        mode = "search"
+    query = str(raw.get("query") or "").strip()[:160]
+    fallback_query = str(raw.get("fallback_query") or "").strip()[:160]
+    prefer_kind = str(raw.get("prefer_kind") or "any").strip().lower()
+    if prefer_kind not in ("image", "video", "any"):
+        prefer_kind = "any"
+    url = str(raw.get("url") or "").strip()[:500]
+    if url and not url.lower().startswith(("http://", "https://")):
+        url = ""
+    if not query and not url:
+        return None
+    return {
+        "mode": mode,
+        "query": query,
+        "fallback_query": fallback_query,
+        "prefer_kind": prefer_kind,
+        "url": url,
+    }
+
+
+def _format_media_inventory_prompt(media_assets: list[dict[str, Any]] | None) -> str:
+    if not media_assets:
+        return ""
+    lines: list[str] = []
+    for idx, item in enumerate(media_assets[:16], start=1):
+        rel = str(item.get("studio_rel") or "").strip()
+        if not rel:
+            continue
+        kind = str(item.get("kind") or "image")
+        title = str(item.get("title") or item.get("filename") or rel).strip()
+        summary = str(item.get("vision_summary") or "").strip()
+        note = str(item.get("note") or "").strip()
+        dur = float(item.get("duration_sec") or 0.0)
+        parts = [f"[{idx}] 路径=`{rel}`", f"类型={'视频' if kind == 'video' else '图片'}"]
+        if dur > 0:
+            parts.append(f"时长={dur:.1f}s")
+        parts.append(f"标题={title}")
+        if summary:
+            parts.append(f"画面内容={summary}")
+        if note:
+            parts.append(f"用户备注={note}")
+        lines.append("  - " + " | ".join(parts))
+    return "\n".join(lines)
+
+
+def _ground_episode_media_script(
+    script: ExplainerScript,
+    media_assets: list[dict[str, Any]] | None,
+    *,
+    preserve_paths: set[str] | None = None,
+) -> ExplainerScript:
+    """Validate LLM-referenced `imageFile`/`videoFile` against real episode media & enrich metadata."""
+    by_rel: dict[str, dict[str, Any]] = {}
+    for item in media_assets or []:
+        rel = str(item.get("studio_rel") or "").strip()
+        if rel:
+            by_rel[rel] = item
+    allowed_paths = set(by_rel.keys()) | set(preserve_paths or set())
+
+    data = script.model_dump()
+    for sc in data["scenes"]:
+        props = dict(sc.get("props") or {})
+        img_rel = str(props.get("imageFile") or "").strip()
+        vid_rel = str(props.get("videoFile") or "").strip()
+        if img_rel and img_rel not in allowed_paths:
+            props["imageFile"] = ""
+            img_rel = ""
+        if vid_rel and vid_rel not in allowed_paths:
+            props["videoFile"] = ""
+            vid_rel = ""
+
+        bound_rel = vid_rel or img_rel
+        asset = by_rel.get(bound_rel)
+        if asset is not None:
+            is_vid = asset.get("kind") == "video"
+            if is_vid:
+                props["videoFile"] = asset["studio_rel"]
+                props["imageFile"] = ""
+                if float(asset.get("duration_sec") or 0.0) > 0:
+                    props["videoDurationSec"] = float(asset["duration_sec"])
+                if not props.get("layout"):
+                    props["layout"] = "full"
+            else:
+                props["imageFile"] = asset["studio_rel"]
+                props["videoFile"] = ""
+            if asset.get("source_url") and not props.get("browserUrl"):
+                props["browserUrl"] = asset["source_url"]
+            if (asset.get("attribution") or asset.get("license")) and not props.get("sourceLabel"):
+                props["sourceLabel"] = asset.get("attribution") or asset.get("license")
+            if asset.get("title") and not props.get("caption"):
+                props["caption"] = asset["title"]
+        sc["props"] = props
+    return ExplainerScript.model_validate(data)
+
+
 def _sanitize_script_payload(
     raw_obj: dict[str, Any],
     *,
@@ -536,6 +638,7 @@ def _sanitize_script_payload(
     bgm_enabled: bool = True,
     bgm_gain: float = 0.22,
     source_repo: SourceRepoMeta | dict[str, Any] | None = None,
+    extracted_intents: dict[str, dict[str, Any]] | None = None,
 ) -> ExplainerScript:
     title = str(raw_obj.get("title") or "").strip() or "AI 原理解说"
     pron_map_raw = raw_obj.get("pronunciation_map")
@@ -570,6 +673,9 @@ def _sanitize_script_payload(
             total_raw,
             props=raw_sc.get("props"),
         )
+        intent = _extract_clean_media_intent(raw_sc)
+        if intent is not None and extracted_intents is not None:
+            extracted_intents[sid] = intent
         props = _repair_scene_props(comp, raw_sc.get("props"))
 
         raw_lines = raw_sc.get("lines")
@@ -733,7 +839,13 @@ def _component_catalog_guide() -> str:
     return "\n".join(parts)
 
 
-def _build_system_prompt(target_duration_sec: int, speech_rate: int = 12) -> str:
+def _build_system_prompt(
+    target_duration_sec: int,
+    speech_rate: int = 12,
+    *,
+    media_assets: list[dict[str, Any]] | None = None,
+    allow_auto_media: bool = False,
+) -> str:
     budget = _plan_duration_budget(target_duration_sec, speech_rate)
     dur_label = _format_duration_label(target_duration_sec)
     est_chars = budget["est_chars"]
@@ -742,16 +854,31 @@ def _build_system_prompt(target_duration_sec: int, speech_rate: int = 12) -> str
     scene_count = budget["scene_count"]
     min_lines = budget["min_lines_per_scene"]
     max_lines = min_lines + 2
+    media_inventory = _format_media_inventory_prompt(media_assets)
+    media_guidance = ""
+    if media_inventory:
+        media_guidance += (
+            "\n\n用户前置准备的可直接引用真实素材清单（请尽量把它们安排进适合的 `MediaShowcaseScene` 分镜并围绕其内容撰写口播；"
+            "`imageFile` 或 `videoFile` 必须严格复制下列路径，严禁自行编造不存在的文件路径）：\n"
+            + media_inventory
+        )
+    if allow_auto_media:
+        media_guidance += (
+            "\n\n智能外部素材检索能力：对于适合展示真实论文页面、官网文档、硬件实拍或科研模拟视频的 1~3 个视觉关键幕，"
+            "可使用 `MediaShowcaseScene`（保持 `props.imageFile` 和 `props.videoFile` 为 `\"\"`，并同时填写高质量的 `props.fallbackBullets` 以防无匹配图），"
+            "同时在该分镜对象上附加 `" + '"media_intent": {"mode": "search | arxiv_paper | web_screenshot | web_scroll", "query": "2~5个英文检索词", "fallback_query": "备用英文词", "prefer_kind": "image | video | any", "url": "可选显式公网URL"}' + "`。"
+            "对于纯数学推导、概率分布或算法步骤对比幕，请继续使用原生手绘/图表动画组件，切勿强行配无关照片。"
+        )
     return f"""你是顶级「AI / 计算机原理 / 技术史」不露脸科普动画导演，负责把用户的主题提示词编排成一套【暖白手记风 · 1080p】Audio-First 分镜剧本 JSON（仅输出严格 JSON 对象，不要任何多余解释）。
 
 美学与叙事节奏准则：
 1. 主攻 B 站：开篇前 5 秒必须抛出反直觉现象/痛点提问抓人（Hook），中段按历史演进脉络结合具体年份、代表事件、数字与直观视觉隐喻把机制讲深讲透，结尾凝练 2~3 条工程直觉独立收束全片。严禁在台词、标题或总结卡片中出现「下集预告 / 下一集 / 下期我们讲...」等预告语，每集必须完整独立收尾。
-2. 时长与字数预算（重要）：目标成片约 {dur_label}（{target_duration_sec} 秒）。全片所有分镜 `lines[].text` 的总字数必须达到 {min_chars}~{max_chars} 字！请规划 {scene_count} 个分镜（6 个视觉组件可以按不同章节反复搭配复用，例如多个 `AlgoStepBoardScene` / `BarDistributionScene` 分别呈现不同年代阶段与量化对比），每幕安排 {min_lines}~{max_lines} 句口播，每句 20~42 字、干脆有停顿感（hold 0.18~0.32s）。切忌偷懒只写几句短话导致视频不到目标时长！同时注意：尽量不要在口播或标题中硬写「今天用 X 分钟 / X 秒带你…」；如果确实提到视频时长，必须严格与本次目标时长「{dur_label}」一致，绝不可写成其他时长（例如目标 {dur_label} 时绝不能说成「五分钟」或「十分钟」）。
+2. 时长与字数预算（重要）：目标成片约 {dur_label}（{target_duration_sec} 秒）。全片所有分镜 `lines[].text` 的总字数必须达到 {min_chars}~{max_chars} 字！请规划 {scene_count} 个分镜（不同视觉组件可以按章节搭配复用，例如多个 `AlgoStepBoardScene` / `BarDistributionScene` 分别呈现不同年代阶段与量化对比），每幕安排 {min_lines}~{max_lines} 句口播，每句 20~42 字、干脆有停顿感（hold 0.18~0.32s）。切忌偷懒只写几句短话导致视频不到目标时长！同时注意：尽量不要在口播或标题中硬写「今天用 X 分钟 / X 秒带你…」；如果确实提到视频时长，必须严格与本次目标时长「{dur_label}」一致，绝不可写成其他时长（例如目标 {dur_label} 时绝不能说成「五分钟」或「十分钟」）。
 3. 发音保真：展示字幕 text 里可以自然保留 `9.11`、`3.14`、`105.3%`；严禁在 `pronunciation_map` 或 `spoken` 中输出任何国际音标（IPA，如 `vaɪb`、`ˈkoʊdɪŋ`）！常见英文专有名词（如 `Vibe Coding`、`Copilot`、`Cursor`、`Agent`、`Claude`、`ChatGPT` 等）请直接保留在原句中交由双语 TTS 引擎自然朗读，仅需为易错缩写或特殊数字填简单读法（如 `"GPT-3": "G P T 三"`、`"BPE": "B P E"`）。
 4. 节点精确对齐：每条 cue 的 `match` 必须是该句实际读音文字中连续出现的子串！若无把握命中可少放节点。
-5. 组件 Props 贴合主题：使用 `ChatBugScene` 时，请同时填写贴合本集主题的 `codeFooterLeft`、`codeFooterRight`、`chatBadge`（如 `工作流对比`），非纠错对比时将 `q1Tag`、`q2Tag` 留空 `""` 并设 `q2Strike: false`，避免出现无关的测试/报错标签；使用 `TakeawaySheetScene` 时，可用 `footerNote` 填写一句收束金句（或留空 `""`），严禁输出 `nextEpisode` 字段或任何「下集/下期预告」内容。
+5. 组件 Props 贴合主题：使用 `ChatBugScene` 时，请同时填写贴合本集主题的 `codeFooterLeft`、`codeFooterRight`、`chatBadge`（如 `工作流对比`），非纠错对比时将 `q1Tag`、`q2Tag` 留空 `""` 并设 `q2Strike: false`，避免出现无关的测试/报错标签；使用 `TakeawaySheetScene` 时，可用 `footerNote` 填写一句收束金句（或留空 `""`），严禁输出 `nextEpisode` 字段或任何「下集/下期预告」内容。{media_guidance}
 
-可用的视觉组件（`component` 必须严格使用以下 6 个之一，可多幕复用）与 Props 格式：
+可用的视觉组件（`component` 必须严格使用以下 {len(REGISTERED_COMPONENTS)} 个之一，可多幕复用）与 Props 格式：
 {_component_catalog_guide()}
 
 可用手绘/纸笔音效（`transition_sfx`, `sfx_at_start`, `cue.sfx`）：
@@ -805,16 +932,20 @@ def _run_generation_loop(
     tts_context: str,
     source_repo: SourceRepoMeta | None = None,
     post_sanitize_fn: Callable[[ExplainerScript], ExplainerScript] | None = None,
+    media_intents_out: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[ExplainerScript, dict[str, Any]]:
     budget = _plan_duration_budget(target_duration_sec, speech_rate)
     dur_label = _format_duration_label(target_duration_sec)
     last_err: Exception | None = None
-    best_valid: tuple[ExplainerScript, dict[str, Any], tuple[bool, bool, float]] | None = None
+    best_valid: (
+        tuple[ExplainerScript, dict[str, Any], tuple[bool, bool, float], dict[str, dict[str, Any]]] | None
+    ) = None
     min_acceptable_sec = max(20.0, float(target_duration_sec) * 0.75)
 
     for attempt in range(3):
         raw_reply, _model = invoke_llm(messages)
         feedback_msg: str | None = None
+        attempt_intents: dict[str, dict[str, Any]] = {}
         try:
             obj = _extract_json_object(raw_reply)
             script = _sanitize_script_payload(
@@ -827,6 +958,7 @@ def _run_generation_loop(
                 speech_rate=speech_rate,
                 tts_context=tts_context,
                 source_repo=source_repo,
+                extracted_intents=attempt_intents,
             )
             if post_sanitize_fn is not None:
                 script = post_sanitize_fn(script)
@@ -838,8 +970,11 @@ def _run_generation_loop(
                 )
                 score = (not narrative_issues, est_sec >= min_acceptable_sec, est_sec)
                 if best_valid is None or score > best_valid[2]:
-                    best_valid = (script, report, score)
+                    best_valid = (script, report, score, attempt_intents)
                 if est_sec >= min_acceptable_sec and not narrative_issues:
+                    if media_intents_out is not None:
+                        media_intents_out.clear()
+                        media_intents_out.update(attempt_intents)
                     return script, report
                 feedback_parts: list[str] = []
                 if est_sec < min_acceptable_sec:
@@ -876,6 +1011,9 @@ def _run_generation_loop(
             messages.append({"role": "user", "content": feedback_msg})
 
     if best_valid is not None:
+        if media_intents_out is not None:
+            media_intents_out.clear()
+            media_intents_out.update(best_valid[3])
         cleaned = _strip_trailing_next_episode_lines(best_valid[0])
         if cleaned is not best_valid[0]:
             return cleaned, check_script(cleaned)
@@ -894,6 +1032,9 @@ def generate_script_from_prompt(
     tts_provider: str = "volc",
     speech_rate: int = 12,
     tts_context: str | None = None,
+    media_assets: list[dict[str, Any]] | None = None,
+    allow_auto_media: bool = False,
+    media_intents_out: dict[str, dict[str, Any]] | None = None,
     llm_fn: LlmJsonFn | None = None,
 ) -> tuple[ExplainerScript, dict[str, Any]]:
     """Generate a validated, check-passing `ExplainerScript` directly from a user prompt."""
@@ -919,7 +1060,15 @@ def generate_script_from_prompt(
         )
 
     messages: list[dict[str, str]] = [
-        {"role": "system", "content": _build_system_prompt(target_duration_sec, speech_rate)},
+        {
+            "role": "system",
+            "content": _build_system_prompt(
+                target_duration_sec,
+                speech_rate,
+                media_assets=media_assets,
+                allow_auto_media=allow_auto_media,
+            ),
+        },
         {
             "role": "user",
             "content": (
@@ -943,6 +1092,12 @@ def generate_script_from_prompt(
         default_speaker=eff_speaker,
         tts_provider=eff_provider,
         tts_context=eff_ctx,
+        post_sanitize_fn=(
+            lambda sc: _ground_episode_media_script(sc, media_assets)
+            if media_assets is not None
+            else sc
+        ),
+        media_intents_out=media_intents_out,
     )
 
 
@@ -1218,6 +1373,9 @@ def revise_script_with_prompt(
     instruction: str,
     *,
     target_duration_sec: int | None = None,
+    media_assets: list[dict[str, Any]] | None = None,
+    allow_auto_media: bool = False,
+    media_intents_out: dict[str, dict[str, Any]] | None = None,
     llm_fn: LlmJsonFn | None = None,
 ) -> tuple[ExplainerScript, dict[str, Any]]:
     """Revise an existing `ExplainerScript` according to natural-language instructions."""
@@ -1227,6 +1385,12 @@ def revise_script_with_prompt(
 
     load_dotenv(ROOT / ".env", override=False)
     eff_tokens = max(4096, min(16384, int((target_duration_sec or 180) * 45)))
+    preserve_paths = {
+        str(sc.props.get(k) or "").strip()
+        for sc in script.scenes
+        for k in ("imageFile", "videoFile")
+        if str(sc.props.get(k) or "").strip()
+    }
 
     def _invoke_llm(msgs: list[dict[str, str]]) -> tuple[str, str]:
         if llm_fn is not None:
@@ -1239,16 +1403,28 @@ def revise_script_with_prompt(
         if target_duration_sec
         else "未提及改动的部分请保留高质量衔接。"
     )
+    media_inventory = _format_media_inventory_prompt(media_assets)
+    media_extra = ""
+    if media_inventory:
+        media_extra += (
+            "\n\n本集可用真实素材清单（改写或新增 `MediaShowcaseScene` 时只能填写以下路径，不可编造路径）：\n"
+            + media_inventory
+        )
+    if allow_auto_media:
+        media_extra += (
+            "\n\n若修改指令涉及新增真实画面/截图/视频演示，可将对应分镜设为 `MediaShowcaseScene` 并附带 `media_intent` "
+            "（`{\"mode\": \"search|arxiv_paper|web_screenshot|web_scroll\", \"query\": \"...\", \"prefer_kind\": \"image|video|any\", \"url\": \"\"}`）。"
+        )
     sys_msg = (
         "你是硬核科技科普动画剧本主笔。请根据修改指令改写下方已有剧本 JSON，"
-        "严格保留相同的 JSON 结构（6 种已注册视觉组件，可按需多幕复用："
+        "严格保留相同的 JSON 结构（已注册视觉组件，可按需多幕复用："
         + ", ".join(REGISTERED_COMPONENTS.keys())
         + "；严禁输出 IPA 国际音标；确保每条 cue.match 准确出现在对应台词中；"
         "独立完结收尾，严禁在台词或 TakeawaySheetScene 中输出 nextEpisode 或「下集预告 / 下一集 / 下期…」）。"
         "仅输出修改后的完整严格 JSON。"
     )
     user_msg = (
-        f"修改指令：{clean_inst}\n{dur_hint}\n\n"
+        f"修改指令：{clean_inst}\n{dur_hint}{media_extra}\n\n"
         f"当前剧本 JSON：\n{json.dumps(script.model_dump(), ensure_ascii=False, indent=2)}"
     )
     messages: list[dict[str, str]] = [
@@ -1257,10 +1433,11 @@ def revise_script_with_prompt(
     ]
 
     last_err: Exception | None = None
-    best_valid: tuple[ExplainerScript, dict[str, Any], tuple[bool]] | None = None
+    best_valid: tuple[ExplainerScript, dict[str, Any], tuple[bool], dict[str, dict[str, Any]]] | None = None
     for attempt in range(3):
         raw_reply, _ = _invoke_llm(messages)
         feedback_msg: str | None = None
+        attempt_intents: dict[str, dict[str, Any]] = {}
         try:
             obj = _extract_json_object(raw_reply)
             updated = _sanitize_script_payload(
@@ -1275,7 +1452,12 @@ def revise_script_with_prompt(
                 bgm_enabled=script.bgm_enabled,
                 bgm_gain=script.bgm_gain,
                 source_repo=script.source_repo,
+                extracted_intents=attempt_intents,
             )
+            if media_assets is not None:
+                updated = _ground_episode_media_script(
+                    updated, media_assets, preserve_paths=preserve_paths
+                )
             report = check_script(updated)
             if report["ok"]:
                 narrative_issues = _check_narrative_constraints(
@@ -1283,8 +1465,11 @@ def revise_script_with_prompt(
                 )
                 score = (not narrative_issues,)
                 if best_valid is None or score > best_valid[2]:
-                    best_valid = (updated, report, score)
+                    best_valid = (updated, report, score, attempt_intents)
                 if not narrative_issues:
+                    if media_intents_out is not None:
+                        media_intents_out.clear()
+                        media_intents_out.update(attempt_intents)
                     return updated, report
                 last_err = ValueError("；".join(narrative_issues))
                 feedback_msg = (
@@ -1302,6 +1487,9 @@ def revise_script_with_prompt(
             messages.append({"role": "user", "content": feedback_msg})
 
     if best_valid is not None:
+        if media_intents_out is not None:
+            media_intents_out.clear()
+            media_intents_out.update(best_valid[3])
         cleaned = _strip_trailing_next_episode_lines(best_valid[0])
         if cleaned is not best_valid[0]:
             return cleaned, check_script(cleaned)

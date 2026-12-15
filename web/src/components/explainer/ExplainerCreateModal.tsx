@@ -12,6 +12,7 @@ export function ExplainerCreateModal() {
     explainerSeries,
     activeExplainerSeries,
     explainerSidebarItems,
+    setExplainerSubtab,
     loadExplainerOverview,
     notice,
   } = useStudio();
@@ -20,7 +21,7 @@ export function ExplainerCreateModal() {
   const [episodeNumber, setEpisodeNumber] = useState("02");
   const [seriesTitle, setSeriesTitle] = useState(activeExplainerSeries.title || "AI 黑盒手记");
   const [title, setTitle] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busyMode, setBusyMode] = useState<"media" | "outline" | null>(null);
 
   const computeNextSlotForSeries = (targetTitle: string) => {
     const selectedSeries = explainerSeries.find((s) => s.title === targetTitle);
@@ -47,10 +48,10 @@ export function ExplainerCreateModal() {
     setTitle("");
   }, [explainerCreateOpen, activeExplainerSeries.title]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!episodeId.trim() || !title.trim() || busy) return;
-    setBusy(true);
+  const createDraftEpisode = async (targetTab: "media" | "outline") => {
+    if (!episodeId.trim() || busyMode) return;
+    const effTitle = title.trim() || `草稿 EP${episodeNumber.trim() || "02"}（等待 AI 编剧）`;
+    setBusyMode(targetTab);
     try {
       const created = await explainerApi<ExplainerDetail>("episodes", {
         method: "POST",
@@ -58,17 +59,27 @@ export function ExplainerCreateModal() {
           episode_id: episodeId.trim(),
           episode_number: episodeNumber.trim() || "02",
           series_title: seriesTitle.trim() || "AI 黑盒手记",
-          title: title.trim(),
+          title: effTitle,
         },
       });
       setExplainerCreateOpen(false);
       await loadExplainerOverview(created.episode.episode_id);
-      notice(`已创建空白剧集 ${created.episode.episode_id}`);
+      setExplainerSubtab(targetTab);
+      notice(
+        targetTab === "media"
+          ? `已创建草稿 ${created.episode.episode_id}，请先上传或采集素材，再在下方让 AI 围绕素材生成剧本`
+          : `已创建空白剧集 ${created.episode.episode_id}`,
+      );
     } catch (err) {
       notice(err instanceof Error ? err.message : "创建剧集失败");
     } finally {
-      setBusy(false);
+      setBusyMode(null);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await createDraftEpisode("media");
   };
 
   return (
@@ -120,17 +131,16 @@ export function ExplainerCreateModal() {
           </select>
         </Field>
 
-        <Field label="剧集主标题">
+        <Field label="剧集主标题（仅备料可留空，后续让 AI 自动拟定）">
           <input
-            required
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="例如：1 分钟看懂 Self-Attention 是怎么对齐词与词的？"
+            placeholder="例如：1 分钟看懂 Self-Attention（留空将生成备料草稿）"
             className="apple-input w-full"
           />
         </Field>
 
-        <div className="flex justify-end gap-2 pt-2">
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
           <Button
             variant="secondary"
             pill
@@ -138,8 +148,17 @@ export function ExplainerCreateModal() {
           >
             取消
           </Button>
-          <Button type="submit" variant="primary" pill disabled={busy}>
-            {busy ? "创建中…" : "创建并载入"}
+          <Button
+            type="button"
+            variant="secondary"
+            pill
+            disabled={Boolean(busyMode)}
+            onClick={() => void createDraftEpisode("outline")}
+          >
+            {busyMode === "outline" ? "创建中…" : "创建空白剧本"}
+          </Button>
+          <Button type="submit" variant="primary" pill disabled={Boolean(busyMode)}>
+            {busyMode === "media" ? "创建中…" : "创建并先备素材"}
           </Button>
         </div>
       </form>

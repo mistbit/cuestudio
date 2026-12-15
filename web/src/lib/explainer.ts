@@ -4,6 +4,8 @@ export const EXPLAINER_STAGE_NAMES: Record<string, string> = {
   queued: "任务排队中",
   starting: "初始化任务",
   github_ingest: "采集 GitHub 仓库与截图",
+  media_enrich: "分析前置素材画面与备注",
+  media_cast: "智能检索与视觉挑片",
   ai_plan: "大模型编排剧本",
   llm: "大模型编排剧本",
   check: "脚本预检",
@@ -28,6 +30,8 @@ export const EXPLAINER_STAGE_SHORT: Record<string, string> = {
   queued: "排队中",
   starting: "准备中",
   github_ingest: "采编仓库",
+  media_enrich: "识图分析",
+  media_cast: "智能选片",
   ai_plan: "编排剧本",
   llm: "编排剧本",
   check: "脚本预检",
@@ -72,6 +76,8 @@ export function formatExplainerJobBadge(job: ExplainerJob): string {
   const tot = job.progress?.total || 0;
 
   if (stage === "github_ingest") return "采编仓库";
+  if (stage === "media_enrich") return "识图分析";
+  if (stage === "media_cast") return "智能选片";
   if (stage === "tts") return "合成配音";
   if (stage === "align" || stage === "mix") return "对齐混音";
   if (
