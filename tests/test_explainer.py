@@ -1949,6 +1949,7 @@ class ExplainerMediaAssetsTests(unittest.TestCase):
                 self.assertEqual(clip_ok.json()["item"]["source"], "video_clip")
 
     def test_zero_key_video_search_extract_and_clip(self) -> None:
+        import shutil
         import subprocess
 
         import httpx
@@ -2073,9 +2074,16 @@ class ExplainerMediaAssetsTests(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
             return real_run(cmd, *args, **kwargs)
 
+        def fake_which(name: str, *args, **kwargs):
+            # yt-dlp is an optional extra; the download itself is stubbed above.
+            if name == "yt-dlp":
+                return "/usr/bin/yt-dlp"
+            return shutil.which(name, *args, **kwargs)
+
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch("subprocess.run", side_effect=fake_ytdlp_or_ffmpeg),
+            mock.patch("explainer.media_assets.shutil.which", side_effect=fake_which),
         ):
             clip_rec = ingest_video_clip(
                 "ep99-clip",
