@@ -1,3 +1,5 @@
+import type { ExplainerMediaAsset } from "./types";
+
 export class ApiError extends Error {
   status: number;
   detail: unknown;
@@ -96,4 +98,40 @@ export function explainerApi<T>(
     fallback: "科普工坊请求失败",
     ...options,
   });
+}
+
+export async function explainerUploadMedia(
+  episodeId: string,
+  file: File | Blob,
+  options: { filename?: string; title?: string; attribution?: string } = {},
+): Promise<{ item: ExplainerMediaAsset; items: ExplainerMediaAsset[] }> {
+  const params = new URLSearchParams();
+  const fname =
+    options.filename ||
+    (file instanceof File && file.name ? file.name : "paste.png");
+  params.set("filename", fname);
+  if (options.title) params.set("title", options.title);
+  if (options.attribution) params.set("attribution", options.attribution);
+
+  const res = await fetch(
+    `/api/explainer/episodes/${encodeURIComponent(episodeId)}/media/upload?${params.toString()}`,
+    {
+      method: "POST",
+      headers: {
+        "X-Editor": "studio",
+        "Content-Type": file.type || "application/octet-stream",
+      },
+      body: file,
+    },
+  );
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const detail = data?.detail;
+    const msg =
+      typeof detail === "string"
+        ? detail
+        : detail?.message || data?.message || "素材上传失败";
+    throw new ApiError(msg, res.status, detail);
+  }
+  return data as { item: ExplainerMediaAsset; items: ExplainerMediaAsset[] };
 }

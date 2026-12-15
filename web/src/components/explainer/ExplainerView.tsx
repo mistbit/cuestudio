@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ExternalLink,
+  Image as ImageIcon,
   MoreHorizontal,
   Play,
   Plus,
@@ -14,10 +15,12 @@ import {
 import { useStudio } from "../../context/StudioContext";
 import { explainerApi } from "../../lib/api";
 import { formatExplainerJobBadge } from "../../lib/explainer";
-import type { ExplainerJob, ExplainerSubtab } from "../../lib/types";
-import { Button, Card, SegmentedControl } from "../ui/Primitives";
+import { formatPadTwo } from "../../lib/format";
+import type { ExplainerJob, ExplainerMediaAsset, ExplainerSubtab } from "../../lib/types";
+import { Button, Card, SegmentedControl, SlideDrawer } from "../ui/Primitives";
 import { ExplainerAdvancedDrawer } from "./ExplainerAdvancedDrawer";
 import { ExplainerDirector } from "./ExplainerDirector";
+import { ExplainerMediaLibrary } from "./ExplainerMediaLibrary";
 import { ExplainerOutline } from "./ExplainerOutline";
 import { ExplainerPendingWorkspace } from "./ExplainerPendingWorkspace";
 import { ExplainerStage } from "./ExplainerStage";
@@ -39,6 +42,7 @@ export function ExplainerView() {
     setExplainerAdvancedOpen,
     setExplainerCreateOpen,
     setExplainerBiliOpen,
+    updateExplainerScript,
     switchExplainerSeries,
     selectExplainerEpisode,
     saveExplainerScript,
@@ -51,8 +55,15 @@ export function ExplainerView() {
   const [expandedScenes, setExpandedScenes] = useState<Set<string>>(new Set());
   const [moreOpen, setMoreOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [mediaPickerSceneId, setMediaPickerSceneId] = useState<string | null>(null);
+  const [mediaCountOverride, setMediaCountOverride] = useState<number | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const moreRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setMediaPickerSceneId(null);
+    setMediaCountOverride(null);
+  }, [explainerCurrentId]);
 
   useEffect(() => {
     if (explainerScript?.scenes?.length && expandedScenes.size === 0) {
@@ -142,6 +153,74 @@ export function ExplainerView() {
   };
 
   const summary = explainerDetail?.episode;
+  const mediaCount =
+    mediaCountOverride ?? summary?.assets?.media_count ?? 0;
+
+  const pickerSceneIndex = mediaPickerSceneId && explainerScript
+    ? explainerScript.scenes.findIndex((s) => s.id === mediaPickerSceneId)
+    : -1;
+  const pickerScene =
+    pickerSceneIndex >= 0 && explainerScript
+      ? explainerScript.scenes[pickerSceneIndex]
+      : null;
+
+  const applyAssetToScene = (sceneId: string, asset: ExplainerMediaAsset) => {
+    if (!explainerScript) return;
+    const isVideo = asset.kind === "video";
+    updateExplainerScript((prev) => ({
+      ...prev,
+      scenes: prev.scenes.map((sc) => {
+        if (sc.id !== sceneId) return sc;
+        const nextProps: Record<string, unknown> = { ...(sc.props || {}) };
+        if (isVideo) {
+          nextProps.videoFile = asset.studio_rel;
+          nextProps.imageFile = "";
+          if (asset.duration_sec > 0) {
+            nextProps.videoDurationSec = asset.duration_sec;
+          }
+          if (!nextProps.layout || nextProps.layout === "split") {
+            nextProps.layout = "full";
+          }
+        } else {
+          nextProps.imageFile = asset.studio_rel;
+          nextProps.videoFile = "";
+          if (!nextProps.layout) {
+            nextProps.layout = "split";
+          }
+        }
+        if (asset.source_url) {
+          nextProps.browserUrl = asset.source_url;
+        } else if (!nextProps.browserUrl) {
+          nextProps.browserUrl = "local://studio-media";
+        }
+        if (asset.attribution || asset.license) {
+          nextProps.sourceLabel = asset.attribution || asset.license;
+        }
+        if (asset.title && (!nextProps.caption || String(nextProps.caption).includes("总览"))) {
+          nextProps.caption = asset.title;
+        }
+        if (!nextProps.badge) {
+          nextProps.badge = isVideo ? "MOTION CAPTURE · 实景动态" : "VISUAL EVIDENCE · 实拍画面";
+        }
+        if (!nextProps.calloutTitle) {
+          nextProps.calloutTitle = sc.title || "核心画面拆解";
+        }
+        if (!nextProps.calloutBody) {
+          nextProps.calloutBody = asset.title || "结合真实网页与外部素材直观展示工程细节。";
+        }
+        if (!Array.isArray(nextProps.fallbackBullets) || nextProps.fallbackBullets.length === 0) {
+          nextProps.fallbackBullets = [sc.title || "关键特征直观呈现", "音画节奏同步对照解释"];
+        }
+        return {
+          ...sc,
+          component: "MediaShowcaseScene",
+          props: nextProps,
+        };
+      }),
+    }));
+    setMediaPickerSceneId(null);
+    notice(`已将「${asset.title || asset.filename}」绑定到分镜（点击右上角「保存」或直接渲染生效）`);
+  };
   const assets = summary?.assets;
   const latestBili = assets?.latest_bilibili || null;
   const hasVideo = Boolean(assets?.video_url);
@@ -352,6 +431,10 @@ export function ExplainerView() {
                 ariaLabel="科普剧本工作区切换"
                 options={[
                   { value: "outline", label: "剧本" },
+                  {
+                    value: "media",
+                    label: mediaCount > 0 ? `素材库 (${mediaCount})` : "素材库",
+                  },
                   { value: "voice", label: "音色与封面" },
                 ]}
               />
@@ -359,6 +442,7 @@ export function ExplainerView() {
               {explainerSubtab === "outline" ? (
                 <ExplainerOutline
                   onPreviewScene={(sid) => void triggerBuild({ scenes: [sid] })}
+                  onOpenMediaPicker={(sid) => setMediaPickerSceneId(sid)}
                   onOpenAdvancedScene={(sid) => {
                     setExpandedScenes(new Set([sid]));
                     setExplainerAdvancedOpen(true);
@@ -369,6 +453,13 @@ export function ExplainerView() {
                       void videoRef.current.play().catch(() => {});
                     }
                   }}
+                />
+              ) : explainerSubtab === "media" ? (
+                <ExplainerMediaLibrary
+                  episodeId={explainerScript.episode_id}
+                  scenes={explainerScript.scenes}
+                  onApplyAsset={applyAssetToScene}
+                  onAssetsChanged={setMediaCountOverride}
                 />
               ) : (
                 <ExplainerVoiceCover />
@@ -385,6 +476,38 @@ export function ExplainerView() {
             expandedScenes={expandedScenes}
             setExpandedScenes={setExpandedScenes}
           />
+
+          <SlideDrawer
+            open={Boolean(mediaPickerSceneId)}
+            onClose={() => setMediaPickerSceneId(null)}
+            title={
+              <span className="flex items-center gap-2">
+                <ImageIcon className="h-4 w-4 text-[var(--accent-text)]" />
+                <span>为分镜配置真实素材 / 网页录屏</span>
+              </span>
+            }
+            subtitle={
+              pickerScene
+                ? `第 ${formatPadTwo(pickerSceneIndex + 1)} 幕 · ${pickerScene.title || pickerScene.id}`
+                : ""
+            }
+            width="xl"
+          >
+            {mediaPickerSceneId && (
+              <ExplainerMediaLibrary
+                episodeId={explainerScript.episode_id}
+                scenes={explainerScript.scenes}
+                targetSceneId={mediaPickerSceneId}
+                targetSceneLabel={
+                  pickerScene
+                    ? `第 ${formatPadTwo(pickerSceneIndex + 1)} 幕「${pickerScene.title || pickerScene.id}」`
+                    : ""
+                }
+                onApplyAsset={applyAssetToScene}
+                onAssetsChanged={setMediaCountOverride}
+              />
+            )}
+          </SlideDrawer>
         </>
       ) : currentPendingItem ? (
         <>

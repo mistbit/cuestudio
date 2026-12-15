@@ -1450,5 +1450,614 @@ class ExplainerPlannerTests(unittest.TestCase):
         self.assertNotIn("下集", takeaway_scene.lines[-1].text)
 
 
+class ExplainerMediaAssetsTests(unittest.TestCase):
+    @staticmethod
+    def _make_png_bytes(width: int = 1200, height: int = 720, color=(43, 89, 195)) -> bytes:
+        import io
+
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (width, height), color).save(buf, format="PNG")
+        return buf.getvalue()
+
+    @staticmethod
+    def _make_mp4_bytes(width: int = 320, height: int = 180, duration: float = 1.2) -> bytes:
+        import subprocess
+
+        from media_utils import resolve_ffmpeg
+
+        ffmpeg = resolve_ffmpeg()
+        with tempfile.TemporaryDirectory() as tmp:
+            out_mp4 = Path(tmp) / "clip.mp4"
+            subprocess.run(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    f"color=c=0x2B59C3:s={width}x{height}:d={duration}",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-r",
+                    "24",
+                    str(out_mp4),
+                ],
+                check=True,
+                capture_output=True,
+                timeout=30,
+            )
+            return out_mp4.read_bytes()
+
+    def test_ledger_upload_list_delete_and_render_sync(self) -> None:
+        from explainer.media_assets import (
+            delete_episode_media,
+            episode_media_dir,
+            ingest_uploaded_media,
+            list_episode_media,
+        )
+        from explainer.render import (
+            build_scene_render_props,
+            scene_cache_hash,
+            sync_episode_media_to_studio,
+        )
+        from explainer.schema import validate_scene_props
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            out_root = tmp_root / "out"
+            studio_dir = tmp_root / "studio"
+            (studio_dir / "public").mkdir(parents=True)
+            ep_id = "ep99-media-test"
+
+            png_raw = self._make_png_bytes(1280, 720)
+            img_rec = ingest_uploaded_media(
+                ep_id,
+                "architecture.png",
+                png_raw,
+                title="System Architecture",
+                attribution="Local Diagram",
+                output_root=out_root,
+            )
+            self.assertEqual(img_rec["kind"], "image")
+            self.assertEqual(img_rec["width"], 1280)
+            self.assertEqual(img_rec["height"], 720)
+            self.assertTrue(img_rec["studio_rel"].startswith(f"episode_media/{ep_id}/"))
+
+            mp4_raw = self._make_mp4_bytes(320, 180, 1.2)
+            vid_rec = ingest_uploaded_media(
+                ep_id,
+                "demo_scroll.mp4",
+                mp4_raw,
+                title="Scroll Capture",
+                output_root=out_root,
+            )
+            self.assertEqual(vid_rec["kind"], "video")
+            self.assertEqual(vid_rec["width"], 320)
+            self.assertGreater(vid_rec["duration_sec"], 0.8)
+
+            # Loose file auto-discovery alongside manifest items
+            media_dir = episode_media_dir(ep_id, output_root=out_root)
+            (media_dir / "readme_visual_0.png").write_bytes(self._make_png_bytes(640, 360))
+            listed = list_episode_media(ep_id, output_root=out_root)
+            by_name = {item["filename"]: item for item in listed}
+            self.assertIn(img_rec["filename"], by_name)
+            self.assertIn(vid_rec["filename"], by_name)
+            self.assertIn("readme_visual_0.png", by_name)
+            self.assertEqual(by_name["readme_visual_0.png"]["source"], "github_capture")
+
+            # Sync to studio public dir & verify scene cache hash updates for video bytes
+            synced = sync_episode_media_to_studio(
+                out_root / ep_id, ep_id, studio_dir=studio_dir
+            )
+            self.assertIn(img_rec["studio_rel"], synced)
+            self.assertIn(vid_rec["studio_rel"], synced)
+
+            timeline = {
+                "episode_id": ep_id,
+                "series_title": "Test",
+                "episode_number": "99",
+                "title": "Media Test",
+                "cover_headline": "Media",
+                "cover_highlight": "Test",
+                "cover_badge": "",
+                "fps": 30,
+                "width": 1920,
+                "height": 1080,
+                "total_frames": 150,
+                "duration_sec": 5.0,
+                "scenes": [
+                    {
+                        "id": "s01_vid",
+                        "component": "MediaShowcaseScene",
+                        "chapter": "01 · Demo",
+                        "title": "Demo",
+                        "subtitle": "",
+                        "start_sec": 0.0,
+                        "end_sec": 5.0,
+                        "start_frame": 0,
+                        "end_frame": 150,
+                        "duration_frames": 150,
+                        "cues": {},
+                        "props": {
+                            "videoFile": vid_rec["studio_rel"],
+                            "layout": "full",
+                            "trimStartSec": 0,
+                            "videoDurationSec": vid_rec["duration_sec"],
+                        },
+                        "lines": [],
+                    }
+                ],
+            }
+            built_props = build_scene_render_props(timeline, 0, studio_dir=studio_dir)
+            self.assertEqual(
+                built_props["scene"]["props"]["videoFile"], vid_rec["studio_rel"]
+            )
+            h1 = scene_cache_hash(
+                timeline, 0, studio_digest="d1", studio_dir=studio_dir
+            )
+            pub_vid = studio_dir / "public" / vid_rec["studio_rel"]
+            pub_vid.write_bytes(self._make_mp4_bytes(320, 180, 1.5))
+            h2 = scene_cache_hash(
+                timeline, 0, studio_digest="d1", studio_dir=studio_dir
+            )
+            self.assertNotEqual(h1, h2)
+
+            # Schema props validation
+            bad_errs = validate_scene_props(
+                "MediaShowcaseScene",
+                {"videoFile": "../escape.mp4", "layout": "diagonal", "trimStartSec": -2},
+            )
+            self.assertGreaterEqual(len(bad_errs), 3)
+            self.assertEqual(
+                validate_scene_props(
+                    "MediaShowcaseScene",
+                    {"videoFile": vid_rec["studio_rel"], "layout": "full", "trimStartSec": 0.2},
+                ),
+                [],
+            )
+
+            # Deletion removes file & ledger record
+            self.assertTrue(
+                delete_episode_media(
+                    ep_id, vid_rec["id"], output_root=out_root, studio_dir=studio_dir
+                )
+            )
+            self.assertFalse((media_dir / vid_rec["filename"]).exists())
+            self.assertFalse(pub_vid.exists())
+            remaining = {item["filename"] for item in list_episode_media(ep_id, output_root=out_root)}
+            self.assertNotIn(vid_rec["filename"], remaining)
+
+    def test_external_search_adapters_and_url_safety(self) -> None:
+        import httpx
+
+        from explainer.media_assets import (
+            is_safe_http_url,
+            media_provider_status,
+            search_external_media,
+        )
+
+        self.assertFalse(is_safe_http_url("http://127.0.0.1:8080/a.png"))
+        self.assertFalse(is_safe_http_url("http://localhost/test.png"))
+        self.assertFalse(is_safe_http_url("http://169.254.169.254/latest/meta-data/"))
+        self.assertFalse(is_safe_http_url("http://10.0.0.5/private.jpg"))
+        self.assertFalse(is_safe_http_url("file:///etc/passwd"))
+        self.assertTrue(is_safe_http_url("https://upload.wikimedia.org/test.jpg"))
+
+        def fake_get(self, url, params=None, **kwargs):
+            del self, params, kwargs
+            if "openverse" in url:
+                data = {
+                    "results": [
+                        {
+                            "id": "ov1",
+                            "title": "Transformer Chip",
+                            "url": "https://cdn.example.org/ov1.jpg",
+                            "thumbnail": "https://cdn.example.org/ov1_thumb.jpg",
+                            "foreign_landing_url": "https://openverse.org/image/ov1",
+                            "creator": "Alice",
+                            "license": "by",
+                            "license_version": "4.0",
+                            "width": 1600,
+                            "height": 900,
+                        }
+                    ]
+                }
+            elif "wikimedia" in url:
+                raise httpx.ConnectError("simulated wikimedia timeout")
+            elif "pexels.com/v1/search" in url:
+                data = {
+                    "photos": [
+                        {
+                            "id": 99,
+                            "alt": "Server Rack",
+                            "url": "https://www.pexels.com/photo/99/",
+                            "photographer": "Bob",
+                            "width": 1920,
+                            "height": 1080,
+                            "src": {
+                                "large2x": "https://images.pexels.com/photos/99/large.jpg",
+                                "medium": "https://images.pexels.com/photos/99/med.jpg",
+                            },
+                        }
+                    ]
+                }
+            elif "pexels.com/videos/search" in url:
+                data = {
+                    "videos": [
+                        {
+                            "id": 101,
+                            "url": "https://www.pexels.com/video/101/",
+                            "image": "https://images.pexels.com/videos/101/preview.jpg",
+                            "duration": 8,
+                            "user": {"name": "Carol"},
+                            "video_files": [
+                                {
+                                    "file_type": "video/mp4",
+                                    "width": 1280,
+                                    "height": 720,
+                                    "link": "https://player.vimeo.com/external/101.mp4",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            elif "pixabay.com/api/videos" in url:
+                data = {
+                    "hits": [
+                        {
+                            "id": 202,
+                            "tags": "code, terminal",
+                            "pageURL": "https://pixabay.com/videos/202/",
+                            "user": "Dave",
+                            "duration": 6,
+                            "videos": {
+                                "medium": {
+                                    "url": "https://cdn.pixabay.com/202.mp4",
+                                    "width": 1280,
+                                    "height": 720,
+                                    "thumbnail": "https://i.vimeocdn.com/202.jpg",
+                                }
+                            },
+                        }
+                    ]
+                }
+            else:
+                data = {"hits": []}
+            return httpx.Response(200, json=data, request=httpx.Request("GET", url))
+
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"PEXELS_API_KEY": "px-test-key", "PIXABAY_API_KEY": "pb-test-key"},
+                clear=False,
+            ),
+            mock.patch("httpx.Client.get", new=fake_get),
+        ):
+            providers = {p["id"]: p for p in media_provider_status()}
+            self.assertTrue(providers["openverse"]["configured"])
+            self.assertTrue(providers["pexels"]["configured"])
+            self.assertTrue(providers["pixabay"]["configured"])
+
+            res = search_external_media("transformer", kind="all", limit=10)
+            self.assertIn("wikimedia", res["errors"])
+            sources = {item["source"] for item in res["items"]}
+            self.assertEqual(sources, {"openverse", "pexels", "pixabay"})
+
+    def test_media_web_routes_and_settings(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from local_editor import create_app
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(
+                os.environ,
+                {"PEXELS_API_KEY": "", "PIXABAY_API_KEY": ""},
+                clear=False,
+            ),
+        ):
+            tmp_root = Path(tmp)
+            news_root = tmp_root / "news"
+            ep_dir = tmp_root / "episodes"
+            out_dir = tmp_root / "explainer_out"
+            tmp_env = tmp_root / ".env"
+            ep_dir.mkdir(parents=True)
+            out_dir.mkdir(parents=True)
+            (ep_dir / "ep01_pilot.json").write_text(
+                EP01_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+
+            client = TestClient(
+                create_app(
+                    news_root,
+                    env_file=tmp_env,
+                    explainer_episodes_dir=ep_dir,
+                    explainer_output_dir=out_dir,
+                )
+            )
+            hdr = {"X-Editor": "studio"}
+
+            # Meta exposes media_providers
+            meta_res = client.get("/api/explainer/meta")
+            self.assertEqual(meta_res.status_code, 200)
+            self.assertGreaterEqual(len(meta_res.json().get("media_providers", [])), 4)
+            self.assertEqual(client.get("/api/explainer/media/providers").status_code, 200)
+
+            with mock.patch(
+                "explainer.web_api.search_external_media",
+                return_value={"query": "ai", "kind": "all", "items": [], "providers": [], "errors": {}},
+            ):
+                sr = client.get("/api/explainer/media/search?q=ai")
+                self.assertEqual(sr.status_code, 200)
+                self.assertEqual(sr.json()["query"], "ai")
+
+            # Settings runtime exposes & saves PEXELS_API_KEY and PIXABAY_API_KEY
+            rt0 = client.get("/api/settings/runtime").json()
+            self.assertFalse(rt0["pexels_api_key_configured"])
+            self.assertFalse(rt0["pixabay_api_key_configured"])
+
+            rt1 = client.put(
+                "/api/settings/runtime",
+                headers=hdr,
+                json={"pexels_api_key": "px-123", "pixabay_api_key": "pb-456"},
+            ).json()
+            self.assertTrue(rt1["pexels_api_key_configured"])
+            self.assertTrue(rt1["pixabay_api_key_configured"])
+
+            rt2 = client.put(
+                "/api/settings/runtime",
+                headers=hdr,
+                json={"clear_pexels_api_key": True},
+            ).json()
+            self.assertFalse(rt2["pexels_api_key_configured"])
+            self.assertTrue(rt2["pixabay_api_key_configured"])
+
+            # Upload route requires X-Editor header
+            png_bytes = self._make_png_bytes(800, 450)
+            no_hdr = client.post(
+                "/api/explainer/episodes/ep01-pilot/media/upload?filename=shot.png",
+                content=png_bytes,
+            )
+            self.assertEqual(no_hdr.status_code, 403)
+
+            up = client.post(
+                "/api/explainer/episodes/ep01-pilot/media/upload?filename=shot.png&title=TestShot",
+                headers={**hdr, "Content-Type": "image/png"},
+                content=png_bytes,
+            )
+            self.assertEqual(up.status_code, 201, up.text)
+            item = up.json()["item"]
+            self.assertEqual(item["kind"], "image")
+
+            listed = client.get("/api/explainer/episodes/ep01-pilot/media").json()
+            self.assertEqual(len(listed["items"]), 1)
+            served = client.get(item["url"])
+            self.assertEqual(served.status_code, 200)
+
+            # Summary reflects media_count
+            ep_detail = client.get("/api/explainer/episodes/ep01-pilot").json()
+            self.assertEqual(ep_detail["episode"]["assets"]["media_count"], 1)
+
+            # Delete asset
+            deleted = client.delete(
+                f"/api/explainer/episodes/ep01-pilot/media/{item['id']}",
+                headers=hdr,
+            )
+            self.assertEqual(deleted.status_code, 200)
+            self.assertEqual(deleted.json()["items"], [])
+
+            # Providers metadata includes new zero-key video sources + yt_dlp flag
+            prov_res = client.get("/api/explainer/media/providers")
+            self.assertEqual(prov_res.status_code, 200)
+            prov_ids = {p["id"] for p in prov_res.json()["providers"]}
+            self.assertTrue({"nasa", "archive", "wikimedia", "openverse"}.issubset(prov_ids))
+            self.assertIn("yt_dlp_available", prov_res.json())
+
+            # Extract videos & clip web routes require X-Editor and propagate clean responses
+            self.assertEqual(
+                client.post("/api/explainer/media/extract-videos", json={"url": "https://example.org"}).status_code,
+                403,
+            )
+            self.assertEqual(
+                client.post(
+                    "/api/explainer/media/extract-videos",
+                    headers=hdr,
+                    json={"url": "http://127.0.0.1/bad"},
+                ).status_code,
+                400,
+            )
+            with mock.patch(
+                "explainer.web_api.extract_web_videos",
+                return_value={"page_url": "https://example.org/demo", "page_title": "Demo", "videos": []},
+            ):
+                ext_ok = client.post(
+                    "/api/explainer/media/extract-videos",
+                    headers=hdr,
+                    json={"url": "https://example.org/demo"},
+                )
+                self.assertEqual(ext_ok.status_code, 200)
+                self.assertEqual(ext_ok.json()["page_title"], "Demo")
+
+            self.assertEqual(
+                client.post(
+                    "/api/explainer/episodes/ep01-pilot/media/clip",
+                    json={"url": "https://example.org/video.mp4"},
+                ).status_code,
+                403,
+            )
+            with mock.patch(
+                "explainer.web_api.ingest_video_clip",
+                return_value={
+                    "id": "ast_clip1",
+                    "filename": "vid_clip_demo.mp4",
+                    "kind": "video",
+                    "source": "video_clip",
+                    "title": "Clipped Video",
+                    "attribution": "example.org",
+                    "source_url": "https://example.org/video.mp4",
+                    "license": "",
+                    "width": 1280,
+                    "height": 720,
+                    "duration_sec": 6.0,
+                    "size_bytes": 1234,
+                    "studio_rel": "episode_media/ep01-pilot/vid_clip_demo.mp4",
+                    "url": "/media/explainer/ep01-pilot/media/vid_clip_demo.mp4",
+                    "created_at": "2026-12-15T12:00:00+08:00",
+                },
+            ):
+                clip_ok = client.post(
+                    "/api/explainer/episodes/ep01-pilot/media/clip",
+                    headers=hdr,
+                    json={"url": "https://example.org/video.mp4", "start_sec": 1, "end_sec": 7},
+                )
+                self.assertEqual(clip_ok.status_code, 201)
+                self.assertEqual(clip_ok.json()["item"]["source"], "video_clip")
+
+    def test_zero_key_video_search_extract_and_clip(self) -> None:
+        import subprocess
+
+        import httpx
+
+        from explainer.media_assets import (
+            extract_web_videos,
+            ingest_video_clip,
+            search_external_media,
+        )
+
+        def fake_get(self, url, params=None, **kwargs):
+            del self, params, kwargs
+            if "commons.wikimedia.org" in url:
+                data = {
+                    "query": {
+                        "pages": {
+                            "11": {
+                                "title": "File:Simulation.webm",
+                                "imageinfo": [
+                                    {
+                                        "mime": "video/webm",
+                                        "url": "https://upload.wikimedia.org/Simulation.webm",
+                                        "thumburl": "https://thumb.wikimedia.org/Sim.jpg",
+                                        "descriptionurl": "https://commons.wikimedia.org/wiki/File:Simulation.webm",
+                                        "width": 1920,
+                                        "height": 1080,
+                                        "duration": 12.5,
+                                        "extmetadata": {"Artist": {"value": "Alice"}},
+                                    }
+                                ],
+                            }
+                        }
+                    }
+                }
+            elif "images-api.nasa.gov/search" in url:
+                data = {
+                    "collection": {
+                        "items": [
+                            {
+                                "data": [{"nasa_id": "NASA-1", "title": "Supercomputer CFD", "center": "ARC"}],
+                                "href": "https://images-assets.nasa.gov/video/NASA-1/collection.json",
+                                "links": [{"render": "image", "href": "https://images-assets.nasa.gov/video/NASA-1/thumb.jpg"}],
+                            }
+                        ]
+                    }
+                }
+            elif "images-assets.nasa.gov/video/NASA-1/collection.json" in url:
+                data = [
+                    "http://images-assets.nasa.gov/video/NASA-1/NASA-1~medium.mp4",
+                    "http://images-assets.nasa.gov/video/NASA-1/NASA-1~small.mp4",
+                ]
+            elif "archive.org/advancedsearch.php" in url:
+                data = {
+                    "response": {
+                        "docs": [
+                            {"identifier": "arch-demo", "title": "Early Computer Film", "creator": "ACM"}
+                        ]
+                    }
+                }
+            elif "archive.org/metadata/arch-demo/files" in url:
+                data = {
+                    "result": [
+                        {"name": "early_computer.mp4", "width": 640, "height": 480, "length": "42.0", "size": "5000000"}
+                    ]
+                }
+            elif "example.edu/paper" in url:
+                html_doc = (
+                    "<html><head><title>Paper Project</title></head>"
+                    "<body><video controls><source src='videos/demo1.mp4' type='video/mp4'></video>"
+                    "<a data-src='https://cdn.example.edu/alt.webm'>alt</a></body></html>"
+                )
+                return httpx.Response(200, text=html_doc, request=httpx.Request("GET", url))
+            else:
+                data = {}
+            return httpx.Response(200, json=data, request=httpx.Request("GET", url))
+
+        with mock.patch("httpx.Client.get", new=fake_get):
+            sr = search_external_media(
+                "computer simulation",
+                kind="video",
+                sources=["wikimedia", "nasa", "archive"],
+                limit=6,
+            )
+            self.assertEqual(sr["errors"], {})
+            found_sources = {item["source"] for item in sr["items"]}
+            self.assertEqual(found_sources, {"wikimedia", "nasa", "archive"})
+            nasa_item = next(i for i in sr["items"] if i["source"] == "nasa")
+            self.assertTrue(nasa_item["download_url"].startswith("https://"))
+
+            extracted = extract_web_videos("https://example.edu/paper")
+            self.assertEqual(extracted["page_title"], "Paper Project")
+            urls = [v["url"] for v in extracted["videos"]]
+            self.assertIn("https://example.edu/videos/demo1.mp4", urls)
+            self.assertIn("https://cdn.example.edu/alt.webm", urls)
+
+        with self.assertRaises(ValueError):
+            extract_web_videos("http://192.168.1.10/page.html")
+
+        # Direct .mp4 clip delegates to ingest_remote_media with trim bounds
+        with mock.patch("explainer.media_assets.ingest_remote_media") as mock_remote:
+            mock_remote.return_value = {"id": "ast_direct", "kind": "video"}
+            ingest_video_clip("ep99-clip", "https://cdn.example.org/demo.mp4", start_sec=2.0, end_sec=9.0)
+            mock_remote.assert_called_once()
+            _, kw = mock_remote.call_args
+            self.assertEqual(kw["trim_start_sec"], 2.0)
+            self.assertEqual(kw["trim_end_sec"], 9.0)
+            self.assertEqual(kw["source"], "video_clip")
+
+        # Indirect video page URL runs yt-dlp + FFmpeg normalization
+        sample_mp4 = self._make_mp4_bytes(320, 180, 1.5)
+        real_run = subprocess.run
+
+        def fake_ytdlp_or_ffmpeg(cmd, *args, **kwargs):
+            if Path(cmd[0]).name == "yt-dlp":
+                out_tmpl = cmd[cmd.index("-o") + 1]
+                out_dir_p = Path(out_tmpl).parent
+                (out_dir_p / "clip.mp4").write_bytes(sample_mp4)
+                (out_dir_p / "clip.info.json").write_text(
+                    json.dumps({"title": "Conference Keynote", "uploader": "ResearchLab", "webpage_url": "https://video.example.org/watch?v=1"}),
+                    encoding="utf-8",
+                )
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            return real_run(cmd, *args, **kwargs)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch("subprocess.run", side_effect=fake_ytdlp_or_ffmpeg),
+        ):
+            clip_rec = ingest_video_clip(
+                "ep99-clip",
+                "https://video.example.org/watch?v=1",
+                start_sec=0.0,
+                end_sec=4.0,
+                output_root=Path(tmp),
+            )
+            self.assertEqual(clip_rec["kind"], "video")
+            self.assertEqual(clip_rec["source"], "video_clip")
+            self.assertEqual(clip_rec["title"], "Conference Keynote")
+            self.assertGreater(clip_rec["duration_sec"], 0.8)
+
+
 if __name__ == "__main__":
     unittest.main()

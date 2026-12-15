@@ -70,8 +70,9 @@ https://github.com/user-attachments/assets/e7b0de1f-3324-4240-aeb3-ca368ab7b41f
 
 - **一句话 AI 导演 & 自然语言改片**：自动规划 **3–7 分钟**结构化深度科普剧本（`explainer/planner.py`），自动生成专业英文术语 `pronunciation_map` 与逐句 Cue 触发词，并支持用自然语言直接对已有分镜做局部修改。
 - **Audio-First 毫秒级音画咬合**：集成 **火山引擎豆包 Seed-TTS V3** 与 **Apple Silicon 本机 MLX** 双引擎配音，经词级对齐后，在念到关键词的瞬间精确触发动画状态与 **9 种程序化文具拟音**（翻页、荧光笔划重点、铅笔圈选、打字机、轻敲等），并自动混入 **105 BPM 立体声氛围科技 BGM**。
-- **Remotion 4 参数化暖白手记组件库**：内置 6 大可配置工程动画模板（`ChatBugScene` 对比翻车现场、`TitleRevealScene` 标题揭秘、`TokenSplitScene` 切块编码透视、`AlgoStepBoardScene` 算法分步流程图、`BarDistributionScene` 概率柱状分布图、`TakeawaySheetScene` 工程师总结卡）及自动高清封面生成器 `CoverStill`。
-- **SHA-256 分镜级增量缓存 & 一键直传**：每个分镜独立计算 SHA-256 缓存键（组件源码变更自动失效），局部修稿秒级刷新；自动输出 B 站章节时间轴与 SRT 字幕，控制台或 CLI 一键投稿。
+- **Remotion 4 参数化暖白手记组件库**：内置 10 大工程与实景动画模板（`ChatBugScene`、`TitleRevealScene`、`TokenSplitScene`、`AlgoStepBoardScene`、`BarDistributionScene`、`TakeawaySheetScene`、`RepoHeroScene`、`TerminalDemoScene`、`CompareMatrixScene` 以及支持图片与静音循环 `<OffthreadVideo>` 的 **`MediaShowcaseScene`** 实拍/录屏分镜），配以自动高清封面生成器 `CoverStill`。
+- **多源素材库、网页采集与视频切片工作台**（`explainer/media_assets.py`）：免 Key 实时检索 **Openverse**、**Wikimedia Commons**（图文 + 开源视频）、**NASA 影像库** 与 **Internet Archive**（并支持可选 **Pexels / Pixabay** Key）；内置 Playwright 网页高清截图、3–8 秒平滑滚动录屏 MP4、网页内嵌 `<video>` 自动嗅探、`yt-dlp` + FFmpeg 公开视频链接按起止秒裁切、拖拽 / `⌘V` 粘贴上传，以及分镜栏内视频裁切区间与「分栏 / 全屏」版式一键切换。
+- **SHA-256 分镜级增量缓存 & 一键直传**：每个分镜独立计算 SHA-256 缓存键（组件源码或绑定图/视频素材变更自动失效），局部修稿秒级刷新；自动输出 B 站章节时间轴与 SRT 字幕，控制台或 CLI 一键投稿。
 
 ```sh
 # 一句话让 AI 导演规划 4 分钟深度科普剧本并自动渲染 1080p 成片（也可在 Web 控制台顶部 AI 导演条直接输入）
@@ -89,7 +90,7 @@ https://github.com/user-attachments/assets/e7b0de1f-3324-4240-aeb3-ca368ab7b41f
 
 | 工坊 / 出口 | 内容形态与语言 | 画幅规格 | 交付物与发布 |
 | :--- | :--- | :--- | :--- |
-| **科普动画 · B 站** | Prompt 驱动暖白手记科普长片（中文解说 + 6 大 Remotion 动画组件 + 拟音混音） | `16:9 · 1920 × 1080` | `1080p MP4`、封面 JPG、SRT、章节时间轴、一键投稿 B 站 |
+| **科普动画 · B 站** | Prompt / GitHub 驱动暖白手记科普长片（中文解说 + Remotion 工程/网页实拍/视频混排 + 拟音混音） | `16:9 · 1920 × 1080` | `1080p MP4`、封面 JPG、SRT、章节时间轴、一键投稿 B 站 |
 | **资讯简报 · B 站** | 完整中文日报 / 6 源 10 榜大模型周报数据动画（共享选题与原文证据） | `16:9 · 1920 × 1080` | `1080p MP4`、封面 JPG、SRT、发布文案、一键投稿 B 站 |
 | **资讯简报 · YouTube** | 完整英文日报（独立英文口播稿、英文配音与英文字幕） | `16:9 · 1920 × 1080` | `1080p MP4`、英文封面/文案、SRT、OAuth 私密上传与断点续传 |
 | **资讯简报 · 抖音** | 中文竖屏快讯（取中文审稿前 3 条未跳过新闻，独立竖屏安全区重构） | `9:16 · 1080 × 1920` | `1080p 竖屏 MP4`、封面 JPG、可复制发布文案 |
@@ -166,10 +167,10 @@ brew install --cask google-chrome
 git clone https://github.com/mistbit/cuestudio.git
 cd cuestudio
 
-# Apple Silicon macOS（包含本机 MLX Qwen3-TTS 与对齐模型）：
-uv sync --frozen --extra mlx
+# Apple Silicon macOS（包含本机 MLX Qwen3-TTS 与对齐模型；追加 --extra media 可安装 yt-dlp 用于视频链接裁切）：
+uv sync --frozen --extra mlx --extra media
 # 若仅使用跨平台 Edge-TTS / OpenAI TTS（Linux / 云主机 / 非 Apple Silicon）：
-# uv sync --frozen --extra edge-tts
+# uv sync --frozen --extra edge-tts --extra media
 
 # 构建 React Web 控制台（产出至 editor_ui/dist/）
 npm --prefix web ci && npm --prefix web run build
@@ -214,6 +215,7 @@ npm --prefix web ci && npm --prefix web run build
 | `STUDIO_CAPTURE_SKIP_HOSTS` | *(空)* | 跳过截图的逗号分隔域名列表 |
 | `STUDIO_UI_HOST` / `STUDIO_UI_PORT` | `127.0.0.1` / `8740` | Web 控制台监听地址与端口（Docker / 局域网按需配合 `STUDIO_ALLOWED_HOSTS` 放开） |
 | `OPENROUTER_API_KEY` / `ARTIFICIAL_ANALYSIS_API_KEY` | *(可选)* | 大模型榜单官方 API 凭据（留空仍可零 Key 抓取全部公开榜单） |
+| `PEXELS_API_KEY` / `PIXABAY_API_KEY` | *(可选)* | 外部高清照片与实拍视频扩展源凭据（留空仍可免 Key 检索 Openverse / Wikimedia / NASA / Internet Archive） |
 | `HTTP_PROXY` / `HTTPS_PROXY` | *(空)* | 可选网络代理，启动脚本会自动透传 |
 
 > AI 频道支持「何夕 2077 聚合页」或「独立多源 RSS / GitHub / HN」模式；所有频道均可在 Web UI **「环境与维护 → 资讯频道数据源」** 中开关订阅、添加自定义源或新建自定义频道。

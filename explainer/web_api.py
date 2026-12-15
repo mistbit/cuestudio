@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import re
+import subprocess
 import tempfile
 import threading
 import uuid
@@ -13,9 +14,11 @@ from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, HTTPException
+import httpx
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from explainer.alignment import (
     align_and_assemble,
@@ -37,6 +40,18 @@ from explainer.github_ingest import (
     extract_github_repo_from_text,
     fetch_github_dossier,
     parse_github_repo_url,
+)
+from explainer.media_assets import (
+    capture_web_media,
+    delete_episode_media,
+    extract_web_videos,
+    ingest_remote_media,
+    ingest_uploaded_media,
+    ingest_video_clip,
+    list_episode_media,
+    media_provider_status,
+    search_external_media,
+    yt_dlp_available,
 )
 from explainer.planner import (
     DEFAULT_GITHUB_SERIES_TITLE,
@@ -132,6 +147,7 @@ def _collect_episode_assets(ep_out: Path, episode_id: str) -> dict[str, Any]:
         "has_master_audio": False,
         "has_srt": False,
         "cache_count": 0,
+        "media_count": 0,
         "video_url": None,
         "cover_url": None,
         "master_audio_url": None,
@@ -228,6 +244,9 @@ def _build_episode_summary(
         except Exception:
             duration_sec = None
 
+    assets["media_count"] = len(
+        list_episode_media(script.episode_id, output_root=output_dir)
+    )
     mtime_iso = datetime.fromtimestamp(script_path.stat().st_mtime, tz=TZ).isoformat(
         timespec="seconds"
     )
@@ -256,6 +275,38 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
         tmp_file = Path(tmp) / path.name
         tmp_file.write_text(text, encoding="utf-8")
         tmp_file.replace(path)
+
+
+class MediaImportRequest(BaseModel):
+    download_url: str = Field(min_length=1, max_length=2048)
+    kind: Literal["auto", "image", "video"] = "auto"
+    source: str = Field(default="external", max_length=40)
+    title: str = Field(default="", max_length=160)
+    attribution: str = Field(default="", max_length=200)
+    page_url: str = Field(default="", max_length=2048)
+    license_name: str = Field(default="", max_length=80)
+    trim_start_sec: float = Field(default=0.0, ge=0.0, le=3600.0)
+    trim_end_sec: float = Field(default=0.0, ge=0.0, le=3600.0)
+
+
+class WebVideoExtractRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+
+
+class VideoClipRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+    start_sec: float = Field(default=0.0, ge=0.0, le=7200.0)
+    end_sec: float = Field(default=8.0, ge=0.0, le=7200.0)
+    title: str = Field(default="", max_length=160)
+    attribution: str = Field(default="", max_length=200)
+
+
+class MediaCaptureRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+    mode: Literal["screenshot", "scroll_video"] = "screenshot"
+    scroll_sec: float = Field(default=5.0, ge=2.0, le=10.0)
+    selector: str = Field(default="", max_length=240)
+    title: str = Field(default="", max_length=160)
 
 
 class CreateEpisodeRequest(BaseModel):
@@ -607,6 +658,8 @@ def build_explainer_router(
             "volc_configured": is_volc_configured(),
             "default_tts_context": DEFAULT_TTS_CONTEXT,
             "llm": llm_status(),
+            "media_providers": media_provider_status(),
+            "yt_dlp_available": yt_dlp_available(),
         }
 
     def _scan_episode_summaries() -> list[dict[str, Any]]:
@@ -1028,6 +1081,169 @@ def build_explainer_router(
             "check": check_script(script),
         }
 
+    @router.get("/api/explainer/media/providers")
+    def get_media_providers() -> dict[str, Any]:
+        return {
+            "providers": media_provider_status(),
+            "yt_dlp_available": yt_dlp_available(),
+        }
+
+    @router.post("/api/explainer/media/extract-videos")
+    def extract_page_videos(body: WebVideoExtractRequest) -> dict[str, Any]:
+        try:
+            return extract_web_videos(body.url)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except (httpx.HTTPError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            raise HTTPException(502, f"页面内嵌视频提取失败：{exc}") from exc
+
+    @router.get("/api/explainer/media/search")
+    def search_media(
+        q: str = Query(default=""),
+        kind: Literal["all", "image", "video"] = Query(default="all"),
+        sources: str = Query(default=""),
+        limit: int = Query(default=12, ge=1, le=24),
+    ) -> dict[str, Any]:
+        source_list = [s.strip() for s in sources.split(",") if s.strip()]
+        try:
+            return search_external_media(
+                q,
+                kind=kind,
+                sources=source_list or None,
+                limit=limit,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @router.get("/api/explainer/episodes/{episode_id}/media")
+    def list_episode_assets(episode_id: str) -> dict[str, Any]:
+        clean, _, _ = _load_or_404(episode_id)
+        return {
+            "episode_id": clean,
+            "items": list_episode_media(clean, output_root=out_dir),
+            "providers": media_provider_status(),
+        }
+
+    @router.post("/api/explainer/episodes/{episode_id}/media/import", status_code=201)
+    def import_remote_episode_asset(
+        episode_id: str,
+        body: MediaImportRequest,
+    ) -> dict[str, Any]:
+        clean, _, _ = _load_or_404(episode_id)
+        try:
+            item = ingest_remote_media(
+                clean,
+                body.download_url,
+                kind=body.kind,
+                source=body.source,
+                title=body.title,
+                attribution=body.attribution,
+                page_url=body.page_url,
+                license_name=body.license_name,
+                trim_start_sec=body.trim_start_sec,
+                trim_end_sec=body.trim_end_sec,
+                output_root=out_dir,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"远程素材下载失败：{exc}") from exc
+        return {
+            "item": item,
+            "items": list_episode_media(clean, output_root=out_dir),
+        }
+
+    @router.post("/api/explainer/episodes/{episode_id}/media/clip", status_code=201)
+    def clip_remote_episode_video(
+        episode_id: str,
+        body: VideoClipRequest,
+    ) -> dict[str, Any]:
+        clean, _, _ = _load_or_404(episode_id)
+        try:
+            item = ingest_video_clip(
+                clean,
+                body.url,
+                start_sec=body.start_sec,
+                end_sec=body.end_sec,
+                title=body.title,
+                attribution=body.attribution,
+                output_root=out_dir,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except (httpx.HTTPError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            raise HTTPException(502, f"视频片段截取失败：{exc}") from exc
+        return {
+            "item": item,
+            "items": list_episode_media(clean, output_root=out_dir),
+        }
+
+    @router.post("/api/explainer/episodes/{episode_id}/media/capture", status_code=201)
+    def capture_web_episode_asset(
+        episode_id: str,
+        body: MediaCaptureRequest,
+    ) -> dict[str, Any]:
+        clean, _, _ = _load_or_404(episode_id)
+        try:
+            item = capture_web_media(
+                clean,
+                body.url,
+                mode=body.mode,
+                scroll_sec=body.scroll_sec,
+                selector=body.selector,
+                title=body.title,
+                output_root=out_dir,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            raise HTTPException(502, f"网页采集失败：{exc}") from exc
+        return {
+            "item": item,
+            "items": list_episode_media(clean, output_root=out_dir),
+        }
+
+    @router.post("/api/explainer/episodes/{episode_id}/media/upload", status_code=201)
+    async def upload_episode_asset(
+        episode_id: str,
+        request: Request,
+        filename: str = Query(default="upload.png"),
+        title: str = Query(default=""),
+        attribution: str = Query(default=""),
+    ) -> dict[str, Any]:
+        clean, _, _ = _load_or_404(episode_id)
+        raw = await request.body()
+        try:
+            item = await run_in_threadpool(
+                ingest_uploaded_media,
+                clean,
+                filename,
+                raw,
+                title=title,
+                attribution=attribution,
+                output_root=out_dir,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {
+            "item": item,
+            "items": list_episode_media(clean, output_root=out_dir),
+        }
+
+    @router.delete("/api/explainer/episodes/{episode_id}/media/{asset_id}")
+    def delete_episode_asset(episode_id: str, asset_id: str) -> dict[str, Any]:
+        clean, _, _ = _load_or_404(episode_id)
+        try:
+            removed = delete_episode_media(clean, asset_id, output_root=out_dir)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if not removed:
+            raise HTTPException(404, f"找不到素材 '{asset_id}'。")
+        return {
+            "ok": True,
+            "items": list_episode_media(clean, output_root=out_dir),
+        }
+
     @router.post("/api/explainer/episodes/{episode_id}/check")
     def check_episode(
         episode_id: str, payload: dict[str, Any] | None = None
@@ -1287,6 +1503,8 @@ def build_explainer_router(
             ".srt": "text/plain; charset=utf-8",
             ".wav": "audio/wav",
             ".mp4": "video/mp4",
+            ".webm": "video/webm",
+            ".mov": "video/quicktime",
             ".jpg": "image/jpeg",
             ".jpeg": "image/jpeg",
             ".png": "image/png",

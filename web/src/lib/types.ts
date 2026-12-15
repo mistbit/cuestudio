@@ -10,7 +10,7 @@ export type ViewId =
 export type NewsViewId = "film" | "edit" | "tasks" | "program";
 export type TargetId = "bilibili" | "youtube" | "douyin";
 export type LangCode = "zh" | "en";
-export type ExplainerSubtab = "outline" | "voice";
+export type ExplainerSubtab = "outline" | "media" | "voice";
 export type EnvTabId = "overview" | "llm" | "models" | "sources" | "system";
 
 export interface ChannelInfo {
@@ -329,6 +329,8 @@ export interface RuntimeSettings {
   github_token_configured: boolean;
   openrouter_api_key_configured: boolean;
   artificial_analysis_api_key_configured: boolean;
+  pexels_api_key_configured: boolean;
+  pixabay_api_key_configured: boolean;
   restart_required: boolean;
 }
 
@@ -586,6 +588,59 @@ export interface ExplainerSeries {
   active_jobs_count?: number;
 }
 
+export interface ExplainerMediaProviderInfo {
+  id: string;
+  label: string;
+  kind: "image" | "video" | "both" | string;
+  requires_key: boolean;
+  configured: boolean;
+  note?: string;
+}
+
+export interface ExplainerMediaSearchItem {
+  id: string;
+  source: string;
+  kind: "image" | "video" | string;
+  title: string;
+  thumb_url: string;
+  download_url: string;
+  page_url: string;
+  author: string;
+  license: string;
+  attribution: string;
+  width: number;
+  height: number;
+  duration_sec: number;
+}
+
+export interface ExplainerMediaAsset {
+  id: string;
+  filename: string;
+  kind: "image" | "video" | string;
+  source: string;
+  title: string;
+  attribution: string;
+  source_url: string;
+  license: string;
+  width: number;
+  height: number;
+  duration_sec: number;
+  size_bytes: number;
+  studio_rel: string;
+  url: string;
+  created_at: string;
+}
+
+export interface ExplainerExtractedVideo {
+  url: string;
+  poster: string;
+  title: string;
+  width: number;
+  height: number;
+  duration_sec: number;
+  page_url: string;
+}
+
 export interface ExplainerMeta {
   components: Record<string, ExplainerComponentMeta>;
   sfx_list: { id: string; label: string }[];
@@ -599,6 +654,8 @@ export interface ExplainerMeta {
     model: string;
     is_local: boolean;
   };
+  media_providers?: ExplainerMediaProviderInfo[];
+  yt_dlp_available?: boolean;
 }
 
 export interface ExplainerCue {
@@ -675,6 +732,7 @@ export interface ExplainerAssets {
   has_master_audio: boolean;
   has_srt: boolean;
   cache_count: number;
+  media_count?: number;
   video_url: string | null;
   cover_url: string | null;
   master_audio_url: string | null;

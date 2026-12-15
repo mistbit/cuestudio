@@ -97,6 +97,8 @@ export function EnvironmentView() {
       "github_token",
       "openrouter_api_key",
       "artificial_analysis_api_key",
+      "pexels_api_key",
+      "pixabay_api_key",
     ]) {
       if (!reqBody[secKey]) delete reqBody[secKey];
     }
@@ -110,6 +112,8 @@ export function EnvironmentView() {
       "clear_github_token",
       "clear_openrouter_api_key",
       "clear_artificial_analysis_api_key",
+      "clear_pexels_api_key",
+      "clear_pixabay_api_key",
     ]) {
       if (!reqBody[clrKey]) delete reqBody[clrKey];
     }

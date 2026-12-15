@@ -27,6 +27,9 @@ mlx = [
 edge-tts = [
     "edge-tts>=6.1.12",
 ]
+media = [
+    "yt-dlp>=2025.1.0",
+]
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.6.0",

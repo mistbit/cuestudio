@@ -101,7 +101,9 @@ def compute_studio_source_digest(studio_dir: Path | None = None) -> str:
     return hasher.hexdigest()[:16]
 
 
-_ALLOWED_MEDIA_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
+_ALLOWED_MEDIA_EXTS = frozenset(
+    {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mov"}
+)
 
 
 def _resolve_public_media_file(
@@ -118,6 +120,24 @@ def _resolve_public_media_file(
     if not candidate.is_relative_to(public_root):
         return None
     return candidate if candidate.is_file() else None
+
+
+def _file_sha256_prefix(path: Path, length: int = 16) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()[:length]
+
+
+def _copy_file_atomic(src: Path, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        tmp_file = Path(tmp) / src.name
+        with src.open("rb") as sf, tmp_file.open("wb") as df:
+            for chunk in iter(lambda: sf.read(1024 * 1024), b""):
+                df.write(chunk)
+        tmp_file.replace(dest)
 
 
 def sync_episode_media_to_studio(
@@ -149,13 +169,9 @@ def sync_episode_media_to_studio(
             continue
         active_files.add(src_file.name)
         dest_file = dest_dir / src_file.name
-        raw = src_file.read_bytes()
-        digest = hashlib.sha256(raw).hexdigest()[:16]
-        if not dest_file.is_file() or hashlib.sha256(dest_file.read_bytes()).hexdigest()[:16] != digest:
-            with tempfile.TemporaryDirectory(dir=dest_dir) as tmp:
-                tmp_file = Path(tmp) / src_file.name
-                tmp_file.write_bytes(raw)
-                tmp_file.replace(dest_file)
+        digest = _file_sha256_prefix(src_file)
+        if not dest_file.is_file() or _file_sha256_prefix(dest_file) != digest:
+            _copy_file_atomic(src_file, dest_file)
         digests[f"episode_media/{clean_id}/{src_file.name}"] = digest
 
     for existing in list(dest_dir.iterdir()):
@@ -210,10 +226,13 @@ def build_scene_render_props(
 
     cues_local = dict(scene.get("cues") or {})
     scene_props = dict(scene.get("props") or {})
-    raw_img = scene_props.get("imageFile")
-    if isinstance(raw_img, str) and raw_img.strip():
-        resolved_img = _resolve_public_media_file(raw_img, studio_dir=studio_dir)
-        scene_props["imageFile"] = raw_img.strip().replace("\\", "/") if resolved_img else ""
+    for media_key in ("imageFile", "videoFile"):
+        raw_media = scene_props.get(media_key)
+        if isinstance(raw_media, str) and raw_media.strip():
+            resolved_media = _resolve_public_media_file(raw_media, studio_dir=studio_dir)
+            scene_props[media_key] = (
+                raw_media.strip().replace("\\", "/") if resolved_media else ""
+            )
 
     scene_local = {
         "id": scene["id"],
@@ -255,16 +274,18 @@ def scene_cache_hash(
     """Compute a deterministic hash for one scene, invariant to sibling scene timings."""
     digest = studio_digest if studio_digest is not None else compute_studio_source_digest(studio_dir=studio_dir)
     scene_props = build_scene_render_props(timeline, scene_index, studio_dir=studio_dir)
-    media_digest = ""
-    img_rel = str((scene_props.get("scene") or {}).get("props", {}).get("imageFile") or "").strip()
-    if img_rel:
-        img_file = _resolve_public_media_file(img_rel, studio_dir=studio_dir)
-        if img_file is not None:
-            media_digest = hashlib.sha256(img_file.read_bytes()).hexdigest()[:16]
+    media_digests: list[str] = []
+    props_map = (scene_props.get("scene") or {}).get("props", {})
+    for media_key in ("imageFile", "videoFile"):
+        media_rel = str(props_map.get(media_key) or "").strip()
+        if media_rel:
+            media_file = _resolve_public_media_file(media_rel, studio_dir=studio_dir)
+            if media_file is not None:
+                media_digests.append(f"{media_key}:{_file_sha256_prefix(media_file)}")
     payload = {
-        "version": "explainer-scene-v1",
+        "version": "explainer-scene-v2",
         "studio": digest,
-        "media_digest": media_digest,
+        "media_digest": "|".join(media_digests),
         "scene_props": scene_props,
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

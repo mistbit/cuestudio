@@ -667,6 +667,10 @@ class RuntimeSettingsUpdate(BaseModel):
     clear_openrouter_api_key: bool = False
     artificial_analysis_api_key: str | None = Field(default=None, max_length=400)
     clear_artificial_analysis_api_key: bool = False
+    pexels_api_key: str | None = Field(default=None, max_length=400)
+    clear_pexels_api_key: bool = False
+    pixabay_api_key: str | None = Field(default=None, max_length=400)
+    clear_pixabay_api_key: bool = False
 
     @field_validator("magpie_model", "llm_model", mode="before")
     @classmethod
@@ -709,6 +713,8 @@ class RuntimeSettingsUpdate(BaseModel):
         "github_token",
         "openrouter_api_key",
         "artificial_analysis_api_key",
+        "pexels_api_key",
+        "pixabay_api_key",
         mode="before",
     )
     @classmethod
@@ -2189,6 +2195,8 @@ def create_app(
             "github_token_configured": bool(os.getenv("GITHUB_TOKEN", "").strip()),
             "openrouter_api_key_configured": bool(os.getenv("OPENROUTER_API_KEY", "").strip()),
             "artificial_analysis_api_key_configured": bool(os.getenv("ARTIFICIAL_ANALYSIS_API_KEY", "").strip()),
+            "pexels_api_key_configured": bool(os.getenv("PEXELS_API_KEY", "").strip()),
+            "pixabay_api_key_configured": bool(os.getenv("PIXABAY_API_KEY", "").strip()),
 
             "restart_required": bool(env_state.get("restart_required", False)),
         }
@@ -2359,6 +2367,14 @@ def create_app(
             removals.add("ARTIFICIAL_ANALYSIS_API_KEY")
         elif body.artificial_analysis_api_key is not None:
             updates["ARTIFICIAL_ANALYSIS_API_KEY"] = body.artificial_analysis_api_key
+        if body.clear_pexels_api_key:
+            removals.add("PEXELS_API_KEY")
+        elif body.pexels_api_key is not None:
+            updates["PEXELS_API_KEY"] = body.pexels_api_key
+        if body.clear_pixabay_api_key:
+            removals.add("PIXABAY_API_KEY")
+        elif body.pixabay_api_key is not None:
+            updates["PIXABAY_API_KEY"] = body.pixabay_api_key
 
         if updates or removals:
             with lock:

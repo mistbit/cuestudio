@@ -821,14 +821,14 @@ export function EnvSourcesTab({
         </div>
       </Card>
 
-      {/* GitHub & Leaderboard Optional API Credentials */}
+      {/* GitHub, Leaderboard & External Media Optional API Credentials */}
       <Card className="space-y-4 p-5">
         <div>
           <h3 className="text-[15px] font-bold text-[var(--ink)]">
-            开源榜与大模型周榜 API 凭据（可选）
+            开源榜、大模型周榜与外部素材库 API 凭据（可选）
           </h3>
           <p className="text-[12px] text-[var(--muted)]">
-            不填也可零 Key 抓取公开榜单与开源项目；配置对应密钥可大幅提升 GitHub 配额或启用 OpenRouter / Artificial Analysis 官方接口回退。
+            不填也可零 Key 抓取公开榜单、开源项目，以及 Openverse / Wikimedia / NASA / Internet Archive 免版权素材；配置下方密钥可提升 GitHub 配额，或额外解锁 OpenRouter、AA 与 Pexels / Pixabay 高清图库与实拍视频。
           </p>
         </div>
         <div className="grid gap-3 sm:grid-cols-3">
@@ -951,6 +951,88 @@ export function EnvSourcesTab({
                   : rt.artificial_analysis_api_key_configured
                     ? "已配置，留空不变"
                     : "可选（AA 排行榜密钥）"
+              }
+              className="apple-input w-full"
+            />
+          </Field>
+
+          <Field
+            label={
+              <span className="flex justify-between">
+                <span>PEXELS_API_KEY</span>
+                {rt.pexels_api_key_configured && !draft.clear_pexels_api_key && (
+                  <button
+                    type="button"
+                    onClick={() => updateDraft("clear_pexels_api_key", true)}
+                    className="text-[11px] font-semibold text-[var(--red)] hover:underline"
+                  >
+                    清除密钥
+                  </button>
+                )}
+                {draft.clear_pexels_api_key && (
+                  <button
+                    type="button"
+                    onClick={() => updateDraft("clear_pexels_api_key", false)}
+                    className="text-[11px] font-semibold text-[var(--accent-text)] hover:underline"
+                  >
+                    撤销
+                  </button>
+                )}
+              </span>
+            }
+          >
+            <input
+              type="password"
+              value={draft.pexels_api_key}
+              disabled={draft.clear_pexels_api_key}
+              onChange={(e) => updateDraft("pexels_api_key", e.target.value)}
+              placeholder={
+                draft.clear_pexels_api_key
+                  ? "保存后清除"
+                  : rt.pexels_api_key_configured
+                    ? "已配置，留空不变"
+                    : "可选（启用 Pexels 高清图文与视频）"
+              }
+              className="apple-input w-full"
+            />
+          </Field>
+
+          <Field
+            label={
+              <span className="flex justify-between">
+                <span>PIXABAY_API_KEY</span>
+                {rt.pixabay_api_key_configured && !draft.clear_pixabay_api_key && (
+                  <button
+                    type="button"
+                    onClick={() => updateDraft("clear_pixabay_api_key", true)}
+                    className="text-[11px] font-semibold text-[var(--red)] hover:underline"
+                  >
+                    清除密钥
+                  </button>
+                )}
+                {draft.clear_pixabay_api_key && (
+                  <button
+                    type="button"
+                    onClick={() => updateDraft("clear_pixabay_api_key", false)}
+                    className="text-[11px] font-semibold text-[var(--accent-text)] hover:underline"
+                  >
+                    撤销
+                  </button>
+                )}
+              </span>
+            }
+          >
+            <input
+              type="password"
+              value={draft.pixabay_api_key}
+              disabled={draft.clear_pixabay_api_key}
+              onChange={(e) => updateDraft("pixabay_api_key", e.target.value)}
+              placeholder={
+                draft.clear_pixabay_api_key
+                  ? "保存后清除"
+                  : rt.pixabay_api_key_configured
+                    ? "已配置，留空不变"
+                    : "可选（启用 Pixabay 图片与视频搜索）"
               }
               className="apple-input w-full"
             />

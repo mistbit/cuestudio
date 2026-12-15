@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import { AlertCircle, Settings2, Sparkles, Zap } from "lucide-react";
+import {
+  AlertCircle,
+  Film,
+  Image as ImageIcon,
+  Settings2,
+  Sparkles,
+  X,
+  Zap,
+} from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
 import { cn, formatPadTwo } from "../../lib/format";
 import { Button, Card, Subcard } from "../ui/Primitives";
@@ -67,10 +75,12 @@ function AutoResizeTextarea({
 
 export function ExplainerOutline({
   onPreviewScene,
+  onOpenMediaPicker,
   onOpenAdvancedScene,
   onJumpVideoTime,
 }: {
   onPreviewScene: (sceneId: string) => void;
+  onOpenMediaPicker: (sceneId: string) => void;
   onOpenAdvancedScene: (sceneId: string) => void;
   onJumpVideoTime: (seconds: number) => void;
 }) {
@@ -80,11 +90,19 @@ export function ExplainerOutline({
     explainerCheck,
     updateExplainerScript,
     triggerExplainerPrompt,
+    setLightbox,
   } = useStudio();
 
   if (!explainerScript) return null;
   const timeline = explainerDetail?.timeline;
   const fps = Number(timeline?.fps || explainerScript.fps || 30);
+
+  const toMediaUrl = (studioRel: string): string => {
+    const fname = String(studioRel || "").split("/").filter(Boolean).pop() || "";
+    return fname
+      ? `/media/explainer/${encodeURIComponent(explainerScript.episode_id)}/media/${encodeURIComponent(fname)}`
+      : "";
+  };
   const tlMap = new Map((timeline?.scenes || []).map((s) => [s.id, s]));
   const pronMap = new Map(
     (explainerCheck?.pronunciation_preview || []).map((p) => [
@@ -196,6 +214,14 @@ export function ExplainerOutline({
                   <Button
                     size="sm"
                     variant="ghost"
+                    onClick={() => onOpenMediaPicker(sc.id)}
+                  >
+                    <ImageIcon className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                    {sc.props?.videoFile || sc.props?.imageFile ? "换素材" : "配素材"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
                     onClick={() => onPreviewScene(sc.id)}
                   >
                     <Zap className="h-3.5 w-3.5 text-[var(--amber)]" />
@@ -212,6 +238,180 @@ export function ExplainerOutline({
                   </Button>
                 </div>
               </div>
+
+              {(typeof sc.props?.videoFile === "string" && sc.props.videoFile) ||
+              (typeof sc.props?.imageFile === "string" && sc.props.imageFile) ? (
+                (() => {
+                  const videoRel =
+                    typeof sc.props?.videoFile === "string" ? sc.props.videoFile : "";
+                  const imageRel =
+                    typeof sc.props?.imageFile === "string" ? sc.props.imageFile : "";
+                  const activeRel = videoRel || imageRel;
+                  const isVid = Boolean(videoRel);
+                  const previewUrl = toMediaUrl(activeRel);
+                  const fname = activeRel.split("/").filter(Boolean).pop() || activeRel;
+                  const currentLayout = sc.props?.layout === "full" ? "full" : "split";
+
+                  return (
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--edge)] bg-[var(--surface-sub)]/70 px-2.5 py-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        {isVid ? (
+                          <div className="flex h-10 w-16 shrink-0 items-center justify-center rounded-[6px] bg-[var(--amber-soft)] text-[var(--amber)]">
+                            <Film className="h-4 w-4" />
+                          </div>
+                        ) : previewUrl ? (
+                          <button
+                            type="button"
+                            onClick={() => setLightbox({ url: previewUrl, title: fname })}
+                            className="h-10 w-16 shrink-0 cursor-zoom-in overflow-hidden rounded-[6px] border border-[var(--edge)] bg-[var(--surface)]"
+                            title="点击放大预览"
+                          >
+                            <img
+                              src={previewUrl}
+                              alt={fname}
+                              className="h-full w-full object-cover"
+                            />
+                          </button>
+                        ) : null}
+
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--ink)]">
+                            <span>{isVid ? "已绑定视频素材" : "已绑定图片素材"}</span>
+                            <span className="truncate font-mono text-[11px] font-normal text-[var(--muted)]">
+                              {fname}
+                            </span>
+                          </div>
+                          {typeof sc.props?.sourceLabel === "string" && sc.props.sourceLabel ? (
+                            <div className="truncate text-[11px] text-[var(--muted)]">
+                              {sc.props.sourceLabel}
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {isVid && (
+                          <div className="flex items-center gap-1 rounded-[8px] border border-[var(--edge)] bg-[var(--surface)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
+                            <span>裁剪</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={0.5}
+                              aria-label="视频裁剪开始秒"
+                              value={
+                                typeof sc.props?.trimStartSec === "number"
+                                  ? sc.props.trimStartSec
+                                  : 0
+                              }
+                              onChange={(e) => {
+                                const val = Math.max(0, Number(e.target.value) || 0);
+                                updateExplainerScript((prev) => ({
+                                  ...prev,
+                                  scenes: prev.scenes.map((item) =>
+                                    item.id === sc.id
+                                      ? {
+                                          ...item,
+                                          props: {
+                                            ...(item.props || {}),
+                                            trimStartSec: val,
+                                          },
+                                        }
+                                      : item,
+                                  ),
+                                }));
+                              }}
+                              className="w-11 bg-transparent text-center font-mono text-[var(--ink)] outline-none"
+                            />
+                            <span>~</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={0.5}
+                              aria-label="视频裁剪结束秒"
+                              placeholder="末尾"
+                              value={
+                                typeof sc.props?.trimEndSec === "number" &&
+                                sc.props.trimEndSec > 0
+                                  ? sc.props.trimEndSec
+                                  : ""
+                              }
+                              onChange={(e) => {
+                                const raw = e.target.value.trim();
+                                const val = raw === "" ? 0 : Math.max(0, Number(raw) || 0);
+                                updateExplainerScript((prev) => ({
+                                  ...prev,
+                                  scenes: prev.scenes.map((item) =>
+                                    item.id === sc.id
+                                      ? {
+                                          ...item,
+                                          props: {
+                                            ...(item.props || {}),
+                                            trimEndSec: val,
+                                          },
+                                        }
+                                      : item,
+                                  ),
+                                }));
+                              }}
+                              className="w-12 bg-transparent text-center font-mono text-[var(--ink)] outline-none"
+                            />
+                            <span>s</span>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateExplainerScript((prev) => ({
+                              ...prev,
+                              scenes: prev.scenes.map((item) =>
+                                item.id === sc.id
+                                  ? {
+                                      ...item,
+                                      props: {
+                                        ...(item.props || {}),
+                                        layout: currentLayout === "full" ? "split" : "full",
+                                      },
+                                    }
+                                  : item,
+                              ),
+                            }))
+                          }
+                          className="rounded-[8px] border border-[var(--edge)] bg-[var(--surface)] px-2 py-1 text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)]"
+                        >
+                          {currentLayout === "full" ? "版式：全屏画布" : "版式：左图右注"}
+                        </button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => onOpenMediaPicker(sc.id)}
+                        >
+                          换素材
+                        </Button>
+                        <button
+                          type="button"
+                          title="移除绑定素材"
+                          aria-label="移除绑定素材"
+                          onClick={() =>
+                            updateExplainerScript((prev) => ({
+                              ...prev,
+                              scenes: prev.scenes.map((item) => {
+                                if (item.id !== sc.id) return item;
+                                const nextProps = { ...(item.props || {}) };
+                                delete nextProps.imageFile;
+                                delete nextProps.videoFile;
+                                return { ...item, props: nextProps };
+                              }),
+                            }))
+                          }
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-[8px] text-[var(--muted)] hover:bg-[var(--red-soft)] hover:text-[var(--red)]"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()
+              ) : null}
 
               <div className="space-y-1 pl-3">
                 {sc.lines.map((line, lIdx) => {

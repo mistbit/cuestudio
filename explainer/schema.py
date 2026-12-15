@@ -140,13 +140,20 @@ REGISTERED_COMPONENTS: dict[str, dict[str, Any]] = {
     },
     "MediaShowcaseScene": {
         "label": "真机界面与截图展示",
-        "description": "浏览器外框展示真实仓库首页、架构图或 README 效果截图，支持焦点缩放与旁白批注。",
+        "description": "浏览器外框展示真实网页截图、平滑滚动录屏视频或开源高清图库素材，支持焦点缩放、全屏/分栏排版与来源标注。",
         "default_cues": ["show_media", "focus_detail", "callout_note"],
         "default_props": {
             "badge": "LIVE CAPTURE · 真实界面",
             "imageFile": "",
+            "videoFile": "",
             "browserUrl": "https://github.com/owner/repo",
             "caption": "仓库真实运行效果与界面总览",
+            "sourceLabel": "",
+            "layout": "split",
+            "kenBurns": True,
+            "trimStartSec": 0,
+            "trimEndSec": 0,
+            "videoDurationSec": 0,
             "calloutTitle": "核心交互亮点",
             "calloutBody": "开箱即用的本地界面与清晰数据流，显著降低首次使用门槛。",
             "focusRegion": {"x": 50, "y": 42, "scale": 1.16},
@@ -335,14 +342,29 @@ def validate_scene_props(component: str, props: dict[str, Any]) -> list[str]:
         ):
             errors.append("RepoHeroScene.props.highlights 必须是字符串数组。")
     elif component == "MediaShowcaseScene":
-        image_file = props.get("imageFile")
-        if image_file is not None:
-            if not isinstance(image_file, str):
-                errors.append("MediaShowcaseScene.props.imageFile 必须是字符串。")
-            else:
-                norm_img = image_file.strip().replace("\\", "/")
-                if norm_img.startswith("/") or ".." in Path(norm_img).parts:
-                    errors.append("MediaShowcaseScene.props.imageFile 不能包含越界或绝对路径。")
+        for media_key in ("imageFile", "videoFile"):
+            media_val = props.get(media_key)
+            if media_val is not None:
+                if not isinstance(media_val, str):
+                    errors.append(f"MediaShowcaseScene.props.{media_key} 必须是字符串。")
+                else:
+                    norm_path = media_val.strip().replace("\\", "/")
+                    if norm_path.startswith("/") or ".." in Path(norm_path).parts:
+                        errors.append(
+                            f"MediaShowcaseScene.props.{media_key} 不能包含越界或绝对路径。"
+                        )
+        layout = props.get("layout")
+        if layout is not None and layout not in ("split", "full"):
+            errors.append("MediaShowcaseScene.props.layout 必须是 'split' 或 'full'。")
+        for num_key in ("trimStartSec", "trimEndSec", "videoDurationSec"):
+            num_val = props.get(num_key)
+            if num_val is not None:
+                if (
+                    not isinstance(num_val, (int, float))
+                    or isinstance(num_val, bool)
+                    or num_val < 0
+                ):
+                    errors.append(f"MediaShowcaseScene.props.{num_key} 必须是非负数字。")
         bullets = props.get("fallbackBullets")
         if bullets is not None and (
             not isinstance(bullets, list) or not all(isinstance(b, str) for b in bullets)

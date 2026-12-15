@@ -76,6 +76,10 @@ export interface RuntimeDraft {
   clear_openrouter_api_key: boolean;
   artificial_analysis_api_key: string;
   clear_artificial_analysis_api_key: boolean;
+  pexels_api_key: string;
+  clear_pexels_api_key: boolean;
+  pixabay_api_key: string;
+  clear_pixabay_api_key: boolean;
 }
 
 export function runtimeToDraft(rt: RuntimeSettings): RuntimeDraft {
@@ -155,5 +159,9 @@ export function runtimeToDraft(rt: RuntimeSettings): RuntimeDraft {
     clear_openrouter_api_key: false,
     artificial_analysis_api_key: "",
     clear_artificial_analysis_api_key: false,
+    pexels_api_key: "",
+    clear_pexels_api_key: false,
+    pixabay_api_key: "",
+    clear_pixabay_api_key: false,
   };
 }
