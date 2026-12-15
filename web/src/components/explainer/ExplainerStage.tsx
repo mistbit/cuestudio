@@ -5,7 +5,9 @@ import {
   Download,
   ExternalLink,
   Film,
+  Image as ImageIcon,
   Maximize2,
+  Play,
   X,
 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
@@ -29,8 +31,12 @@ function cleanChapterLabel(chapter: string): string {
 
 export function ExplainerStage({
   videoRef,
+  onBuild,
+  onOpenMedia,
 }: {
   videoRef: React.RefObject<HTMLVideoElement | null>;
+  onBuild?: () => void;
+  onOpenMedia?: () => void;
 }) {
   const {
     explainerDetail,
@@ -325,14 +331,57 @@ export function ExplainerStage({
               className="h-full w-full object-contain"
             />
           </div>
-        ) : (
+        ) : currentJobLive ? (
           <div className="flex aspect-video flex-col items-center justify-center rounded-[12px] border border-dashed border-[var(--edge-strong)] bg-[var(--surface-sub)] px-6 text-center">
             <Film className="mb-2 h-8 w-8 text-[var(--muted)] opacity-60" />
             <span className="text-[12.5px] font-medium text-[var(--muted)]">
-              {currentJobLive
-                ? `正在后台制作成片（${currentJobStage}），完成后将自动载入播放器…`
-                : "尚无成片，可在下方输入主题一键生成"}
+              {`正在后台制作成片（${currentJobStage}），完成后将自动载入播放器…`}
             </span>
+          </div>
+        ) : explainerScript &&
+          !(
+            /^草稿\s*/i.test(explainerScript.title || "") &&
+            explainerScript.scenes.length <= 1
+          ) ? (
+          <div className="flex aspect-video flex-col items-center justify-center gap-3 rounded-[12px] border border-dashed border-[var(--edge-strong)] bg-[var(--surface-sub)]/70 px-6 text-center">
+            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent-text)]">
+              <Play className="h-4 w-4" />
+            </div>
+            <div className="space-y-1">
+              <div className="text-[13.5px] font-bold text-[var(--ink)]">
+                剧本已就绪（共 {explainerScript.scenes.length} 幕）
+              </div>
+              <div className="text-[12px] text-[var(--muted)]">
+                核对左侧台词与配图后，即可合成配音并渲染 1080p 成片
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+              {onBuild && (
+                <Button size="sm" variant="primary" pill onClick={onBuild}>
+                  <Play className="h-3.5 w-3.5" />
+                  开始配音并渲染成片
+                </Button>
+              )}
+              {onOpenMedia && (
+                <Button size="sm" variant="secondary" pill onClick={onOpenMedia}>
+                  <ImageIcon className="h-3.5 w-3.5" />
+                  去素材库配图
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="flex aspect-video flex-col items-center justify-center gap-3 rounded-[12px] border border-dashed border-[var(--edge-strong)] bg-[var(--surface-sub)]/70 px-6 text-center">
+            <Film className="h-8 w-8 text-[var(--muted)] opacity-60" />
+            <span className="text-[12.5px] font-medium text-[var(--muted)]">
+              草稿已创建，先去素材库上传资料或在下方输入主题生成剧本
+            </span>
+            {onOpenMedia && (
+              <Button size="sm" variant="secondary" pill onClick={onOpenMedia}>
+                <ImageIcon className="h-3.5 w-3.5" />
+                前往素材库
+              </Button>
+            )}
           </div>
         )}
 

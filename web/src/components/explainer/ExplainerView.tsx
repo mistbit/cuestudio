@@ -139,6 +139,7 @@ export function ExplainerView() {
           },
         },
       );
+      const alreadyRendered = Boolean(explainerDetail?.episode?.assets?.video_url);
       trackExplainerJob(job);
       notice(
         scenes?.length
@@ -147,7 +148,9 @@ export function ExplainerView() {
             ? "开始合成配音与时间轴"
             : force
               ? "开始强制全量重新渲染"
-              : "开始增量渲染成片",
+              : alreadyRendered
+                ? "开始增量渲染成片"
+                : "开始配音并渲染成片",
       );
     } catch (err) {
       notice(err instanceof Error ? err.message : "启动渲染任务失败");
@@ -234,7 +237,7 @@ export function ExplainerView() {
     : null;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-24">
       {explainerScript ? (
         <>
           {/* Clean Single-Row Episode Header */}
@@ -317,7 +320,7 @@ export function ExplainerView() {
               {explainerDirty && (
                 <Button
                   size="sm"
-                  variant="primary"
+                  variant={hasVideo ? "primary" : "secondary"}
                   pill
                   disabled={saving}
                   onClick={() => {
@@ -332,12 +335,12 @@ export function ExplainerView() {
 
               <Button
                 size="sm"
-                variant="secondary"
+                variant={hasVideo ? "secondary" : "primary"}
                 pill
                 onClick={() => void triggerBuild()}
               >
                 <Play className="h-3.5 w-3.5" />
-                增量渲染
+                {hasVideo ? "增量渲染" : "生成成片"}
               </Button>
 
               <Button
@@ -483,7 +486,11 @@ export function ExplainerView() {
               )}
             </div>
 
-            <ExplainerStage videoRef={videoRef} />
+            <ExplainerStage
+              videoRef={videoRef}
+              onBuild={() => void triggerBuild()}
+              onOpenMedia={() => setExplainerSubtab("media")}
+            />
           </div>
 
           {/* Floating Centered Bottom AI Command Bar */}

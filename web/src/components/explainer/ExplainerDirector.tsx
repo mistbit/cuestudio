@@ -270,6 +270,9 @@ export function ExplainerDirector() {
           (explainerScript.scenes?.[0]?.title || "") === "开场引入")),
   );
   const stagedAssetsCount = explainerDetail?.episode?.assets?.media_count || 0;
+  const hasVideo = Boolean(explainerDetail?.episode?.assets?.video_url);
+  const demoteSubmit =
+    isRevise && !isDraftStub && !hasVideo && !promptText.trim() && !focused;
   const isGithubMode = !isRevise && activeExplainerSeries.kind === "github_repo";
   const parsedRepo = useMemo(
     () => (isGithubMode ? parseGithubRepoInput(repoInput) : null),
@@ -648,197 +651,202 @@ export function ExplainerDirector() {
           </div>
         )}
 
-        {/* Compact Input Row */}
-        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-2 sm:flex-nowrap sm:items-end">
-          <div
-            role="tablist"
-            aria-label="AI 导演模式"
-            className="order-2 inline-flex shrink-0 items-center rounded-full bg-[var(--seg-track)] p-0.5 text-[11.5px] sm:order-1"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={isRevise}
-              disabled={!explainerScript}
-              onClick={() => explainerScript && setPromptMode("revise")}
-              className={cn(
-                "rounded-full px-2.5 py-1 transition disabled:opacity-40",
-                isRevise
-                  ? "bg-[var(--seg-active)] font-semibold text-[var(--ink)] shadow-xs"
-                  : "text-[var(--muted)] hover:text-[var(--ink)]",
-              )}
-            >
-              改当前集
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!isRevise}
-              onClick={() => setPromptMode("new")}
-              className={cn(
-                "rounded-full px-2.5 py-1 transition",
-                !isRevise
-                  ? "bg-[var(--seg-active)] font-semibold text-[var(--ink)] shadow-xs"
-                  : "text-[var(--muted)] hover:text-[var(--ink)]",
-              )}
-            >
-              新建一集
-            </button>
-          </div>
-
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            value={promptText}
-            onFocus={() => setFocused(true)}
-            onChange={(e) => setPromptText(e.target.value)}
-            onPaste={(e) => {
-              const items = e.clipboardData?.items;
-              if (!items) return;
-              const pasted: File[] = [];
-              for (let i = 0; i < items.length; i++) {
-                const it = items[i];
-                if (it.kind === "file" && it.type.startsWith("image/")) {
-                  const blob = it.getAsFile();
-                  if (blob) {
-                    const ext = it.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
-                    pasted.push(
-                      new File([blob], `clipboard-${Date.now()}.${ext}`, { type: it.type }),
-                    );
+        {/* Two-Row Spacious Composer */}
+        <div className="space-y-1">
+          <div className="px-3.5 pt-2.5 pb-0.5">
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={promptText}
+              onFocus={() => setFocused(true)}
+              onChange={(e) => setPromptText(e.target.value)}
+              onPaste={(e) => {
+                const items = e.clipboardData?.items;
+                if (!items) return;
+                const pasted: File[] = [];
+                for (let i = 0; i < items.length; i++) {
+                  const it = items[i];
+                  if (it.kind === "file" && it.type.startsWith("image/")) {
+                    const blob = it.getAsFile();
+                    if (blob) {
+                      const ext = it.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
+                      pasted.push(
+                        new File([blob], `clipboard-${Date.now()}.${ext}`, { type: it.type }),
+                      );
+                    }
                   }
                 }
-              }
-              if (pasted.length > 0) {
-                e.preventDefault();
-                handleAppendPendingFiles(pasted);
-              }
-            }}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
-              if (
-                ((e.metaKey || e.ctrlKey) && e.key === "Enter") ||
-                (e.key === "Enter" && !e.shiftKey)
-              ) {
-                e.preventDefault();
-                void handleGenerate();
-              }
-            }}
-            placeholder={
-              isDraftStub
-                ? "本集已准备草稿，输入科普主题并按 Enter，AI 将围绕已备素材整集生成…"
-                : isRevise
-                  ? "告诉 AI 怎么改这一集…（支持 ⌘V 贴图，Enter 发送）"
-                  : isGithubMode
-                    ? "补充讲解侧重点（可选，如：重点讲架构原理与选型对比）…"
-                    : `在「${activeExplainerSeries.title}」新建一集：输入主题或 ⌘V 贴图…`
-            }
-            className="order-1 w-full resize-none overflow-hidden border-0 bg-transparent py-1 text-[13px] leading-snug text-[var(--ink)] placeholder:truncate placeholder:text-[var(--muted)] focus:outline-none sm:order-2 sm:w-auto sm:min-w-0 sm:flex-1"
-          />
-
-          <div className="order-3 flex shrink-0 items-center gap-1.5">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept="image/*,video/mp4,video/webm,video/quicktime,.mov,.mp4,.webm"
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files?.length) {
-                  handleAppendPendingFiles(e.target.files);
-                  e.target.value = "";
+                if (pasted.length > 0) {
+                  e.preventDefault();
+                  handleAppendPendingFiles(pasted);
                 }
               }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (
+                  ((e.metaKey || e.ctrlKey) && e.key === "Enter") ||
+                  (e.key === "Enter" && !e.shiftKey)
+                ) {
+                  e.preventDefault();
+                  void handleGenerate();
+                }
+              }}
+              placeholder={
+                isDraftStub
+                  ? "本集已准备草稿，输入科普主题并按 Enter，AI 将围绕已备素材整集生成…"
+                  : isRevise
+                    ? "告诉 AI 怎么微调这一集剧本…（支持 ⌘V 贴图，Enter 发送）"
+                    : isGithubMode
+                      ? "补充讲解侧重点（可选，如：重点讲架构原理与选型对比）…"
+                      : `在「${activeExplainerSeries.title}」新建一集：输入主题或 ⌘V 贴图（Enter 发送）…`
+              }
+              className="w-full resize-none overflow-hidden border-0 bg-transparent text-[13px] leading-relaxed text-[var(--ink)] placeholder:text-[var(--muted)] focus:outline-none"
             />
-            <button
-              type="button"
-              aria-label="附加前置图片或视频素材"
-              title="附加本地图片/视频（或直接 ⌘V 粘贴截图）"
-              onClick={() => fileInputRef.current?.click()}
-              className={cn(
-                "relative inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]",
-                pendingFiles.length > 0 &&
-                  "bg-[var(--accent-soft)] text-[var(--accent-text)]",
-              )}
-            >
-              <Paperclip className="h-3.5 w-3.5" />
-              {pendingFiles.length > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[9.5px] font-bold text-white">
-                  {pendingFiles.length}
-                </span>
-              )}
-            </button>
+          </div>
 
-            <div
-              role="group"
-              aria-label="生成流程模式"
-              className="hidden items-center rounded-full bg-[var(--seg-track)] p-0.5 text-[11px] sm:inline-flex"
-            >
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div
+                role="tablist"
+                aria-label="AI 导演模式"
+                className="inline-flex shrink-0 items-center rounded-full bg-[var(--seg-track)] p-0.5 text-[11.5px]"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isRevise}
+                  disabled={!explainerScript}
+                  onClick={() => explainerScript && setPromptMode("revise")}
+                  className={cn(
+                    "rounded-full px-2.5 py-1 transition disabled:opacity-40",
+                    isRevise
+                      ? "bg-[var(--seg-active)] font-semibold text-[var(--ink)] shadow-xs"
+                      : "text-[var(--muted)] hover:text-[var(--ink)]",
+                  )}
+                >
+                  改当前集
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={!isRevise}
+                  onClick={() => setPromptMode("new")}
+                  className={cn(
+                    "rounded-full px-2.5 py-1 transition",
+                    !isRevise
+                      ? "bg-[var(--seg-active)] font-semibold text-[var(--ink)] shadow-xs"
+                      : "text-[var(--muted)] hover:text-[var(--ink)]",
+                  )}
+                >
+                  新建一集
+                </button>
+              </div>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept="image/*,video/mp4,video/webm,video/quicktime,.mov,.mp4,.webm"
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files?.length) {
+                    handleAppendPendingFiles(e.target.files);
+                    e.target.value = "";
+                  }
+                }}
+              />
               <button
                 type="button"
-                aria-pressed={!autoBuild}
-                onClick={() => setAutoBuild(false)}
+                aria-label="附加前置图片或视频素材"
+                title="附加本地图片/视频（或直接 ⌘V 粘贴截图）"
+                onClick={() => fileInputRef.current?.click()}
                 className={cn(
-                  "rounded-full px-2 py-1 transition",
-                  !autoBuild
-                    ? "bg-[var(--seg-active)] font-semibold text-[var(--ink)] shadow-xs"
-                    : "text-[var(--muted)] hover:text-[var(--ink)]",
+                  "relative inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]",
+                  pendingFiles.length > 0 &&
+                    "bg-[var(--accent-soft)] text-[var(--accent-text)]",
                 )}
               >
-                先出剧本
-              </button>
-              <button
-                type="button"
-                aria-pressed={autoBuild}
-                onClick={() => setAutoBuild(true)}
-                className={cn(
-                  "rounded-full px-2 py-1 transition",
-                  autoBuild
-                    ? "bg-[var(--seg-active)] font-semibold text-[var(--ink)] shadow-xs"
-                    : "text-[var(--muted)] hover:text-[var(--ink)]",
+                <Paperclip className="h-3.5 w-3.5" />
+                {pendingFiles.length > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[9.5px] font-bold text-white">
+                    {pendingFiles.length}
+                  </span>
                 )}
-              >
-                直接出片
               </button>
+
+              <div
+                role="group"
+                aria-label="生成流程模式"
+                className="inline-flex shrink-0 items-center rounded-full bg-[var(--seg-track)] p-0.5 text-[11px]"
+              >
+                <button
+                  type="button"
+                  aria-pressed={!autoBuild}
+                  onClick={() => setAutoBuild(false)}
+                  className={cn(
+                    "rounded-full px-2 py-1 transition",
+                    !autoBuild
+                      ? "bg-[var(--seg-active)] font-semibold text-[var(--ink)] shadow-xs"
+                      : "text-[var(--muted)] hover:text-[var(--ink)]",
+                  )}
+                >
+                  先出剧本
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={autoBuild}
+                  onClick={() => setAutoBuild(true)}
+                  className={cn(
+                    "rounded-full px-2 py-1 transition",
+                    autoBuild
+                      ? "bg-[var(--seg-active)] font-semibold text-[var(--ink)] shadow-xs"
+                      : "text-[var(--muted)] hover:text-[var(--ink)]",
+                  )}
+                >
+                  直接出片
+                </button>
+              </div>
             </div>
 
-            <button
-              type="button"
-              aria-label="生成参数设置"
-              title="时长 / 音色 / AI 搜素材 / 模型参数"
-              onClick={() => setOptsOpen((v) => !v)}
-              className={cn(
-                "inline-flex h-8 items-center justify-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium tabular-nums text-[var(--muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]",
-                optsOpen && "bg-[var(--accent-soft)] text-[var(--accent-text)]",
-              )}
-            >
-              <Settings2 className="h-3.5 w-3.5" />
-              <span>{formatDurShort(durationSec)}</span>
-            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="生成参数设置"
+                title="时长 / 音色 / AI 搜素材 / 模型参数"
+                onClick={() => setOptsOpen((v) => !v)}
+                className={cn(
+                  "inline-flex h-8 items-center justify-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium tabular-nums text-[var(--muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]",
+                  optsOpen && "bg-[var(--accent-soft)] text-[var(--accent-text)]",
+                )}
+              >
+                <Settings2 className="h-3.5 w-3.5" />
+                <span>{formatDurShort(durationSec)}</span>
+              </button>
 
-            <Button
-              size="sm"
-              variant="primary"
-              pill
-              disabled={submitting}
-              onClick={handleGenerate}
-              className="h-8 px-3.5"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">
-                {isDraftStub
-                  ? autoBuild
-                    ? "按素材出片"
-                    : "按素材出稿"
-                  : isRevise
+              <Button
+                size="sm"
+                variant={demoteSubmit ? "secondary" : "primary"}
+                pill
+                disabled={submitting}
+                onClick={handleGenerate}
+                className="h-8 px-3.5"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>
+                  {isDraftStub
                     ? autoBuild
-                      ? "改写并出片"
-                      : "改写脚本"
-                    : autoBuild
-                      ? "生成并出片"
-                      : "生成脚本"}
-              </span>
-              <span className="sm:hidden">{isRevise && !isDraftStub ? "改写" : "生成"}</span>
-            </Button>
+                      ? "按素材出片"
+                      : "按素材出稿"
+                    : isRevise
+                      ? autoBuild
+                        ? "改写并出片"
+                        : "改写脚本"
+                      : autoBuild
+                        ? "生成并出片"
+                        : "生成脚本"}
+                </span>
+              </Button>
+            </div>
           </div>
         </div>
       </div>
