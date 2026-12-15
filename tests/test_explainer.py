@@ -663,6 +663,37 @@ class ExplainerWebApiTests(unittest.TestCase):
             self.assertIn("科普动画渲染 (Remotion)", labels)
             self.assertTrue(labels["科普动画渲染 (Remotion)"]["optional"])
 
+            # Delete episode security, 404, 409 active job guard, and full artifact cleanup
+            ep02_out = out_dir / "ep02-demo"
+            ep02_out.mkdir(parents=True)
+            (ep02_out / "cover.jpg").write_bytes(b"ep02-cover")
+
+            self.assertEqual(
+                client.delete("/api/explainer/episodes/ep02-demo").status_code, 403
+            )
+            self.assertEqual(
+                client.delete("/api/explainer/episodes/nonexistent", headers=hdr).status_code,
+                404,
+            )
+            with mock.patch(
+                "explainer.web_api.ExplainerJobManager.has_active_job",
+                return_value=True,
+            ):
+                self.assertEqual(
+                    client.delete("/api/explainer/episodes/ep02-demo", headers=hdr).status_code,
+                    409,
+                )
+
+            del_res = client.delete("/api/explainer/episodes/ep02-demo", headers=hdr)
+            self.assertEqual(del_res.status_code, 200)
+            self.assertEqual(del_res.json()["deleted"], "ep02-demo")
+            self.assertFalse((ep_dir / "ep02_demo.json").exists())
+            self.assertFalse(ep02_out.exists())
+            remaining_ids = [
+                ep["episode_id"] for ep in client.get("/api/explainer/episodes").json()["episodes"]
+            ]
+            self.assertNotIn("ep02-demo", remaining_ids)
+
 
 class ExplainerBilibiliTests(unittest.TestCase):
     def test_payload_dry_run_and_mocked_upload_with_duplicate_guard(self) -> None:

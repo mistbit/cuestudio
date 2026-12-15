@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -1079,6 +1080,39 @@ def build_explainer_router(
             "episode": _build_episode_summary(script_path, script, out_dir),
             "script": script.model_dump(),
             "check": check_script(script),
+        }
+
+    @router.delete("/api/explainer/episodes/{episode_id}")
+    def delete_episode(episode_id: str) -> dict[str, Any]:
+        clean, script_path, _ = _load_or_404(episode_id)
+        if jobs.has_active_job(clean):
+            raise HTTPException(
+                409,
+                f"剧集 '{clean}' 正在执行后台任务，请等待任务完成后再删除。",
+            )
+        resolved_script = script_path.resolve()
+        if not resolved_script.is_relative_to(ep_dir):
+            raise HTTPException(400, "非法剧本路径。")
+        resolved_script.unlink(missing_ok=True)
+
+        ep_out = (out_dir / clean).resolve()
+        if ep_out.is_dir() and ep_out.is_relative_to(out_dir):
+            shutil.rmtree(ep_out, ignore_errors=True)
+
+        if out_dir == DEFAULT_EXPLAINER_OUTPUT_DIR.resolve():
+            studio_media_root = (ROOT / "explainer_studio" / "public" / "episode_media").resolve()
+            studio_ep_media = (studio_media_root / clean).resolve()
+            if (
+                studio_ep_media.is_dir()
+                and studio_ep_media.is_relative_to(studio_media_root)
+            ):
+                shutil.rmtree(studio_ep_media, ignore_errors=True)
+
+        episodes_list = _scan_episode_summaries()
+        return {
+            "deleted": clean,
+            "episodes": episodes_list,
+            "series": _serialize_series_list(episodes_list),
         }
 
     @router.get("/api/explainer/media/providers")

@@ -12,6 +12,7 @@ import {
   Sparkles,
   Sun,
   Terminal,
+  Trash2,
   X,
 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
@@ -47,6 +48,7 @@ export function Sidebar() {
     switchExplainerSeries,
     openExplainerSeriesModal,
     selectExplainerEpisode,
+    deleteExplainerEpisode,
     dismissExplainerJob,
     triggerExplainerPrompt,
     envHealthy,
@@ -470,7 +472,7 @@ export function Sidebar() {
                         <div
                           key={item.episode_id}
                           role="listitem"
-                          className={cn("relative", item.is_pending && "apple-fade")}
+                          className={cn("group relative", item.is_pending && "apple-fade")}
                         >
                           <button
                             type="button"
@@ -506,7 +508,11 @@ export function Sidebar() {
                             <div
                               className={cn(
                                 "flex items-center justify-between gap-1.5",
-                                canDismiss && "pr-5",
+                                canDismiss
+                                  ? "pr-5"
+                                  : !item.is_pending &&
+                                    !isRunning &&
+                                    "group-hover:pr-6 group-focus-within:pr-6",
                               )}
                             >
                               <span
@@ -593,6 +599,24 @@ export function Sidebar() {
                               className="absolute top-1.5 right-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--red-soft)] hover:text-[var(--red)]"
                             >
                               <X className="h-3 w-3" />
+                            </button>
+                          )}
+
+                          {!item.is_pending && !isRunning && !(canDismiss && failedJob) && (
+                            <button
+                              type="button"
+                              title="删除剧集"
+                              aria-label={`删除剧集 EP${item.episode_number}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void deleteExplainerEpisode(item.episode_id, {
+                                  title: item.title,
+                                  episodeNumber: item.episode_number,
+                                });
+                              }}
+                              className="absolute top-1.5 right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md bg-[var(--surface)]/90 text-[var(--muted)] opacity-0 shadow-xs transition group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-[var(--red-soft)] hover:text-[var(--red)]"
+                            >
+                              <Trash2 className="h-3 w-3" />
                             </button>
                           )}
                         </div>

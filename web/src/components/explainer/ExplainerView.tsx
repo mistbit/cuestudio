@@ -9,6 +9,7 @@ import {
   Save,
   ShieldCheck,
   Sliders,
+  Trash2,
   Upload,
   Volume2,
 } from "lucide-react";
@@ -45,6 +46,7 @@ export function ExplainerView() {
     updateExplainerScript,
     switchExplainerSeries,
     selectExplainerEpisode,
+    deleteExplainerEpisode,
     saveExplainerScript,
     runExplainerCheck,
     trackExplainerJob,
@@ -415,6 +417,21 @@ export function ExplainerView() {
                     >
                       <RefreshCw className="h-3.5 w-3.5 text-[var(--muted)]" />
                       强制全量重渲
+                    </button>
+                    <div className="my-1 border-t border-[var(--edge)]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        void deleteExplainerEpisode(explainerScript.episode_id, {
+                          title: explainerScript.title,
+                          episodeNumber: explainerScript.episode_number,
+                        });
+                      }}
+                      className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-[12.5px] font-medium text-[var(--red)] hover:bg-[var(--red-soft)]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      删除本集
                     </button>
                   </div>
                 )}

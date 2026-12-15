@@ -208,6 +208,10 @@ interface StudioContextValue {
     preferredEpisodeId?: string | null;
   }) => Promise<void>;
   selectExplainerEpisode: (episodeId: string) => Promise<void>;
+  deleteExplainerEpisode: (
+    episodeId: string,
+    opts?: { title?: string; episodeNumber?: string },
+  ) => Promise<boolean>;
   updateExplainerScript: (
     updater: (prev: ExplainerScript) => ExplainerScript,
     runCheck?: boolean,
@@ -769,6 +773,62 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       );
     },
     [loadExplainerOverview],
+  );
+
+  const deleteExplainerEpisode = useCallback(
+    async (
+      episodeId: string,
+      opts?: { title?: string; episodeNumber?: string },
+    ): Promise<boolean> => {
+      const cleanId = String(episodeId || "").trim();
+      if (!cleanId) return false;
+      const matched = explainerEpisodesRef.current.find(
+        (ep) => ep.episode_id === cleanId,
+      );
+      const epNum = opts?.episodeNumber || matched?.episode_number || "";
+      const epTitle = opts?.title || matched?.title || cleanId;
+      const ok = await confirm({
+        title: `删除剧集${epNum ? ` EP${epNum}` : ""}「${epTitle}」？`,
+        description:
+          "将永久删除该集的剧本 JSON、素材库以及已渲染的成片与缓存文件，删除后无法恢复。",
+        confirmLabel: "确认删除",
+        destructive: true,
+      });
+      if (!ok) return false;
+
+      const activeSeriesTitle =
+        explainerSeriesRef.current
+          .find((s) => s.id === currentExplainerSeriesIdRef.current)
+          ?.title?.trim() || "";
+      const siblingEps = explainerEpisodesRef.current.filter((ep) =>
+        activeSeriesTitle ? (ep.series_title || "").trim() === activeSeriesTitle : true,
+      );
+      let nextPreferredId = explainerCurrentId;
+      if (explainerCurrentId === cleanId) {
+        const idx = siblingEps.findIndex((ep) => ep.episode_id === cleanId);
+        const neighbor =
+          (idx >= 0 ? siblingEps[idx + 1] || siblingEps[idx - 1] : undefined) ||
+          siblingEps.find((ep) => ep.episode_id !== cleanId);
+        nextPreferredId = neighbor?.episode_id || "";
+      }
+
+      try {
+        await explainerApi<{ deleted: string }>(
+          `episodes/${encodeURIComponent(cleanId)}`,
+          { method: "DELETE" },
+        );
+        await loadExplainerOverview(
+          nextPreferredId || null,
+          currentExplainerSeriesIdRef.current,
+        );
+        notice(`已删除剧集${epNum ? ` EP${epNum}` : ""}「${epTitle}」`);
+        return true;
+      } catch (err) {
+        notice(err instanceof Error ? err.message : "删除剧集失败");
+        return false;
+      }
+    },
+    [confirm, explainerCurrentId, loadExplainerOverview, notice],
   );
 
   const saveExplainerScript = useCallback(
@@ -1609,6 +1669,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     switchExplainerSeries,
     refreshExplainerSeries,
     selectExplainerEpisode,
+    deleteExplainerEpisode,
     updateExplainerScript,
     saveExplainerScript,
     runExplainerCheck,
