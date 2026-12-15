@@ -62,6 +62,8 @@ from explainer.media_director import (
     auto_cast_episode_media,
     cast_media_for_scene,
     enrich_episode_media_summaries,
+    plan_fallback_media_intents,
+    upgrade_scene_to_media_showcase,
 )
 from explainer.planner import (
     DEFAULT_GITHUB_SERIES_TITLE,
@@ -376,6 +378,10 @@ class RecastSceneMediaRequest(BaseModel):
     prefer_kind: Literal["any", "image", "video"] = "any"
     mode: Literal["search", "arxiv_paper", "web_screenshot", "web_scroll"] = "search"
     url: str = Field(default="", max_length=2048)
+
+
+class AutoCastEpisodeRequest(BaseModel):
+    max_scenes: int = Field(default=2, ge=1, le=4)
 
 
 class CreateSeriesRequest(BaseModel):
@@ -968,18 +974,37 @@ def build_explainer_router(
                         allow_auto_media=body.auto_source_media,
                         media_intents_out=planned_intents,
                     )
-                    if body.auto_source_media and planned_intents:
-                        step_cursor += 1
-                        set_progress({"stage": "media_cast", "current": step_cursor, "total": total_steps})
-                        log_fn(f"[AI] 为 {len(planned_intents)} 个视觉分镜检索并挑选外部素材...")
-                        script, _ = auto_cast_episode_media(
-                            target_id,
-                            script,
-                            planned_intents,
-                            output_root=out_dir,
-                            log_fn=log_fn,
+                    if body.auto_source_media:
+                        has_prebound = any(
+                            str((sc.props or {}).get("imageFile") or "").strip()
+                            or str((sc.props or {}).get("videoFile") or "").strip()
+                            for sc in script.scenes
                         )
-                        report = check_script(script)
+                        if not planned_intents and not has_prebound:
+                            planned_intents = plan_fallback_media_intents(
+                                script, max_scenes=2, log_fn=log_fn
+                            )
+                        if planned_intents:
+                            step_cursor += 1
+                            set_progress({"stage": "media_cast", "current": step_cursor, "total": total_steps})
+                            log_fn(f"[AI] 为 {len(planned_intents)} 个视觉分镜检索并挑选外部素材...")
+                            script, _ = auto_cast_episode_media(
+                                target_id,
+                                script,
+                                planned_intents,
+                                output_root=out_dir,
+                                log_fn=log_fn,
+                            )
+                            report = check_script(script)
+                            has_any_media = any(
+                                str((sc.props or {}).get("imageFile") or "").strip()
+                                or str((sc.props or {}).get("videoFile") or "").strip()
+                                for sc in script.scenes
+                            )
+                            if not has_any_media:
+                                log_fn("  [素材] 未找到高契合度外部素材，保留原生手绘动画分镜")
+                        elif not has_prebound:
+                            log_fn("  [素材] 当前题材未识别出需配图的外部实拍分镜，保留原生动画")
                 elif gh_repo is not None:
                     gh_owner, gh_repo_name = gh_repo
                     set_progress(
@@ -1038,18 +1063,37 @@ def build_explainer_router(
                         allow_auto_media=body.auto_source_media,
                         media_intents_out=planned_intents,
                     )
-                    if body.auto_source_media and planned_intents:
-                        step_cursor += 1
-                        set_progress({"stage": "media_cast", "current": step_cursor, "total": total_steps})
-                        log_fn(f"[AI] 为 {len(planned_intents)} 个视觉分镜检索并挑选外部素材...")
-                        script, _ = auto_cast_episode_media(
-                            target_id,
-                            script,
-                            planned_intents,
-                            output_root=out_dir,
-                            log_fn=log_fn,
+                    if body.auto_source_media:
+                        has_prebound = any(
+                            str((sc.props or {}).get("imageFile") or "").strip()
+                            or str((sc.props or {}).get("videoFile") or "").strip()
+                            for sc in script.scenes
                         )
-                        report = check_script(script)
+                        if not planned_intents and not has_prebound:
+                            planned_intents = plan_fallback_media_intents(
+                                script, max_scenes=2, log_fn=log_fn
+                            )
+                        if planned_intents:
+                            step_cursor += 1
+                            set_progress({"stage": "media_cast", "current": step_cursor, "total": total_steps})
+                            log_fn(f"[AI] 为 {len(planned_intents)} 个视觉分镜检索并挑选外部素材...")
+                            script, _ = auto_cast_episode_media(
+                                target_id,
+                                script,
+                                planned_intents,
+                                output_root=out_dir,
+                                log_fn=log_fn,
+                            )
+                            report = check_script(script)
+                            has_any_media = any(
+                                str((sc.props or {}).get("imageFile") or "").strip()
+                                or str((sc.props or {}).get("videoFile") or "").strip()
+                                for sc in script.scenes
+                            )
+                            if not has_any_media:
+                                log_fn("  [素材] 未找到高契合度外部素材，保留原生手绘动画分镜")
+                        elif not has_prebound:
+                            log_fn("  [素材] 当前题材未识别出需配图的外部实拍分镜，保留原生动画")
                 _atomic_write_json(script_path, script.model_dump())
                 update_meta(
                     {
@@ -1461,13 +1505,7 @@ def build_explainer_router(
             new_scenes = []
             for sc in script.scenes:
                 if sc.id == scene_id:
-                    next_props = dict(sc.props or {})
-                    next_props.update(patch)
-                    new_scenes.append(
-                        sc.model_copy(
-                            update={"component": "MediaShowcaseScene", "props": next_props}
-                        )
-                    )
+                    new_scenes.append(upgrade_scene_to_media_showcase(sc, patch))
                 else:
                     new_scenes.append(sc)
             updated_script = script.model_copy(update={"scenes": new_scenes})
@@ -1480,6 +1518,58 @@ def build_explainer_router(
             "media_casting": casting,
             "matched": matched,
             "reason": str((entry or {}).get("reason") or ""),
+        }
+
+    @router.post("/api/explainer/episodes/{episode_id}/media/auto-cast")
+    def auto_cast_episode_route(
+        episode_id: str,
+        body: AutoCastEpisodeRequest,
+    ) -> dict[str, Any]:
+        clean, script_path, script = _load_or_404(episode_id)
+        before_bound = {
+            sc.id: (
+                str((sc.props or {}).get("imageFile") or "").strip(),
+                str((sc.props or {}).get("videoFile") or "").strip(),
+            )
+            for sc in script.scenes
+        }
+        try:
+            intents = plan_fallback_media_intents(script, max_scenes=body.max_scenes)
+            updated_script, casting = auto_cast_episode_media(
+                clean,
+                script,
+                intents,
+                output_root=out_dir,
+                max_scenes=body.max_scenes,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except (httpx.HTTPError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            raise HTTPException(502, f"智能配素材失败：{exc}") from exc
+
+        matched_scenes = [
+            sc.id
+            for sc in updated_script.scenes
+            if (
+                str((sc.props or {}).get("imageFile") or "").strip(),
+                str((sc.props or {}).get("videoFile") or "").strip(),
+            )
+            != before_bound.get(sc.id)
+            and bool(
+                str((sc.props or {}).get("imageFile") or "").strip()
+                or str((sc.props or {}).get("videoFile") or "").strip()
+            )
+        ]
+        if matched_scenes:
+            _atomic_write_json(script_path, updated_script.model_dump())
+
+        return {
+            "episode": _build_episode_summary(script_path, updated_script, out_dir),
+            "script": updated_script.model_dump(),
+            "check": check_script(updated_script),
+            "media_casting": casting,
+            "matched_count": len(matched_scenes),
+            "matched_scenes": matched_scenes,
         }
 
     @router.post("/api/explainer/episodes/{episode_id}/check")

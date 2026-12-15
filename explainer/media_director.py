@@ -663,6 +663,261 @@ def cast_media_for_scene(
     return patch, entry
 
 
+def upgrade_scene_to_media_showcase(sc: SceneSpec, patch: dict[str, Any]) -> SceneSpec:
+    """Merge a media patch into `sc`, cleanly upgrading non-MediaShowcase scenes."""
+    if sc.component == "MediaShowcaseScene":
+        next_props = dict(sc.props or {})
+        next_props.update(patch)
+        return sc.model_copy(update={"props": next_props})
+
+    is_vid = bool(str(patch.get("videoFile") or "").strip())
+    bullets: list[str] = []
+    if str(sc.subtitle or "").strip():
+        bullets.append(str(sc.subtitle).strip()[:64])
+    for line in sc.lines[:3]:
+        txt = str(line.text or "").strip()
+        if txt and txt not in bullets:
+            bullets.append(txt[:58])
+        if len(bullets) >= 3:
+            break
+    if not bullets:
+        bullets = [sc.title or "关键技术画面拆解", "音画节奏同步对照解释"]
+
+    base_props: dict[str, Any] = {
+        "badge": "MOTION CAPTURE · 实景动态" if is_vid else "VISUAL EVIDENCE · 真实资料",
+        "imageFile": "",
+        "videoFile": "",
+        "browserUrl": str(patch.get("browserUrl") or "local://studio-media"),
+        "caption": str(patch.get("caption") or sc.title or "真实画面拆解"),
+        "sourceLabel": "",
+        "layout": "full" if is_vid else "split",
+        "kenBurns": not is_vid,
+        "trimStartSec": 0,
+        "trimEndSec": 0,
+        "videoDurationSec": 0,
+        "calloutTitle": sc.title or "核心画面拆解",
+        "calloutBody": (
+            str(sc.subtitle or "").strip()
+            or str(patch.get("caption") or "").strip()
+            or "结合真实论文页面与外部资料直观对照讲解。"
+        )[:110],
+        "focusRegion": {"x": 50, "y": 42, "scale": 1.15},
+        "fallbackBullets": bullets,
+    }
+    base_props.update(patch)
+    return sc.model_copy(update={"component": "MediaShowcaseScene", "props": base_props})
+
+
+_PAPER_TOKEN_RE = re.compile(
+    r"\b(Switch Transformers?|GShard|Mixtral|DeepSeek(?:-V[23]|-R1)?|FlashAttention|Attention Is All You Need|Transformer|RoPE|Rotary Position|LoRA|ResNet|Mamba|BERT|GPT-[234o]|Mixture of Experts|MoE)\b",
+    re.IGNORECASE,
+)
+_HARDWARE_HINTS = (
+    "gpu",
+    "算力",
+    "集群",
+    "显存",
+    "数据中心",
+    "芯片",
+    "服务器",
+    "带宽",
+    "硬件",
+    "吞吐",
+    "推理",
+    "flops",
+    "机房",
+    "超算",
+    "计算",
+)
+_PAPER_HINTS = ("论文", "演进", "历史", "提出", "发表", "arxiv")
+_STOP_ASCII = {
+    "token",
+    "tokens",
+    "model",
+    "models",
+    "top",
+    "step",
+    "json",
+    "props",
+    "pipeline",
+    "compare",
+    "intro",
+}
+
+
+def plan_fallback_media_intents(
+    script: ExplainerScript,
+    *,
+    max_scenes: int = 2,
+    llm_fn: Callable[[list[dict[str, str]]], tuple[str, str]] | None = None,
+    log_fn: Callable[[str], None] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Select 1~`max_scenes` candidate scenes needing real arXiv papers or external media."""
+    cap = max(1, min(4, int(max_scenes)))
+    candidates: list[SceneSpec] = []
+    for sc in script.scenes:
+        if sc.component == "TakeawaySheetScene":
+            continue
+        props = sc.props or {}
+        if str(props.get("imageFile") or "").strip() or str(props.get("videoFile") or "").strip():
+            continue
+        candidates.append(sc)
+
+    if not candidates:
+        return {}
+
+    if len(script.scenes) >= 4:
+        hook_id = script.scenes[0].id
+        non_hook = [sc for sc in candidates if sc.id != hook_id]
+        if non_hook:
+            candidates = non_hook
+
+    cand_ids = {sc.id for sc in candidates}
+
+    # 1. Try lightweight text LLM selection when available
+    try:
+        can_call_llm = llm_fn is not None or bool(llm_client.resolve_llm_config().get("ready"))
+        if can_call_llm:
+            scene_briefs = [
+                {
+                    "scene_id": sc.id,
+                    "chapter": sc.chapter,
+                    "title": sc.title,
+                    "subtitle": sc.subtitle,
+                    "component": sc.component,
+                    "text": " ".join(line.text for line in sc.lines[:3])[:180],
+                }
+                for sc in candidates
+            ]
+            messages = [
+                {
+                    "role": "system",
+                    "content": (
+                        "你是科普视频视觉采编导演。请从候选分镜中挑选最适合展示真实论文原页（arxiv_paper）"
+                        "或真实科技设备/科研实拍（search）的 1~"
+                        + str(cap)
+                        + " 个分镜。纯公式/口号幕不要勉强配图。仅输出严格 JSON："
+                        '{"intents": [{"scene_id": "s02", "mode": "arxiv_paper | search", '
+                        '"query": "2~5个英文检索词", "fallback_query": "备用英文词", '
+                        '"prefer_kind": "image | video | any"}]}。'
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"剧集标题：{script.title}\n"
+                        f"候选分镜：\n{json.dumps(scene_briefs, ensure_ascii=False)}"
+                    ),
+                },
+            ]
+            raw_reply, _ = (
+                llm_fn(messages)
+                if llm_fn is not None
+                else llm_client.complete_json(messages, max_tokens=600, timeout=30.0)
+            )
+            parsed = _extract_json_obj(raw_reply)
+            llm_intents: dict[str, dict[str, Any]] = {}
+            for item in parsed.get("intents") or []:
+                if not isinstance(item, dict):
+                    continue
+                sid = str(item.get("scene_id") or "").strip()
+                if sid not in cand_ids or sid in llm_intents:
+                    continue
+                mode = str(item.get("mode") or "search").strip().lower()
+                if mode not in ("search", "arxiv_paper"):
+                    mode = "search"
+                query = str(item.get("query") or "").strip()[:160]
+                if not query:
+                    continue
+                fb = str(item.get("fallback_query") or "").strip()[:160]
+                pk = str(item.get("prefer_kind") or "image").strip().lower()
+                if pk not in ("image", "video", "any"):
+                    pk = "image"
+                llm_intents[sid] = {
+                    "mode": mode,
+                    "query": query,
+                    "fallback_query": fb,
+                    "prefer_kind": pk,
+                    "url": "",
+                }
+                if len(llm_intents) >= cap:
+                    break
+            if llm_intents:
+                _emit(log_fn, f"  [采编策划] AI 为已有剧本选中 {len(llm_intents)} 幕匹配素材")
+                return llm_intents
+    except Exception as exc:
+        _emit(log_fn, f"  [采编策划回退] {exc}")
+
+    # 2. Deterministic rule-based fallback (works even offline / no LLM key)
+    rule_intents: dict[str, dict[str, Any]] = {}
+    for sc in candidates:
+        if len(rule_intents) >= cap:
+            break
+        props_text = json.dumps(sc.props or {}, ensure_ascii=False)
+        blob = " ".join(
+            [
+                sc.chapter or "",
+                sc.title or "",
+                sc.subtitle or "",
+                " ".join(line.text for line in sc.lines[:4]),
+                props_text[:400],
+            ]
+        )
+        blob_low = blob.lower()
+        paper_hits: list[str] = []
+        for match in _PAPER_TOKEN_RE.finditer(blob):
+            tok = match.group(1)
+            if tok.lower() not in {t.lower() for t in paper_hits}:
+                paper_hits.append(tok)
+
+        if paper_hits or any(k in blob_low for k in _PAPER_HINTS):
+            # Prefer specific milestone names over generic acronyms like "MoE" when searching arXiv
+            specific = [t for t in paper_hits if len(t) >= 5 and t.lower() != "gshard"] or paper_hits
+            q = " ".join(specific[:2]).strip()
+            if not q:
+                ascii_terms = [
+                    t
+                    for t in re.findall(r"[A-Za-z][A-Za-z0-9-]{2,}", script.title + " " + sc.title)
+                    if t.lower() not in _STOP_ASCII
+                ]
+                q = " ".join(ascii_terms[:3]) or "transformer neural network"
+            rule_intents[sc.id] = {
+                "mode": "arxiv_paper",
+                "query": q,
+                "fallback_query": "neural network architecture diagram",
+                "prefer_kind": "image",
+                "url": "",
+            }
+            continue
+
+        if any(k in blob_low for k in _HARDWARE_HINTS):
+            rule_intents[sc.id] = {
+                "mode": "search",
+                "query": "supercomputer gpu cluster server",
+                "fallback_query": "data center server hardware",
+                "prefer_kind": "any",
+                "url": "",
+            }
+
+    if not rule_intents and candidates:
+        sc0 = candidates[0]
+        ascii_terms = [
+            t
+            for t in re.findall(r"[A-Za-z][A-Za-z0-9-]{2,}", script.title + " " + sc0.title)
+            if t.lower() not in _STOP_ASCII
+        ]
+        if ascii_terms:
+            rule_intents[sc0.id] = {
+                "mode": "arxiv_paper",
+                "query": " ".join(ascii_terms[:3]),
+                "fallback_query": "artificial intelligence neural network",
+                "prefer_kind": "image",
+                "url": "",
+            }
+
+    return rule_intents
+
+
 def auto_cast_episode_media(
     episode_id: str,
     script: ExplainerScript,
@@ -698,11 +953,16 @@ def auto_cast_episode_media(
                 log_fn=log_fn,
             )
             if patch and entry:
-                props.update(patch)
+                upgraded = upgrade_scene_to_media_showcase(sc, patch)
                 casting[sc.id] = entry
                 casted += 1
-                _emit(log_fn, f"    ✓ 已配入：{props.get('videoFile') or props.get('imageFile')} ({entry.get('reason', '')})")
-            new_scenes.append(sc.model_copy(update={"props": props}))
+                _emit(
+                    log_fn,
+                    f"    ✓ 已配入：{upgraded.props.get('videoFile') or upgraded.props.get('imageFile')} ({entry.get('reason', '')})",
+                )
+                new_scenes.append(upgraded)
+            else:
+                new_scenes.append(sc)
         else:
             new_scenes.append(sc)
 
@@ -751,11 +1011,7 @@ def apply_casting_candidate(
     for sc in script.scenes:
         if sc.id == scene_id:
             found = True
-            next_props = dict(sc.props or {})
-            next_props.update(patch)
-            new_scenes.append(
-                sc.model_copy(update={"component": "MediaShowcaseScene", "props": next_props})
-            )
+            new_scenes.append(upgrade_scene_to_media_showcase(sc, patch))
         else:
             new_scenes.append(sc)
     if not found:

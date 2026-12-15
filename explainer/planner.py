@@ -526,6 +526,8 @@ def _clean_sfx(name: Any) -> str | None:
 
 def _extract_clean_media_intent(raw_sc: dict[str, Any]) -> dict[str, Any] | None:
     raw = raw_sc.get("media_intent")
+    if not isinstance(raw, dict) and isinstance(raw_sc.get("props"), dict):
+        raw = raw_sc["props"].get("media_intent")
     if not isinstance(raw, dict):
         return None
     mode = str(raw.get("mode") or "search").strip().lower()
@@ -676,7 +678,14 @@ def _sanitize_script_payload(
         intent = _extract_clean_media_intent(raw_sc)
         if intent is not None and extracted_intents is not None:
             extracted_intents[sid] = intent
-        props = _repair_scene_props(comp, raw_sc.get("props"))
+        raw_props = (
+            dict(raw_sc["props"])
+            if isinstance(raw_sc.get("props"), dict)
+            else raw_sc.get("props")
+        )
+        if isinstance(raw_props, dict):
+            raw_props.pop("media_intent", None)
+        props = _repair_scene_props(comp, raw_props)
 
         raw_lines = raw_sc.get("lines")
         if not isinstance(raw_lines, list) or not raw_lines:
@@ -864,11 +873,30 @@ def _build_system_prompt(
         )
     if allow_auto_media:
         media_guidance += (
-            "\n\n智能外部素材检索能力：对于适合展示真实论文页面、官网文档、硬件实拍或科研模拟视频的 1~3 个视觉关键幕，"
-            "可使用 `MediaShowcaseScene`（保持 `props.imageFile` 和 `props.videoFile` 为 `\"\"`，并同时填写高质量的 `props.fallbackBullets` 以防无匹配图），"
-            "同时在该分镜对象上附加 `" + '"media_intent": {"mode": "search | arxiv_paper | web_screenshot | web_scroll", "query": "2~5个英文检索词", "fallback_query": "备用英文词", "prefer_kind": "image | video | any", "url": "可选显式公网URL"}' + "`。"
-            "对于纯数学推导、概率分布或算法步骤对比幕，请继续使用原生手绘/图表动画组件，切勿强行配无关照片。"
+            "\n\n智能外部素材检索能力（重要）："
+            + (
+                f"本片共 {scene_count} 幕，请**务必在视觉合适处安排 1~2 幕**（不要放在片尾 `TakeawaySheetScene`）使用 `MediaShowcaseScene` 配真实外部画面"
+                if scene_count >= 4
+                else "若题材适合真实画面，请安排 1 幕 `MediaShowcaseScene` 配外部画面"
+            )
+            + "（保持 `props.imageFile` 和 `props.videoFile` 为 `\"\"`，并填写 2~3 条 `props.fallbackBullets` 以防回退），"
+            "同时在该分镜 JSON 对象上附加 `\"media_intent\"`：\n"
+            "  - 若分镜涉及历史里程碑、经典模型或原始论文（如 Switch Transformer / GShard / Attention / RoPE / FlashAttention / ResNet 等），优先设置 `"
+            '"media_intent": {"mode": "arxiv_paper", "query": "英文论文标题或核心术语", "fallback_query": "通用英文视觉词", "prefer_kind": "image"}`'
+            "；\n"
+            "  - 若分镜涉及芯片、GPU 集群、算力数据中心、实验室或真实设备/科学现象，设置 `"
+            '"media_intent": {"mode": "search", "query": "2~4个具体英文实拍检索词", "fallback_query": "备用英文词", "prefer_kind": "image | video | any"}`'
+            "；\n"
+            "  - 若提示词给出了明确的公开网页链接需要展示截图或滚动录屏，设置 `"
+            '"media_intent": {"mode": "web_screenshot | web_scroll", "query": "页面主题词", "url": "https://...", "prefer_kind": "any"}`'
+            "。\n"
+            "对于纯公式推导、权重分布图或原理对照幕，仍使用手绘图表组件，避免全片堆砌无关图片。"
         )
+    intent_schema_hint = (
+        '\n      "media_intent": {"mode": "arxiv_paper | search", "query": "可选，仅当使用 MediaShowcaseScene 需自动找图/论文时填写", "fallback_query": "备用英文词", "prefer_kind": "image | video | any"},'
+        if allow_auto_media
+        else ""
+    )
     return f"""你是顶级「AI / 计算机原理 / 技术史」不露脸科普动画导演，负责把用户的主题提示词编排成一套【暖白手记风 · 1080p】Audio-First 分镜剧本 JSON（仅输出严格 JSON 对象，不要任何多余解释）。
 
 美学与叙事节奏准则：
@@ -900,7 +928,7 @@ def _build_system_prompt(
       "subtitle": "一句话副标题",
       "transition_sfx": "page_turn 或 null",
       "lead_in": 0.12,
-      "tail_out": 0.26,
+      "tail_out": 0.26,{intent_schema_hint}
       "props": {{ ... 严格符合对应组件字段并贴合本集主题 ... }},
       "lines": [
         {{

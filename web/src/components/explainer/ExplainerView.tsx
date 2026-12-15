@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ExternalLink,
   Image as ImageIcon,
+  Loader2,
   MoreHorizontal,
   Play,
   Plus,
@@ -9,6 +10,7 @@ import {
   Save,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Trash2,
   Upload,
   Volume2,
@@ -57,6 +59,7 @@ export function ExplainerView() {
   const [expandedScenes, setExpandedScenes] = useState<Set<string>>(new Set());
   const [moreOpen, setMoreOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [autoCasting, setAutoCasting] = useState(false);
   const [mediaPickerSceneId, setMediaPickerSceneId] = useState<string | null>(null);
   const [mediaCountOverride, setMediaCountOverride] = useState<number | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -154,6 +157,30 @@ export function ExplainerView() {
       );
     } catch (err) {
       notice(err instanceof Error ? err.message : "启动渲染任务失败");
+    }
+  };
+
+  const handleAutoCastEpisode = async () => {
+    if (!explainerCurrentId || !explainerScript || autoCasting) return;
+    setAutoCasting(true);
+    try {
+      if (explainerDirty) await saveExplainerScript(false);
+      const res = await explainerApi<{ matched_count?: number }>(
+        `episodes/${encodeURIComponent(explainerCurrentId)}/media/auto-cast`,
+        { method: "POST", body: { max_scenes: 2 } },
+      );
+      await selectExplainerEpisode(explainerCurrentId);
+      setMediaCountOverride(null);
+      const count = Number(res?.matched_count || 0);
+      notice(
+        count > 0
+          ? `已为 ${count} 幕自动配入真实素材（可在分镜条切换备选或重搜）`
+          : "未找到高契合度外部素材，可在素材库手动搜索或截图",
+      );
+    } catch (err) {
+      notice(err instanceof Error ? err.message : "AI 自动配素材失败");
+    } finally {
+      setAutoCasting(false);
     }
   };
 
@@ -445,19 +472,37 @@ export function ExplainerView() {
           {/* Balanced Hero-Stage 2-Column Workspace */}
           <div className="grid grid-cols-1 gap-6 pb-8 lg:grid-cols-[minmax(0,1fr)_minmax(360px,44%)] xl:grid-cols-[minmax(0,1fr)_minmax(440px,48%)] lg:items-start">
             <div className="min-w-0 space-y-3">
-              <SegmentedControl<ExplainerSubtab>
-                value={explainerSubtab}
-                onChange={setExplainerSubtab}
-                ariaLabel="科普剧本工作区切换"
-                options={[
-                  { value: "outline", label: "剧本" },
-                  {
-                    value: "media",
-                    label: mediaCount > 0 ? `素材库 (${mediaCount})` : "素材库",
-                  },
-                  { value: "voice", label: "音色与封面" },
-                ]}
-              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <SegmentedControl<ExplainerSubtab>
+                  value={explainerSubtab}
+                  onChange={setExplainerSubtab}
+                  ariaLabel="科普剧本工作区切换"
+                  options={[
+                    { value: "outline", label: "剧本" },
+                    {
+                      value: "media",
+                      label: mediaCount > 0 ? `素材库 (${mediaCount})` : "素材库",
+                    },
+                    { value: "voice", label: "音色与封面" },
+                  ]}
+                />
+
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  pill
+                  disabled={autoCasting}
+                  onClick={() => void handleAutoCastEpisode()}
+                  title="AI 自动识别适合配真实论文或实景图的分镜，并智能选片配入"
+                >
+                  {autoCasting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-text)]" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                  )}
+                  {autoCasting ? "AI 匹配中…" : "AI 一键配素材"}
+                </Button>
+              </div>
 
               {explainerSubtab === "outline" ? (
                 <ExplainerOutline

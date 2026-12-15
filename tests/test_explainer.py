@@ -2762,6 +2762,233 @@ class ExplainerMediaAssetsTests(unittest.TestCase):
                 1,
             )
 
+    def test_fallback_media_planner_upgrade_and_auto_cast_route(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from explainer.media_assets import ingest_uploaded_media
+        from explainer.media_director import (
+            auto_cast_episode_media,
+            plan_fallback_media_intents,
+        )
+        from explainer.planner import _extract_clean_media_intent
+        from explainer.schema import ExplainerScript, LineSpec, SceneSpec
+        from local_editor import create_app
+
+        # 1. _extract_clean_media_intent accepts media_intent nested inside props
+        nested_intent = _extract_clean_media_intent(
+            {
+                "id": "s01",
+                "props": {
+                    "heading": "Demo",
+                    "media_intent": {
+                        "mode": "arxiv_paper",
+                        "query": "Switch Transformer",
+                        "prefer_kind": "image",
+                    },
+                },
+            }
+        )
+        self.assertIsNotNone(nested_intent)
+        self.assertEqual(nested_intent["mode"], "arxiv_paper")
+        self.assertEqual(nested_intent["query"], "Switch Transformer")
+
+        # 2. Fallback intent planning (both deterministic rule fallback and LLM path)
+        moe_script = ExplainerScript(
+            episode_id="ep99-moe",
+            episode_number="99",
+            series_title="AI 黑盒手记",
+            title="MoE 混合专家拆解",
+            cover_headline="MoE 开关魔术",
+            cover_highlight="开关",
+            scenes=[
+                SceneSpec(
+                    id="s01_hook",
+                    component="ChatBugScene",
+                    chapter="01 · 开场",
+                    title="万亿参数之谜",
+                    props={"codeLines": ["total = 1.8e12"]},
+                    lines=[LineSpec(id="l1", text="每次推理只激活一小部分参数。")],
+                ),
+                SceneSpec(
+                    id="s02_history",
+                    component="AlgoStepBoardScene",
+                    chapter="02 · 演进",
+                    title="从 Shazeer 到 Switch Transformer",
+                    props={
+                        "steps": [
+                            {"cue": "step_1", "tag": "2021", "title": "Switch Transformer", "detail": "Top-1 稀疏路由"}
+                        ]
+                    },
+                    lines=[LineSpec(id="l2", text="二零二一年 Switch Transformer 将参数推向万亿级别。")],
+                ),
+                SceneSpec(
+                    id="s03_hw",
+                    component="CompareMatrixScene",
+                    chapter="03 · 算力权衡",
+                    title="GPU 集群与显存带宽挑战",
+                    props={
+                        "rows": [
+                            {"cue": "row_1", "dimension": "显存", "left": "需全量常驻", "right": "更省内存", "winner": "right"}
+                        ]
+                    },
+                    lines=[LineSpec(id="l3", text="虽然算力省了，但分布式 GPU 集群通信开销不容忽视。")],
+                ),
+                SceneSpec(
+                    id="s04_bound",
+                    component="MediaShowcaseScene",
+                    chapter="04 · 已配图",
+                    title="已绑定截图",
+                    props={"imageFile": "explainer/ep99-moe/media/existing.png"},
+                    lines=[LineSpec(id="l4", text="这张图已经绑定过了。")],
+                ),
+                SceneSpec(
+                    id="s05_takeaway",
+                    component="TakeawaySheetScene",
+                    chapter="05 · 总结",
+                    title="结论收束",
+                    props={"cards": [{"cue": "takeaway_1", "title": "稀疏激活", "body": "兼顾容量与效率"}]},
+                    lines=[LineSpec(id="l5", text="稀疏路由让模型容量与算力解耦。")],
+                ),
+            ],
+        )
+
+        with mock.patch("explainer.media_director.llm_client.resolve_llm_config", return_value={"ready": False}):
+            rule_intents = plan_fallback_media_intents(moe_script, max_scenes=2)
+        self.assertEqual(list(rule_intents.keys()), ["s02_history", "s03_hw"])
+        self.assertEqual(rule_intents["s02_history"]["mode"], "arxiv_paper")
+        self.assertIn("Switch Transformer", rule_intents["s02_history"]["query"])
+        self.assertEqual(rule_intents["s03_hw"]["mode"], "search")
+
+        # LLM path validates candidate scene IDs & rejects hook / takeaway / already bound
+        llm_intents = plan_fallback_media_intents(
+            moe_script,
+            max_scenes=2,
+            llm_fn=lambda msgs: (
+                json.dumps(
+                    {
+                        "intents": [
+                            {"scene_id": "s05_takeaway", "mode": "search", "query": "ignored"},
+                            {"scene_id": "s04_bound", "mode": "search", "query": "ignored"},
+                            {"scene_id": "s02_history", "mode": "arxiv_paper", "query": "Switch Transformers scaling"},
+                        ]
+                    }
+                ),
+                "mock-llm",
+            ),
+        )
+        self.assertEqual(list(llm_intents.keys()), ["s02_history"])
+        self.assertEqual(llm_intents["s02_history"]["query"], "Switch Transformers scaling")
+
+        # 3. auto_cast_episode_media cleanly upgrades non-MediaShowcaseScene and passes check_script
+        png_bytes = self._make_png_bytes(800, 450)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch(
+                "explainer.media_director.cast_media_for_scene",
+                side_effect=lambda ep, sc, plan, **kw: (
+                    (
+                        {
+                            "imageFile": f"explainer/{ep}/media/{sc.id}.png",
+                            "videoFile": "",
+                            "layout": "split",
+                            "caption": sc.title,
+                            "sourceLabel": "arXiv.org",
+                        },
+                        {
+                            "scene_id": sc.id,
+                            "mode": plan["mode"],
+                            "query": plan["query"],
+                            "reason": "arXiv 论文实拍截图",
+                            "selected_index": 0,
+                            "candidates": [{"id": "c1", "source": "web_screenshot", "kind": "image", "title": sc.title, "studio_rel": f"explainer/{ep}/media/{sc.id}.png"}],
+                        },
+                    )
+                    if sc.id == "s02_history"
+                    else ({}, None)
+                ),
+            ),
+        ):
+            upgraded_script, _ = auto_cast_episode_media(
+                "ep99-moe",
+                moe_script,
+                {"s02_history": {"mode": "arxiv_paper", "query": "Switch Transformer"}},
+                output_root=Path(tmp),
+            )
+            s02 = upgraded_script.scenes[1]
+            self.assertEqual(s02.component, "MediaShowcaseScene")
+            self.assertEqual(s02.props["imageFile"], "explainer/ep99-moe/media/s02_history.png")
+            self.assertNotIn("steps", s02.props)
+            self.assertTrue(s02.props.get("fallbackBullets"))
+            chk = check_script(upgraded_script)
+            self.assertTrue(chk["ok"], chk["errors"])
+
+        # 4. POST /api/explainer/episodes/{id}/media/auto-cast route
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            news_root = tmp_root / "news"
+            ep_dir = tmp_root / "episodes"
+            out_dir = tmp_root / "explainer_out"
+            ep_dir.mkdir(parents=True)
+            out_dir.mkdir(parents=True)
+            (ep_dir / "ep99_moe.json").write_text(
+                json.dumps(moe_script.model_dump(), ensure_ascii=False),
+                encoding="utf-8",
+            )
+            saved_asset = ingest_uploaded_media(
+                "ep99-moe",
+                "switch_paper.png",
+                png_bytes,
+                title="Switch Transformer Paper",
+                output_root=out_dir,
+            )
+
+            client = TestClient(
+                create_app(
+                    news_root,
+                    explainer_episodes_dir=ep_dir,
+                    explainer_output_dir=out_dir,
+                )
+            )
+            with (
+                mock.patch("explainer.media_director.llm_client.resolve_llm_config", return_value={"ready": False}),
+                mock.patch(
+                    "explainer.media_director.cast_media_for_scene",
+                    side_effect=lambda ep, sc, plan, **kw: (
+                        (
+                            {
+                                "imageFile": saved_asset["studio_rel"],
+                                "videoFile": "",
+                                "layout": "split",
+                                "caption": "Switch Transformer",
+                                "sourceLabel": "arXiv.org",
+                            },
+                            {
+                                "scene_id": sc.id,
+                                "mode": plan["mode"],
+                                "query": plan["query"],
+                                "reason": "匹配论文原页截图",
+                                "selected_index": 0,
+                                "candidates": [{"id": "c1", "source": "web_screenshot", "kind": "image", "title": "Switch Transformer", "studio_rel": saved_asset["studio_rel"]}],
+                            },
+                        )
+                        if sc.id == "s02_history"
+                        else ({}, None)
+                    ),
+                ),
+            ):
+                res = client.post(
+                    "/api/explainer/episodes/ep99-moe/media/auto-cast",
+                    headers={"X-Editor": "studio"},
+                    json={"max_scenes": 2},
+                )
+            self.assertEqual(res.status_code, 200, res.text)
+            payload = res.json()
+            self.assertEqual(payload["matched_count"], 1)
+            self.assertEqual(payload["matched_scenes"], ["s02_history"])
+            self.assertEqual(payload["script"]["scenes"][1]["component"], "MediaShowcaseScene")
+            self.assertEqual(payload["script"]["scenes"][1]["props"]["imageFile"], saved_asset["studio_rel"])
+            self.assertTrue(payload["check"]["ok"], payload["check"]["errors"])
+
 
 if __name__ == "__main__":
     unittest.main()
