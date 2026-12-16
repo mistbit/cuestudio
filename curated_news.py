@@ -708,15 +708,16 @@ def curate_stories(
                 picked_rows = None
 
         if picked_rows is None:
-            max_tokens = max(2600, llm_cfg["max_tokens"])
-            messages = [
+            cur_max_tokens = max(2600, llm_cfg["max_tokens"])
+            base_messages = [
                 {"role": "system", "content": prompt},
                 {"role": "user", "content": json.dumps(payload_items, ensure_ascii=False)},
             ]
+            messages = list(base_messages)
             for attempt in range(2):
                 raw_text, _ = complete_json(
                     messages,
-                    max_tokens=max_tokens,
+                    max_tokens=cur_max_tokens,
                     timeout=60,
                     max_retries=2,
                     openai_cls=OpenAI,
@@ -755,15 +756,18 @@ def curate_stories(
                 except (TypeError, KeyError, ValueError) as exc:
                     if attempt:
                         raise ValueError(f"{ch.label_zh}自动编审结果格式无效：{exc}") from exc
-                    messages.extend(
-                        [
-                            {"role": "assistant", "content": raw or "{}"},
+                    cur_max_tokens = min(16384, max(cur_max_tokens * 2, 8192))
+                    if raw:
+                        messages = [
+                            *base_messages,
+                            {"role": "assistant", "content": raw},
                             {
                                 "role": "user",
                                 "content": f"请修正 JSON，严格使用给定候选 id 且不重复。错误：{exc}",
                             },
                         ]
-                    )
+                    else:
+                        messages = list(base_messages)
 
     if picked_rows is None:
         picked_rows = _fallback_curate(ch, candidates, desired)

@@ -106,6 +106,139 @@ def _sanitize(text: str, max_len: int = 240) -> str:
 
 _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 
+_DEFAULT_THINKING_MODEL_MARKERS = (
+    "deepseek-flash",
+    "deepseek-v4",
+    "deepseek-v3.2",
+    "qwen3",
+    "glm-4.5",
+    "kimi-k2-thinking",
+)
+
+
+def _prefers_explicit_thinking_disabled(model: str) -> bool:
+    """Return True for OpenAI-compatible models that enable thinking by default unless disabled."""
+    m = (model or "").strip().lower()
+    if not m or "reasoner" in m or m == "deepseek-chat":
+        return False
+    return any(marker in m for marker in _DEFAULT_THINKING_MODEL_MARKERS)
+
+
+def _openai_create_with_fallback(client: Any, kwargs: dict[str, Any]) -> Any:
+    """Call OpenAI-compatible chat.completions.create with automatic parameter fallback."""
+    req = dict(kwargs)
+    reply = None
+    for _ in range(5):
+        try:
+            reply = client.chat.completions.create(**req)
+            break
+        except BadRequestError as exc:
+            err_low = str(exc).lower()
+            if "reasoning_effort" in req and (
+                "reasoning" in err_low
+                or (
+                    "max_completion_tokens" not in err_low
+                    and "response_format" not in err_low
+                    and "json_object" not in err_low
+                    and "thinking" not in err_low
+                )
+            ):
+                req.pop("reasoning_effort", None)
+                continue
+            if "extra_body" in req and any(
+                k in err_low for k in ("thinking", "extra", "unknown", "unrecognized")
+            ):
+                req.pop("extra_body", None)
+                continue
+            if "max_tokens" in req and "max_completion_tokens" in err_low:
+                req["max_completion_tokens"] = req.pop("max_tokens")
+                continue
+            if "response_format" in req and any(
+                k in err_low for k in ("response_format", "json_object", "json mode")
+            ):
+                req.pop("response_format", None)
+                continue
+            raise
+    if reply is None:
+        raise LLMError("OpenAI 兼容接口未返回有效响应")
+    return reply, req
+
+
+def _extract_openai_reply_meta(reply: Any) -> tuple[str, str, bool]:
+    """Return (content, finish_reason_lower, has_reasoning_tokens)."""
+    choice = reply.choices[0]
+    msg = choice.message
+    content = getattr(msg, "content", None) or ""
+    finish_reason = str(getattr(choice, "finish_reason", "") or "").lower()
+    usage = getattr(reply, "usage", None)
+    details = getattr(usage, "completion_tokens_details", None) if usage else None
+    reasoning_tokens = getattr(details, "reasoning_tokens", None) if details else None
+    has_reasoning = bool(getattr(msg, "reasoning_content", None)) or bool(reasoning_tokens)
+    return content, finish_reason, has_reasoning
+
+
+def _openai_complete_with_recovery(
+    client: Any,
+    kwargs: dict[str, Any],
+    *,
+    effort: str,
+    max_tokens: int,
+    model: str,
+) -> str:
+    """Execute OpenAI-compatible completion and recover if thinking exhausts max_tokens."""
+    reply, effective_req = _openai_create_with_fallback(client, kwargs)
+    content, finish_reason, has_reasoning = _extract_openai_reply_meta(reply)
+    if content.strip():
+        return content
+
+    if finish_reason != "length" and not has_reasoning:
+        return content
+
+    # Recovery 1: when reasoning_effort is off, explicitly disable thinking if not yet tried.
+    if effort == "off":
+        tried_thinking_body = isinstance(kwargs.get("extra_body"), dict) and "thinking" in kwargs["extra_body"]
+        tried_reasoning_none = kwargs.get("reasoning_effort") == "none"
+        disable_candidates: list[dict[str, Any]] = []
+        if not tried_thinking_body:
+            c1 = dict(effective_req)
+            c1.pop("reasoning_effort", None)
+            c1["extra_body"] = {"thinking": {"type": "disabled"}}
+            disable_candidates.append(c1)
+        if not tried_reasoning_none:
+            c2 = dict(effective_req)
+            c2.pop("extra_body", None)
+            c2["reasoning_effort"] = "none"
+            disable_candidates.append(c2)
+
+        for cand in disable_candidates:
+            try:
+                reply2 = client.chat.completions.create(**cand)
+            except BadRequestError:
+                continue
+            content, finish_reason, has_reasoning = _extract_openai_reply_meta(reply2)
+            if content.strip():
+                return content
+
+    # Recovery 2: expand token budget once so thinking + JSON output both fit.
+    limit_key = "max_completion_tokens" if "max_completion_tokens" in effective_req else "max_tokens"
+    cur_limit = int(effective_req.get(limit_key) or max_tokens)
+    boosted = min(16384, max(cur_limit * 2, cur_limit + 4096))
+    if boosted > cur_limit and finish_reason == "length":
+        boost_req = dict(effective_req)
+        boost_req[limit_key] = boosted
+        reply3, effective_req = _openai_create_with_fallback(client, boost_req)
+        content, finish_reason, has_reasoning = _extract_openai_reply_meta(reply3)
+        if content.strip():
+            return content
+        cur_limit = int(effective_req.get(limit_key) or boosted)
+
+    if finish_reason == "length":
+        raise LLMError(
+            f"模型「{model}」思考链耗尽了输出上限（max_tokens={cur_limit}），未输出正文 JSON；"
+            "请在「设置与环境 → 模型与语音」调大单次输出上限或关闭推理深度后重试。"
+        )
+    return content
+
 
 def is_local_endpoint(url: str) -> bool:
     try:
@@ -316,41 +449,21 @@ def complete_json(
         }
         if effort in ("low", "medium", "high"):
             kwargs["reasoning_effort"] = effort
+        elif effort == "off" and _prefers_explicit_thinking_disabled(model):
+            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
         with cls(
             api_key=req_key,
             base_url=base_url,
             timeout=timeout,
             max_retries=max_retries,
         ) as client:
-            reply = None
-            for _ in range(4):
-                try:
-                    reply = client.chat.completions.create(**kwargs)
-                    break
-                except BadRequestError as exc:
-                    err_low = str(exc).lower()
-                    if "reasoning_effort" in kwargs and (
-                        "reasoning" in err_low
-                        or (
-                            "max_completion_tokens" not in err_low
-                            and "response_format" not in err_low
-                            and "json_object" not in err_low
-                        )
-                    ):
-                        kwargs.pop("reasoning_effort", None)
-                        continue
-                    if "max_tokens" in kwargs and "max_completion_tokens" in err_low:
-                        kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
-                        continue
-                    if "response_format" in kwargs and any(
-                        k in err_low for k in ("response_format", "json_object", "json mode")
-                    ):
-                        kwargs.pop("response_format", None)
-                        continue
-                    raise
-            if reply is None:
-                raise LLMError("OpenAI 兼容接口未返回有效响应")
-        content = reply.choices[0].message.content or ""
+            content = _openai_complete_with_recovery(
+                client,
+                kwargs,
+                effort=effort,
+                max_tokens=max_tokens,
+                model=model,
+            )
         return content, model
 
     if provider == "anthropic":
@@ -469,6 +582,51 @@ def complete_json(
     )
     if not text.strip() and finish_reason in ("SAFETY", "RECITATION", "PROHIBITED_CONTENT"):
         raise LLMError(f"Gemini 未返回有效内容（finishReason={finish_reason}）")
+    if not text.strip() and finish_reason == "MAX_TOKENS":
+        boosted = min(16384, max(int(gen_cfg["maxOutputTokens"]) * 2, int(gen_cfg["maxOutputTokens"]) + 4096))
+        retry_gen = dict(gen_cfg)
+        retry_gen["maxOutputTokens"] = boosted
+        if effort == "off":
+            retry_gen["thinkingConfig"] = {"thinkingBudget": 0}
+        retry_payload = dict(payload, generationConfig=retry_gen)
+        with httpx.Client(timeout=timeout) as client:
+            res2 = _post_with_retry(
+                client,
+                url,
+                json_payload=retry_payload,
+                headers=headers,
+                max_retries=max_retries,
+                label="Gemini",
+            )
+            if res2.status_code == 400 and "thinkingConfig" in retry_gen:
+                retry_gen.pop("thinkingConfig", None)
+                res2 = _post_with_retry(
+                    client,
+                    url,
+                    json_payload=dict(payload, generationConfig=retry_gen),
+                    headers=headers,
+                    max_retries=max_retries,
+                    label="Gemini",
+                )
+        if res2.status_code < 400:
+            try:
+                data2 = res2.json()
+                cands2 = data2.get("candidates") or []
+                if cands2:
+                    parts2 = (cands2[0].get("content") or {}).get("parts") or []
+                    text2 = "".join(
+                        str(p.get("text") or "")
+                        for p in parts2
+                        if isinstance(p, dict) and not p.get("thought")
+                    )
+                    if text2.strip():
+                        return text2, model
+            except ValueError:
+                pass
+        raise LLMError(
+            f"模型「{model}」思考链耗尽了输出上限（maxOutputTokens={boosted}），未返回正文 JSON；"
+            "请在「设置与环境 → 模型与语音」调大单次输出上限后重试。"
+        )
     return text, model
 
 
@@ -526,41 +684,22 @@ def complete_vision_json(
         }
         if effort in ("low", "medium", "high"):
             kwargs["reasoning_effort"] = effort
+        elif effort == "off" and _prefers_explicit_thinking_disabled(model):
+            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
         with cls(
             api_key=req_key,
             base_url=base_url,
             timeout=timeout,
             max_retries=max_retries,
         ) as client:
-            reply = None
-            for _ in range(4):
-                try:
-                    reply = client.chat.completions.create(**kwargs)
-                    break
-                except BadRequestError as exc:
-                    err_low = str(exc).lower()
-                    if "reasoning_effort" in kwargs and (
-                        "reasoning" in err_low
-                        or (
-                            "max_completion_tokens" not in err_low
-                            and "response_format" not in err_low
-                            and "json_object" not in err_low
-                        )
-                    ):
-                        kwargs.pop("reasoning_effort", None)
-                        continue
-                    if "max_tokens" in kwargs and "max_completion_tokens" in err_low:
-                        kwargs["max_completion_tokens"] = kwargs.pop("max_tokens")
-                        continue
-                    if "response_format" in kwargs and any(
-                        k in err_low for k in ("response_format", "json_object", "json mode")
-                    ):
-                        kwargs.pop("response_format", None)
-                        continue
-                    raise
-            if reply is None:
-                raise LLMError("OpenAI 兼容视觉接口未返回有效响应")
-        return (reply.choices[0].message.content or ""), model
+            content = _openai_complete_with_recovery(
+                client,
+                kwargs,
+                effort=effort,
+                max_tokens=max_tokens,
+                model=model,
+            )
+        return content, model
 
     if provider == "anthropic":
         payload: dict[str, Any] = {

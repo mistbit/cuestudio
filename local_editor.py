@@ -86,6 +86,12 @@ from hexmedia import (
     zh_ref_text,
     zh_tts_spec,
 )
+from hexnews import (
+    EN_SPOKEN_MAX_CHARS,
+    EN_TITLE_MAX_CHARS,
+    ZH_SPOKEN_HARD_MAX,
+    ZH_TITLE_MAX_CHARS,
+)
 from job_progress import report
 from llm_client import LLM_PRESETS, resolve_llm_config
 from maintenance import cleanup_storage, disk_summary, resolve_cache_dir
@@ -1420,8 +1426,8 @@ def create_app(
         text = body.text.strip()
         if not text:
             raise HTTPException(422, "口播稿不能为空")
-        max_text = 400 if target_lang == "en" else 92
-        max_title = 100 if target_lang == "en" else 38
+        max_text = EN_SPOKEN_MAX_CHARS if target_lang == "en" else ZH_SPOKEN_HARD_MAX
+        max_title = EN_TITLE_MAX_CHARS if target_lang == "en" else ZH_TITLE_MAX_CHARS
         if len(text) > max_text:
             raise HTTPException(422, f"口播稿不能超过 {max_text} 字符")
         if body.title is not None and len(body.title.strip()) > max_title:

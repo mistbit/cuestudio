@@ -237,6 +237,308 @@ class OpenSourceConfigTests(unittest.TestCase):
             self.assertEqual(len(probe["models"]), 1)
             self.assertEqual(probe["models"][0]["id"], "gemini-2.5-flash")
 
+    def test_thinking_budget_guard_recovery_and_explain(self):
+        import pipeline_tasks
+
+        # 1. Default-thinking model (deepseek-flash) proactively disables thinking when effort=off.
+        seen_flash: list[dict] = []
+
+        class FlashClient:
+            def __init__(self, **kw):
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def _create(self, **kw):
+                seen_flash.append(kw)
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            finish_reason="stop",
+                            message=SimpleNamespace(content='{"items":[{"id":"1"}]}'),
+                        )
+                    ]
+                )
+
+        with patch.dict(
+            os.environ,
+            {
+                "LLM_PROVIDER": "openai",
+                "LLM_BASE_URL": "https://api.deepseek.com",
+                "LLM_API_KEY": "sk-test",
+                "LLM_MODEL": "deepseek-flash",
+                "LLM_REASONING_EFFORT": "off",
+            },
+            clear=True,
+        ):
+            text, _ = llm_client.complete_json(
+                [{"role": "user", "content": "hi"}],
+                max_tokens=4096,
+                openai_cls=FlashClient,
+            )
+            self.assertEqual(text, '{"items":[{"id":"1"}]}')
+            self.assertEqual(len(seen_flash), 1)
+            self.assertEqual(seen_flash[0].get("extra_body"), {"thinking": {"type": "disabled"}})
+            self.assertNotIn("reasoning_effort", seen_flash[0])
+
+        # 2. Unknown model hits finish_reason=length with empty content due to reasoning -> auto-recovers.
+        seen_recover: list[dict] = []
+
+        class RecoverClient:
+            def __init__(self, **kw):
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def _create(self, **kw):
+                seen_recover.append(kw)
+                if kw.get("extra_body") == {"thinking": {"type": "disabled"}}:
+                    raise llm_client.BadRequestError(
+                        "unknown parameter: thinking",
+                        response=httpx.Response(400, request=httpx.Request("POST", "https://example.invalid/v1/chat/completions")),
+                        body=None,
+                    )
+                if kw.get("reasoning_effort") == "none":
+                    return SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                finish_reason="stop",
+                                message=SimpleNamespace(content='{"recovered":true}'),
+                            )
+                        ]
+                    )
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            finish_reason="length",
+                            message=SimpleNamespace(content="", reasoning_content="thinking..."),
+                        )
+                    ],
+                    usage=SimpleNamespace(
+                        completion_tokens_details=SimpleNamespace(reasoning_tokens=4096)
+                    ),
+                )
+
+        with patch.dict(
+            os.environ,
+            {
+                "LLM_PROVIDER": "openai",
+                "LLM_BASE_URL": "https://example.invalid/v1",
+                "LLM_API_KEY": "sk-test",
+                "LLM_MODEL": "future-thinking-model",
+                "LLM_REASONING_EFFORT": "off",
+            },
+            clear=True,
+        ):
+            text, _ = llm_client.complete_json(
+                [{"role": "user", "content": "hi"}],
+                max_tokens=4096,
+                openai_cls=RecoverClient,
+            )
+            self.assertEqual(text, '{"recovered":true}')
+            self.assertEqual(len(seen_recover), 3)
+            self.assertNotIn("reasoning_effort", seen_recover[0])
+            self.assertNotIn("extra_body", seen_recover[0])
+            self.assertEqual(seen_recover[1].get("extra_body"), {"thinking": {"type": "disabled"}})
+            self.assertEqual(seen_recover[2].get("reasoning_effort"), "none")
+
+        # 3. Medium reasoning hitting length boosts max_tokens, and raises LLMError if still empty.
+        seen_boost: list[dict] = []
+
+        class AlwaysExhaustedClient:
+            def __init__(self, **kw):
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def _create(self, **kw):
+                seen_boost.append(kw)
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            finish_reason="length",
+                            message=SimpleNamespace(content="", reasoning_content="deep thoughts"),
+                        )
+                    ],
+                    usage=SimpleNamespace(
+                        completion_tokens_details=SimpleNamespace(reasoning_tokens=kw["max_tokens"])
+                    ),
+                )
+
+        with patch.dict(
+            os.environ,
+            {
+                "LLM_PROVIDER": "openai",
+                "LLM_BASE_URL": "https://example.invalid/v1",
+                "LLM_API_KEY": "sk-test",
+                "LLM_MODEL": "future-thinking-model",
+                "LLM_REASONING_EFFORT": "medium",
+            },
+            clear=True,
+        ):
+            with self.assertRaises(llm_client.LLMError) as ctx:
+                llm_client.complete_json(
+                    [{"role": "user", "content": "hi"}],
+                    max_tokens=4096,
+                    openai_cls=AlwaysExhaustedClient,
+                )
+            self.assertIn("思考链耗尽了输出上限", str(ctx.exception))
+            self.assertEqual(len(seen_boost), 2)
+            self.assertEqual(seen_boost[0]["max_tokens"], 4096)
+            self.assertGreater(seen_boost[1]["max_tokens"], 4096)
+
+        # 4. pipeline_tasks.explain preserves actionable LLMError and classifies curation ValueError properly.
+        fake_task = {"steps": {"collect": {"state": "failed"}}}
+        llm_msg = pipeline_tasks.explain(
+            llm_client.LLMError("模型「deepseek-flash」思考链耗尽了输出上限"),
+            fake_task,
+        )
+        self.assertIn("思考链耗尽了输出上限", llm_msg)
+
+        curate_msg = pipeline_tasks.explain(
+            ValueError("汽车资讯自动编审结果格式无效：Expecting value: line 1 column 1 (char 0)"),
+            fake_task,
+        )
+        self.assertIn("自动编审", curate_msg)
+        self.assertNotIn("日报日期或页面结构不匹配", curate_msg)
+
+    def test_hexnews_mixed_zh_length_retry_and_explain(self):
+        import hexnews
+        import pipeline_tasks
+        from editorial import Brief, Source
+
+        mixed_spoken = (
+            "丰田在美国发起两项安全召回，涉及部分 Tundra Hybrid 和 Sequoia。"
+            "据 The Drive 报道，约 12.2 万辆有 V6 主轴承故障隐患，另有 2.5 万辆存在凸轮轴隐患，官方已公布。"
+        )
+        self.assertGreater(len(mixed_spoken), 92)
+        self.assertLessEqual(hexnews.zh_spoken_units(mixed_spoken), hexnews.ZH_SPOKEN_SOFT_UNITS)
+
+        src = Source(
+            id="news-012",
+            source="Toyota Pressroom",
+            url="https://example.com/toyota",
+            topic="丰田召回",
+            facts=["丰田在美发起两项安全召回"],
+            section="车企动态与市场销量",
+        )
+        brief = Brief(date="2026-12-16", channel="auto", curated=True, stories=[src])
+
+        # 1. Mixed Chinese + English names (103 chars, ~84 spoken units) passes on attempt 0.
+        with tempfile.TemporaryDirectory() as tmp:
+            calls: list[list[dict]] = []
+
+            def fake_ok(messages, **_kw):
+                calls.append(list(messages))
+                return (
+                    json.dumps(
+                        {"items": [{"id": "news-012", "title": "丰田在美召回逾 14 万辆混动车型", "spoken": mixed_spoken}]},
+                        ensure_ascii=False,
+                    ),
+                    "deepseek-flash",
+                )
+
+            with (
+                patch.dict(os.environ, {"LLM_API_KEY": "sk-test"}, clear=False),
+                patch.object(hexnews, "complete_json", side_effect=fake_ok),
+            ):
+                script = hexnews.write_script(brief, Path(tmp), lang="zh")
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(script.stories[0].narration[0], mixed_spoken)
+
+        # 2. Overlong Chinese spoken triggers smart retry with concrete reason, and succeeds when compressed.
+        with tempfile.TemporaryDirectory() as tmp:
+            calls2: list[list[dict]] = []
+            verbose = "这是一段非常冗长的中文播报测试内容，" * 9  # 144 pure Chinese chars
+
+            def fake_retry(messages, **_kw):
+                calls2.append(list(messages))
+                if len(calls2) == 1:
+                    return (
+                        json.dumps(
+                            {"items": [{"id": "news-012", "title": "丰田在美召回", "spoken": verbose}]},
+                            ensure_ascii=False,
+                        ),
+                        "deepseek-flash",
+                    )
+                return (
+                    json.dumps(
+                        {"items": [{"id": "news-012", "title": "丰田在美召回", "spoken": "丰田在美发起两项安全召回，涉及部分混动车型。"}]},
+                        ensure_ascii=False,
+                    ),
+                    "deepseek-flash",
+                )
+
+            with (
+                patch.dict(os.environ, {"LLM_API_KEY": "sk-test"}, clear=False),
+                patch.object(hexnews, "complete_json", side_effect=fake_retry),
+            ):
+                script2 = hexnews.write_script(brief, Path(tmp), lang="zh")
+            self.assertEqual(len(calls2), 2)
+            self.assertIn("上次未通过原因", calls2[1][-1]["content"])
+            self.assertIn("口播偏长", calls2[1][-1]["content"])
+            self.assertEqual(len(script2.stories), 1)
+
+        # 3. Single story slightly above soft limit but within hard limit (220) is accepted on final attempt instead of failing whole issue.
+        with tempfile.TemporaryDirectory() as tmp:
+            calls3: list[list[dict]] = []
+            mild_over = "丰田在美发起两项重要安全召回，" * 10  # 150 pure Chinese chars
+
+            def fake_stubborn(messages, **_kw):
+                calls3.append(list(messages))
+                return (
+                    json.dumps(
+                        {"items": [{"id": "news-012", "title": "丰田在美召回", "spoken": mild_over}]},
+                        ensure_ascii=False,
+                    ),
+                    "deepseek-flash",
+                )
+
+            with (
+                patch.dict(os.environ, {"LLM_API_KEY": "sk-test"}, clear=False),
+                patch.object(hexnews, "complete_json", side_effect=fake_stubborn),
+            ):
+                script3 = hexnews.write_script(brief, Path(tmp), lang="zh")
+            self.assertEqual(len(calls3), 3)
+            self.assertEqual(script3.stories[0].narration[0], mild_over)
+
+        # 4. Exceeding hard ceiling (>220) fails with explicit reason preserved by pipeline_tasks.explain.
+        with tempfile.TemporaryDirectory() as tmp:
+            huge = "超长文本" * 70  # 280 chars
+
+            def fake_huge(_messages, **_kw):
+                return (
+                    json.dumps(
+                        {"items": [{"id": "news-012", "title": "丰田在美召回", "spoken": huge}]},
+                        ensure_ascii=False,
+                    ),
+                    "deepseek-flash",
+                )
+
+            with (
+                patch.dict(os.environ, {"LLM_API_KEY": "sk-test"}, clear=False),
+                patch.object(hexnews, "complete_json", side_effect=fake_huge),
+            ):
+                with self.assertRaises(ValueError) as ctx:
+                    hexnews.write_script(brief, Path(tmp), lang="zh")
+            self.assertIn("news-012 的写稿格式无效", str(ctx.exception))
+            self.assertIn("口播严重超长", str(ctx.exception))
+            explained = pipeline_tasks.explain(ctx.exception, {"steps": {"write": {"state": "failed"}}})
+            self.assertIn("口播严重超长", explained)
+            self.assertNotIn("网关连接", explained)
+
     def test_model_hub_and_dynamic_tts_specs(self):
         with tempfile.TemporaryDirectory() as tmp:
             hf_home = Path(tmp) / "hf"

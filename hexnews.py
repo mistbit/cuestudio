@@ -3,6 +3,7 @@
 import fcntl
 import hashlib
 import json
+import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -23,6 +24,24 @@ from xnews import permalink, post_time
 
 ROOT = Path(__file__).resolve().parent
 SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+ZH_TITLE_MAX_CHARS = 48
+ZH_SPOKEN_SOFT_UNITS = 105
+ZH_SPOKEN_SOFT_RAW = 140
+ZH_SPOKEN_HARD_MAX = 220
+EN_TITLE_MAX_CHARS = 100
+EN_SPOKEN_MAX_CHARS = 400
+
+_ASCII_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:[._+/-][A-Za-z0-9]+)*")
+
+
+def zh_spoken_units(text: str) -> int:
+    """Estimate spoken Chinese units so English brand/model names don't falsely trip length guards."""
+    ascii_tokens = _ASCII_TOKEN_RE.findall(text)
+    stripped = _ASCII_TOKEN_RE.sub("", text)
+    cjk_and_punct = sum(1 for ch in stripped if not ch.isspace())
+    ascii_units = sum(min(len(tok), 2) for tok in ascii_tokens)
+    return cjk_and_punct + ascii_units
 
 
 class IssueParser(HTMLParser):
@@ -323,11 +342,13 @@ Rules:
             {"role": "system", "content": prompt},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ]
-        max_tokens = max(2400 if is_en else 1800, llm_cfg["max_tokens"])
-        for attempt in range(2):
+        cur_max_tokens = max(2400 if is_en else 1800, llm_cfg["max_tokens"])
+        max_attempts = 3 if len(stories) == 1 else 2
+        for attempt in range(max_attempts):
+            is_last_single = (attempt == max_attempts - 1) and len(stories) == 1
             raw_text, model = complete_json(
                 messages,
-                max_tokens=max_tokens,
+                max_tokens=cur_max_tokens,
                 timeout=100,
                 max_retries=2,
                 openai_cls=OpenAI,
@@ -338,12 +359,35 @@ Rules:
                 src_by_id = {s.id: s for s in stories}
                 copies = []
                 for row in rows:
+                    sid = str(row["id"])
                     title_text = str(row["title"]).strip()
                     spoken_text = str(row["spoken"]).strip()
-                    if not is_en and (len(title_text) > 38 or len(spoken_text) > 92):
-                        raise ValueError("中文标题或口播超长")
-                    if is_en and (len(title_text) > 100 or len(spoken_text) > 400):
-                        raise ValueError("English title or narration too long")
+                    if not is_en:
+                        if len(title_text) > ZH_TITLE_MAX_CHARS:
+                            raise ValueError(
+                                f"{sid} 标题过长（当前 {len(title_text)} 字符，上限 {ZH_TITLE_MAX_CHARS} 字符）"
+                            )
+                        units = zh_spoken_units(spoken_text)
+                        if len(spoken_text) > ZH_SPOKEN_HARD_MAX:
+                            raise ValueError(
+                                f"{sid} 口播严重超长（当前 {len(spoken_text)} 字符，上限 {ZH_SPOKEN_HARD_MAX} 字符，请精简至 85 字以内）"
+                            )
+                        if not is_last_single and (
+                            units > ZH_SPOKEN_SOFT_UNITS
+                            or len(spoken_text) > ZH_SPOKEN_SOFT_RAW
+                        ):
+                            raise ValueError(
+                                f"{sid} 口播偏长（当前 {len(spoken_text)} 字符 / 约 {units} 字，请删除次要修饰并精简至 85 字以内）"
+                            )
+                    else:
+                        if len(title_text) > EN_TITLE_MAX_CHARS:
+                            raise ValueError(
+                                f"{sid} English title too long ({len(title_text)} > {EN_TITLE_MAX_CHARS} chars)"
+                            )
+                        if len(spoken_text) > EN_SPOKEN_MAX_CHARS:
+                            raise ValueError(
+                                f"{sid} English narration too long ({len(spoken_text)} > {EN_SPOKEN_MAX_CHARS} chars; tighten to <= 340 chars)"
+                            )
                     src = src_by_id.get(row["id"])
                     mapped_sec = (
                         ch.section_en.get(src.section, "")
@@ -382,12 +426,19 @@ Rules:
                 )
                 return script.stories, 0
             except (TypeError, KeyError, ValueError) as exc:
-                if attempt and len(stories) == 1:
-                    raise ValueError(f"{stories[0].id} 的写稿格式无效") from exc
+                if is_last_single:
+                    raise ValueError(f"{stories[0].id} 的写稿格式无效：{exc}") from exc
+                cur_max_tokens = min(16384, max(cur_max_tokens * 2, 4096))
+                reason = str(exc).strip().splitlines()[0][:240]
+                retry_detail = (
+                    f"{retry_prompt}\nLast error: {reason}"
+                    if is_en
+                    else f"{retry_prompt}\n上次未通过原因：{reason}"
+                )
                 messages.extend(
                     [
                         {"role": "assistant", "content": raw or "{}"},
-                        {"role": "user", "content": retry_prompt},
+                        {"role": "user", "content": retry_detail},
                     ]
                 )
         mid = len(stories) // 2
@@ -413,7 +464,7 @@ Rules:
         for story in script.stories:
             for index, line in enumerate(story.narration):
                 spoken = line.replace("未做", "没有做")
-                if len(spoken) <= 92:
+                if len(spoken) <= ZH_SPOKEN_HARD_MAX:
                     story.narration[index] = spoken
     out_file = folder / ("script.en.json" if is_en else "script.json")
     save_json(

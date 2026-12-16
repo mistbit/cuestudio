@@ -356,14 +356,40 @@ def explain(exc, task):
         return sanitize_text(str(exc), max_len=240) or "任务执行超时已中止，请检查网络或配置后重试。"
     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404:
         return "该日期的日报页面尚未发布或已移动。核对期号，稍后重试。"
+    if isinstance(exc, LLMError):
+        return (
+            sanitize_text(str(exc), max_len=240)
+            or "大模型请求失败。请检查「设置与环境 → 模型与语音」配置后重试。"
+        )
     if (
-        isinstance(exc, (APIStatusError, APIConnectionError, LLMError))
+        isinstance(exc, (APIStatusError, APIConnectionError))
         or (
             isinstance(exc, KeyError)
             and ("MAGPIE_API_KEY" in str(exc) or "LLM_API_KEY" in str(exc))
         )
     ):
-        return "大模型写稿请求失败。请检查「制作环境 → 文稿大模型」中的协议、Key、模型及网关连接后重试。"
+        return "大模型写稿请求失败。请检查「设置与环境 → 模型与语音」中的协议、Key、模型及网关连接后重试。"
+    if isinstance(exc, ValueError) and any(
+        token in str(exc) for token in ("自动编审", "LLM_API_KEY", "文稿大模型")
+    ):
+        return (
+            "大模型自动编审返回格式异常。请检查「设置与环境 → 模型与语音」中的模型与单次输出上限后重试。"
+        )
+    if isinstance(exc, ValueError) and any(
+        token in str(exc)
+        for token in (
+            "写稿格式无效",
+            "未通过格式检查",
+            "口播超长",
+            "口播偏长",
+            "口播严重超长",
+            "标题过长",
+        )
+    ):
+        return (
+            sanitize_text(str(exc), max_len=240)
+            or "大模型写稿返回格式或长度未通过校验，请重试或调整模型。"
+        )
     if isinstance(exc, httpx.HTTPError):
         return "日报连接失败。检查网络后重试。"
     failed = next(
