@@ -16,6 +16,12 @@ import {
   isExplainerJobLive,
 } from "../lib/explainer";
 import {
+  buildNewsSidebarItems,
+  isNewsTaskLive,
+  type NewsSidebarItem,
+  resolveTaskEditionId,
+} from "../lib/news";
+import {
   readPendingDrafts,
   readStoredChannel,
   readStoredExplainerSeries,
@@ -32,6 +38,7 @@ import type {
   EditionData,
   EditionSummary,
   EnvCard,
+  EnvTabId,
   ExplainerCheckReport,
   ExplainerDetail,
   ExplainerEpisodeSummary,
@@ -42,22 +49,24 @@ import type {
   ExplainerSubtab,
   LangCode,
   LibraryResponse,
+  NewsSubtab,
   NewsViewId,
   TargetId,
   TargetProfile,
   TaskItem,
+  TasksScope,
   ThemeMode,
   ViewId,
   WorkspaceId,
 } from "../lib/types";
 
 export const VIEW_LABELS: Record<ViewId, string> = {
-  film: "出片与发布",
-  edit: "稿件审阅台",
-  tasks: "任务与流水线",
+  film: "资讯简报",
+  edit: "稿件审阅",
+  tasks: "任务中心",
   program: "节目与视听",
-  explainer: "科普动画工坊",
-  environment: "环境与维护",
+  explainer: "科普动画",
+  environment: "设置与环境",
 };
 
 const CHANNEL_FALLBACK: ChannelInfo = {
@@ -100,7 +109,7 @@ function parseHash(hash: string): { view: ViewId; taskId: string | null } {
 }
 
 function isNewsView(v: ViewId): v is NewsViewId {
-  return v === "film" || v === "edit" || v === "tasks" || v === "program";
+  return v === "film" || v === "edit" || v === "program";
 }
 
 function isLiveTask(t: TaskItem): boolean {
@@ -135,10 +144,35 @@ interface StudioContextValue {
   workspace: WorkspaceId;
   view: ViewId;
   lastNewsView: NewsViewId;
-  navigateToView: (next: ViewId, opts?: { taskId?: string | null }) => Promise<boolean>;
+  newsSubtab: NewsSubtab;
+  setNewsSubtab: React.Dispatch<React.SetStateAction<NewsSubtab>>;
+  switchNewsSubtab: (next: NewsSubtab) => Promise<void>;
+  stageVisible: boolean;
+  toggleStageVisible: () => void;
+  tasksScope: TasksScope;
+  setTasksScope: React.Dispatch<React.SetStateAction<TasksScope>>;
+  selectedExplainerJobId: string | null;
+  setSelectedExplainerJobId: React.Dispatch<React.SetStateAction<string | null>>;
+  envTab: EnvTabId;
+  setEnvTab: React.Dispatch<React.SetStateAction<EnvTabId>>;
+  navigateToView: (
+    next: ViewId,
+    opts?: {
+      taskId?: string | null;
+      explainerJobId?: string | null;
+      tasksScope?: TasksScope;
+      newsSubtab?: NewsSubtab;
+      envTab?: EnvTabId;
+    },
+  ) => Promise<boolean>;
   switchWorkspace: (
     next: WorkspaceId,
-    opts?: { episodeId?: string; subtab?: ExplainerSubtab },
+    opts?: {
+      editionId?: string;
+      newsSubtab?: NewsSubtab;
+      episodeId?: string;
+      subtab?: ExplainerSubtab;
+    },
   ) => Promise<void>;
 
   // News Workspace State
@@ -148,6 +182,10 @@ interface StudioContextValue {
   currentChannel: string;
   activeChannel: ChannelInfo;
   library: EditionSummary[];
+  newsSidebarItems: NewsSidebarItem[];
+  pendingNewsTaskId: string | null;
+  selectPendingNewsTask: (taskId: string) => Promise<void>;
+  dismissNewsTask: (taskId: string) => void;
   targets: TargetProfile[];
   edition: EditionData | null;
   currentLang: LangCode;
@@ -167,9 +205,18 @@ interface StudioContextValue {
   switchLang: (nextLang: LangCode) => Promise<void>;
   reloadEdition: (eid: string, retainSelection?: boolean) => Promise<void>;
   refreshAll: () => Promise<void>;
+  refreshChannels: () => Promise<ChannelInfo[]>;
   syncNewsTasks: () => Promise<void>;
-  launchNewsJob: (payload: Record<string, unknown>) => Promise<TaskItem>;
+  syncExplainerJobs: () => Promise<void>;
+  launchNewsJob: (
+    payload: Record<string, unknown>,
+    opts?: { openTasks?: boolean },
+  ) => Promise<TaskItem>;
   setChannels: React.Dispatch<React.SetStateAction<ChannelInfo[]>>;
+  newsChannelModalOpen: boolean;
+  editingNewsChannel: ChannelInfo | null;
+  openNewsChannelModal: (channel?: ChannelInfo | null) => void;
+  closeNewsChannelModal: () => void;
 
   // Explainer Workspace State
   explainerMeta: ExplainerMeta | null;
@@ -269,17 +316,57 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     const ws: WorkspaceId =
       parsed.view === "explainer"
         ? "explainer"
-        : parsed.view === "environment" && !urlChannel && savedWs === "explainer"
+        : (parsed.view === "environment" || parsed.view === "tasks") &&
+            !urlChannel &&
+            savedWs === "explainer"
           ? "explainer"
           : "news";
-    const lastNews: NewsViewId = isNewsView(parsed.view) ? parsed.view : "film";
-    return { urlChannel, view: parsed.view, taskId: parsed.taskId, ws, lastNews };
+    const initialNewsSubtab: NewsSubtab =
+      parsed.view === "edit"
+        ? "edit"
+        : parsed.view === "program"
+          ? "program"
+          : "edit";
+    const normalizedView: ViewId = isNewsView(parsed.view) ? "film" : parsed.view;
+    const lastNews: NewsViewId = "film";
+    return {
+      urlChannel,
+      view: normalizedView,
+      taskId: parsed.taskId,
+      ws,
+      lastNews,
+      initialNewsSubtab,
+    };
   }, []);
 
   const [theme, setTheme] = useState<ThemeMode>(() => readStoredTheme());
   const [workspace, setWorkspace] = useState<WorkspaceId>(initialUrl.ws);
   const [view, setView] = useState<ViewId>(initialUrl.view);
   const [lastNewsView, setLastNewsView] = useState<NewsViewId>(initialUrl.lastNews);
+  const [newsSubtab, setNewsSubtab] = useState<NewsSubtab>(initialUrl.initialNewsSubtab);
+  const [stageVisible, setStageVisible] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("cuestudio_stage_visible") !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const toggleStageVisible = useCallback(() => {
+    setStageVisible((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("cuestudio_stage_visible", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const [tasksScope, setTasksScope] = useState<TasksScope>("all");
+  const [selectedExplainerJobId, setSelectedExplainerJobId] = useState<string | null>(null);
+  const [envTab, setEnvTab] = useState<EnvTabId>("overview");
+  const [newsChannelModalOpen, setNewsChannelModalOpen] = useState(false);
+  const [editingNewsChannel, setEditingNewsChannel] = useState<ChannelInfo | null>(null);
 
   const [booting, setBooting] = useState(true);
   const [channels, setChannels] = useState<ChannelInfo[]>([]);
@@ -294,6 +381,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [selectedTarget, setSelectedTarget] = useState<TargetId>("bilibili");
   const [selectedStoryIdx, setSelectedStoryIdx] = useState<number>(0);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [pendingNewsTaskId, setPendingNewsTaskId] = useState<string | null>(null);
+  const [dismissedNewsTaskIds, setDismissedNewsTaskIds] = useState<Set<string>>(() => new Set());
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(initialUrl.taskId);
   const [pendingDrafts, setPendingDrafts] = useState<Record<string, string>>(() =>
     readPendingDrafts(),
@@ -361,6 +450,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const explainerDirtyRef = useRef<boolean>(false);
   const explainerJobsRef = useRef<ExplainerJob[]>([]);
   const dismissedExpJobIdsRef = useRef<Set<string>>(new Set());
+  const pendingNewsTaskIdRef = useRef<string | null>(null);
 
   const notice = useCallback((msg: string) => {
     if (!msg) return;
@@ -413,6 +503,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   explainerDirtyRef.current = explainerDirty;
   explainerJobsRef.current = explainerJobs;
   dismissedExpJobIdsRef.current = dismissedExpJobIds;
+
+  const newsSidebarItems = useMemo(
+    () => buildNewsSidebarItems(library, tasks, dismissedNewsTaskIds),
+    [dismissedNewsTaskIds, library, tasks],
+  );
+  pendingNewsTaskIdRef.current = pendingNewsTaskId;
 
   const explainerSidebarItems = useMemo(
     () =>
@@ -478,7 +574,11 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       view === "tasks"
         ? "#tasks" + (selectedTaskId ? "/" + selectedTaskId : "")
         : view === "film"
-          ? ""
+          ? newsSubtab === "program"
+            ? "#program"
+            : newsSubtab === "publish"
+              ? "#film"
+              : ""
           : "#" + view;
     url.hash = nextHash;
     const targetUrl = url.pathname + url.search + url.hash;
@@ -491,7 +591,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (view === "environment") {
-      document.title = "CueStudio · 环境与维护";
+      document.title = "CueStudio · 设置与环境";
+    } else if (view === "tasks") {
+      document.title = "CueStudio · 任务中心";
     } else if (workspace === "explainer") {
       const currentItem = explainerSidebarItems.find(
         (i) => i.episode_id === explainerCurrentId,
@@ -507,6 +609,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   }, [
     view,
     workspace,
+    newsSubtab,
     activeChannel.id,
     activeChannel.label,
     currentChannel,
@@ -609,10 +712,46 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
 
   const reloadEdition = useCallback(
     async (eid: string, retainSelection = false) => {
+      setPendingNewsTaskId(null);
       await loadEditionWithChannel(eid, currentChannel, currentLang, retainSelection);
     },
     [currentChannel, currentLang, loadEditionWithChannel],
   );
+
+  const selectPendingNewsTask = useCallback(
+    async (taskId: string) => {
+      if (!taskId) return;
+      if (view !== "film" && !(await guardUnsaved())) return;
+      if (view === "film" && newsSubtab === "program" && !(await guardUnsaved())) return;
+      setMobileSidebarOpen(false);
+      setWorkspace("news");
+      setView("film");
+      setPendingNewsTaskId(taskId);
+    },
+    [guardUnsaved, newsSubtab, view],
+  );
+
+  const switchNewsSubtab = useCallback(
+    async (next: NewsSubtab) => {
+      if (next === newsSubtab) return;
+      // Only ProgramView edits live in React state and would be lost on unmount;
+      // NewsEditView drafts persist safely in localStorage.
+      if (newsSubtab === "program" && !(await guardUnsaved())) return;
+      setNewsSubtab(next);
+    },
+    [guardUnsaved, newsSubtab],
+  );
+
+  const dismissNewsTask = useCallback((taskId: string) => {
+    setDismissedNewsTaskIds((prev) => {
+      const next = new Set(prev);
+      next.add(taskId);
+      return next;
+    });
+    if (pendingNewsTaskIdRef.current === taskId) {
+      setPendingNewsTaskId(null);
+    }
+  }, []);
 
   const syncNewsTasksForChannel = useCallback(async (ch: string) => {
     const [taskList, activity] = await Promise.all([
@@ -627,6 +766,36 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const syncNewsTasks = useCallback(async () => {
     await syncNewsTasksForChannel(currentChannel);
   }, [currentChannel, syncNewsTasksForChannel]);
+
+  const syncExplainerJobs = useCallback(async () => {
+    try {
+      const res = await explainerApi<{ jobs: ExplainerJob[] }>("jobs");
+      const nextJobs = res.jobs || [];
+      explainerJobsRef.current = nextJobs;
+      setExplainerJobs(nextJobs);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  const refreshChannels = useCallback(async () => {
+    const list = await rootApi<ChannelInfo[]>("channels");
+    if (Array.isArray(list) && list.length) {
+      setChannels(list);
+      return list;
+    }
+    return [];
+  }, []);
+
+  const openNewsChannelModal = useCallback((channel: ChannelInfo | null = null) => {
+    setEditingNewsChannel(channel);
+    setNewsChannelModalOpen(true);
+  }, []);
+
+  const closeNewsChannelModal = useCallback(() => {
+    setNewsChannelModalOpen(false);
+    setEditingNewsChannel(null);
+  }, []);
 
   const loadExplainerEpisode = useCallback(
     async (episodeId: string, opts?: { preserveScript?: boolean }) => {
@@ -1089,35 +1258,88 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   );
 
   const navigateToView = useCallback(
-    async (next: ViewId, opts?: { taskId?: string | null }) => {
-      if (next === view && !opts?.taskId) {
+    async (
+      next: ViewId,
+      opts?: {
+        taskId?: string | null;
+        explainerJobId?: string | null;
+        tasksScope?: TasksScope;
+        newsSubtab?: NewsSubtab;
+        envTab?: EnvTabId;
+      },
+    ) => {
+      const targetView: ViewId = isNewsView(next) ? "film" : next;
+      const derivedNewsSubtab: NewsSubtab | undefined =
+        opts?.newsSubtab ??
+        (next === "edit"
+          ? "edit"
+          : next === "program"
+            ? "program"
+            : next === "film"
+              ? undefined
+              : undefined);
+
+      const sameView =
+        targetView === view &&
+        !opts?.taskId &&
+        !opts?.explainerJobId &&
+        !opts?.tasksScope &&
+        !opts?.envTab &&
+        (!derivedNewsSubtab || derivedNewsSubtab === newsSubtab);
+      if (sameView) {
         setMobileSidebarOpen(false);
         return true;
       }
-      if (!(await guardUnsaved())) return false;
+
+      if (targetView !== view && !(await guardUnsaved())) return false;
       setMobileSidebarOpen(false);
+
       if (isNewsView(next)) {
         setWorkspace("news");
-        setLastNewsView(next);
+        setLastNewsView("film");
+        if (derivedNewsSubtab) setNewsSubtab(derivedNewsSubtab);
       } else if (next === "explainer") {
         setWorkspace("explainer");
       }
+
       if (opts?.taskId !== undefined) setSelectedTaskId(opts.taskId);
-      setView(next);
-      if (next === "explainer") {
+      if (opts?.explainerJobId !== undefined) {
+        setSelectedExplainerJobId(opts.explainerJobId);
+      }
+      if (opts?.tasksScope) setTasksScope(opts.tasksScope);
+      if (opts?.envTab) setEnvTab(opts.envTab);
+
+      setView(targetView);
+
+      if (targetView === "explainer") {
         void loadExplainerOverview().catch((e) => {
           if (e instanceof Error) notice(e.message);
         });
+      } else if (targetView === "tasks") {
+        void Promise.all([syncNewsTasks(), syncExplainerJobs()]).catch(() => {});
       }
       return true;
     },
-    [guardUnsaved, loadExplainerOverview, notice, view],
+    [
+      guardUnsaved,
+      loadExplainerOverview,
+      newsSubtab,
+      notice,
+      syncExplainerJobs,
+      syncNewsTasks,
+      view,
+    ],
   );
 
   const switchWorkspace = useCallback(
     async (
       nextWs: WorkspaceId,
-      opts?: { episodeId?: string; subtab?: ExplainerSubtab },
+      opts?: {
+        editionId?: string;
+        newsSubtab?: NewsSubtab;
+        episodeId?: string;
+        subtab?: ExplainerSubtab;
+      },
     ) => {
       if (nextWs === "explainer") {
         if (opts?.subtab) setExplainerSubtab(opts.subtab);
@@ -1134,19 +1356,33 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      if (opts?.newsSubtab) setNewsSubtab(opts.newsSubtab);
       if (isNewsView(view)) {
+        if (opts?.editionId) {
+          setPendingNewsTaskId(null);
+          if (opts.editionId !== edition?.id) {
+            await reloadEdition(opts.editionId, false);
+          }
+        }
         setMobileSidebarOpen(false);
         return;
       }
       if (!(await guardUnsaved())) return;
       setMobileSidebarOpen(false);
       setWorkspace("news");
-      setView(lastNewsView || "film");
+      setView("film");
+      if (opts?.editionId) {
+        setPendingNewsTaskId(null);
+        if (opts.editionId !== edition?.id) {
+          await reloadEdition(opts.editionId, false);
+        }
+      }
     },
     [
+      edition?.id,
       guardUnsaved,
-      lastNewsView,
       loadExplainerOverview,
+      reloadEdition,
       selectExplainerEpisode,
       view,
     ],
@@ -1170,6 +1406,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       if (!inNews) setView(lastNewsView || "film");
       setCurrentChannel(nextId);
       setSelectedTaskId(null);
+      setPendingNewsTaskId(null);
       const state = await newsApi<LibraryResponse>("library", nextId);
       setChannels(state.channels || []);
       setChannelActive(state.channel_active || {});
@@ -1180,7 +1417,16 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       } else {
         setEdition(null);
       }
-      await syncNewsTasksForChannel(nextId);
+      const nextTasks = await syncNewsTasksForChannel(nextId);
+      if (!state.editions?.length) {
+        const livePending = nextTasks.find(
+          (t) =>
+            isNewsTaskLive(t) &&
+            (t.kind === "prepare" || t.kind === "daily") &&
+            !resolveTaskEditionId(t),
+        );
+        if (livePending) setPendingNewsTaskId(livePending.id);
+      }
       try {
         const p = await newsApi<{ speech_rate?: number }>("program", nextId);
         setSpeechRate(Number(p?.speech_rate) || 1);
@@ -1211,19 +1457,35 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   );
 
   const launchNewsJob = useCallback(
-    async (payload: Record<string, unknown>) => {
+    async (payload: Record<string, unknown>, opts?: { openTasks?: boolean }) => {
       const task = await newsApi<TaskItem>("jobs", currentChannel, {
         method: "POST",
         body: payload,
       });
-      await syncNewsTasks();
+      setTasks((prev) => [task, ...prev.filter((t) => t.id !== task.id)]);
       setSelectedTaskId(task.id);
-      setWorkspace("news");
-      setLastNewsView("tasks");
-      setView("tasks");
+
+      const isNewPendingEdition =
+        !payload.edition &&
+        (payload.kind === "prepare" || payload.kind === "daily") &&
+        !resolveTaskEditionId(task);
+
+      if (opts?.openTasks) {
+        setTasksScope("news");
+        setView("tasks");
+      } else {
+        if (isNewPendingEdition) {
+          setPendingNewsTaskId(task.id);
+        }
+        if (!isNewsView(view)) {
+          setWorkspace("news");
+          setView("film");
+        }
+      }
+      void syncNewsTasks().catch(() => {});
       return task;
     },
-    [currentChannel, syncNewsTasks],
+    [currentChannel, syncNewsTasks, view],
   );
 
   const refreshAll = useCallback(async () => {
@@ -1286,7 +1548,16 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
           await loadEditionWithChannel(lib.editions[0].id, chosenCh, "zh", false);
         }
         if (cancelled) return;
-        await syncNewsTasksForChannel(chosenCh);
+        const bootTasks = await syncNewsTasksForChannel(chosenCh);
+        if (!cancelled && !lib.editions?.length) {
+          const livePending = bootTasks.find(
+            (t) =>
+              isNewsTaskLive(t) &&
+              (t.kind === "prepare" || t.kind === "daily") &&
+              !resolveTaskEditionId(t),
+          );
+          if (livePending) setPendingNewsTaskId(livePending.id);
+        }
         void refreshEnvCards();
         void newsApi<{ speech_rate?: number }>("program", chosenCh)
           .then((p) => {
@@ -1371,33 +1642,94 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     };
   }, [hasLiveNews, syncNewsTasks, view]);
 
-  // Refresh edition after news task finishes
-  const prevTasksSigRef = useRef("");
+  // Refresh library & auto-graduate pending editions when any news task finishes or materializes an edition
+  const prevNewsTaskStatesRef = useRef<Map<string, string>>(new Map());
+  const materializedNewsEidsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    const running = tasks.find((t) => t.state === "running");
-    const sig = tasks
-      .slice(0, 5)
-      .map((t) => `${t.id}:${t.state}`)
-      .join(",");
-    if (prevTasksSigRef.current && prevTasksSigRef.current !== sig && !running) {
-      const done = tasks.find((t) => t.state === "done");
-      if (done) {
-        void (async () => {
-          const lib = await newsApi<LibraryResponse>("library", currentChannel);
-          setLibrary(lib.editions || []);
-          const targetEid =
-            done.edition ||
-            (typeof done.result?.edition === "string" ? done.result.edition : "") ||
-            edition?.id ||
-            lib.editions?.[0]?.id;
-          if (targetEid && lib.editions.some((e) => e.id === targetEid)) {
-            await loadEditionWithChannel(targetEid, currentChannel, currentLang, true);
-          }
-        })().catch(() => {});
+    const prevMap = prevNewsTaskStatesRef.current;
+    const newlyFinished: TaskItem[] = [];
+    const newlyMaterialized: TaskItem[] = [];
+    const nextMap = new Map<string, string>();
+    const persistedIds = new Set(library.map((e) => e.id));
+
+    for (const t of tasks) {
+      const key = `${currentChannel}:${t.id}`;
+      const prevState = prevMap.get(key);
+      nextMap.set(key, t.state);
+      if (
+        prevState &&
+        (prevState === "queued" || prevState === "running") &&
+        t.state === "done"
+      ) {
+        newlyFinished.push(t);
+      } else if (isNewsTaskLive(t)) {
+        const eid = resolveTaskEditionId(t);
+        const matKey = `${currentChannel}:${eid}`;
+        if (eid && !persistedIds.has(eid) && !materializedNewsEidsRef.current.has(matKey)) {
+          materializedNewsEidsRef.current.add(matKey);
+          newlyMaterialized.push(t);
+        }
       }
     }
-    prevTasksSigRef.current = sig;
-  }, [currentChannel, currentLang, edition?.id, loadEditionWithChannel, tasks]);
+    prevNewsTaskStatesRef.current = nextMap;
+
+    // If focused pending task was cancelled, leave pending view cleanly
+    if (pendingNewsTaskIdRef.current) {
+      const focused = tasks.find((t) => t.id === pendingNewsTaskIdRef.current);
+      if (focused && focused.state === "cancelled") {
+        setPendingNewsTaskId(null);
+      }
+    }
+
+    if (newlyMaterialized.length > 0 && newlyFinished.length === 0) {
+      const mat = newlyMaterialized[0];
+      void (async () => {
+        const lib = await newsApi<LibraryResponse>("library", currentChannel);
+        const editions = lib.editions || [];
+        setLibrary(editions);
+        const eid = resolveTaskEditionId(mat);
+        if (
+          eid &&
+          editions.some((e) => e.id === eid) &&
+          pendingNewsTaskIdRef.current === mat.id
+        ) {
+          setPendingNewsTaskId(null);
+          await loadEditionWithChannel(eid, currentChannel, currentLang, false);
+        }
+      })().catch(() => {});
+    }
+
+    if (newlyFinished.length > 0) {
+      const done = newlyFinished[0];
+      void (async () => {
+        const lib = await newsApi<LibraryResponse>("library", currentChannel);
+        const editions = lib.editions || [];
+        setLibrary(editions);
+        const explicitEid = resolveTaskEditionId(done);
+        const targetEid =
+          (explicitEid && editions.some((e) => e.id === explicitEid) ? explicitEid : "") ||
+          (done.day ? editions.find((e) => e.date === done.day)?.id || "" : "") ||
+          edition?.id ||
+          editions[0]?.id ||
+          "";
+
+        const wasFocusedPending = pendingNewsTaskIdRef.current === done.id;
+        if (wasFocusedPending || done.kind === "prepare" || !edition) {
+          setPendingNewsTaskId(null);
+          if (targetEid && editions.some((e) => e.id === targetEid)) {
+            await loadEditionWithChannel(targetEid, currentChannel, currentLang, false);
+          }
+          if (done.kind === "prepare") {
+            notice(`${done.day || "新"} 期稿件已拉取编撰完成`);
+          } else if (wasFocusedPending && done.kind === "daily") {
+            notice(`${done.day || "新"} 期全自动制片已完成`);
+          }
+        } else if (targetEid && targetEid === edition.id) {
+          await loadEditionWithChannel(targetEid, currentChannel, currentLang, true);
+        }
+      })().catch(() => {});
+    }
+  }, [currentChannel, currentLang, edition, library, loadEditionWithChannel, notice, tasks]);
 
   // Poll active Explainer jobs smoothly & graduate pending episodes mid-flight
   const liveExpJobIdsKey = useMemo(
@@ -1606,6 +1938,17 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     workspace,
     view,
     lastNewsView,
+    newsSubtab,
+    setNewsSubtab,
+    switchNewsSubtab,
+    stageVisible,
+    toggleStageVisible,
+    tasksScope,
+    setTasksScope,
+    selectedExplainerJobId,
+    setSelectedExplainerJobId,
+    envTab,
+    setEnvTab,
     navigateToView,
     switchWorkspace,
     booting,
@@ -1614,6 +1957,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     currentChannel,
     activeChannel,
     library,
+    newsSidebarItems,
+    pendingNewsTaskId,
+    selectPendingNewsTask,
+    dismissNewsTask,
     targets,
     edition,
     currentLang,
@@ -1633,9 +1980,15 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     switchLang,
     reloadEdition,
     refreshAll,
+    refreshChannels,
     syncNewsTasks,
+    syncExplainerJobs,
     launchNewsJob,
     setChannels,
+    newsChannelModalOpen,
+    editingNewsChannel,
+    openNewsChannelModal,
+    closeNewsChannelModal,
     explainerMeta,
     explainerSeries,
     currentExplainerSeriesId,

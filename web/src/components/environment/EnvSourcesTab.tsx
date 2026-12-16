@@ -1,5 +1,16 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Globe, Pencil, Plus, RefreshCw, RotateCcw, Save, Trash2, Trophy } from "lucide-react";
+import {
+  GitBranch,
+  Globe,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Trash2,
+  Trophy,
+} from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
 import { rootApi } from "../../lib/api";
 import { cn } from "../../lib/format";
@@ -51,6 +62,9 @@ export function EnvSourcesTab({
     setChannels,
     currentChannel,
     switchChannel,
+    explainerSeries,
+    openExplainerSeriesModal,
+    switchExplainerSeries,
     confirm,
     notice,
   } = useStudio();
@@ -106,7 +120,7 @@ export function EnvSourcesTab({
     void loadSources(currentChannel || "ai").catch((e) => {
       if (e instanceof Error) notice(e.message);
     });
-  }, [loadSources, notice]);
+  }, [currentChannel, loadSources, notice]);
 
   const sourcesDirty = Boolean(
     srcState &&
@@ -324,13 +338,98 @@ export function EnvSourcesTab({
 
   return (
     <div className="space-y-4">
+      {/* Explainer Series Matrix Management (Unified alongside News Channels) */}
       <Card className="space-y-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Sparkles className="h-4 w-4 text-[var(--accent-text)]" />
+            <h3 className="text-[15.5px] font-bold text-[var(--ink)]">
+              科普动画栏目矩阵管理
+            </h3>
+            <StatusPill tone="indigo">科普动画</StatusPill>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            pill
+            onClick={() => openExplainerSeriesModal(null)}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            新建栏目
+          </Button>
+        </div>
+
+        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          {explainerSeries.map((series) => (
+            <Subcard
+              key={series.id}
+              className="flex flex-col justify-between gap-2.5 p-3.5"
+            >
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ background: series.accent || "#007aff" }}
+                    />
+                    <span className="truncate text-[13.5px] font-bold text-[var(--ink)]">
+                      {series.title}
+                    </span>
+                  </div>
+                  <StatusPill tone={series.kind === "github_repo" ? "dirty" : "neutral"}>
+                    {series.kind === "github_repo" ? (
+                      <span className="inline-flex items-center gap-1">
+                        <GitBranch className="h-3 w-3" />
+                        GitHub
+                      </span>
+                    ) : (
+                      "通用科普"
+                    )}
+                  </StatusPill>
+                </div>
+                {series.description && (
+                  <p className="line-clamp-2 text-[11.5px] leading-snug text-[var(--muted)]">
+                    {series.description}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 border-t border-[var(--edge)] pt-2 text-[11.5px] text-[var(--muted)]">
+                <span className="font-mono tabular-nums">
+                  {series.episodes_count ?? 0} 集 · 默认{" "}
+                  {Math.round((series.default_duration_sec || 180) / 60)}m
+                </span>
+                <div className="flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => openExplainerSeriesModal(series)}
+                  >
+                    <Pencil className="h-3 w-3" />
+                    编辑
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void switchExplainerSeries(series.id)}
+                  >
+                    进入
+                  </Button>
+                </div>
+              </div>
+            </Subcard>
+          ))}
+        </div>
+      </Card>
+
+      <Card className="space-y-4 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Globe className="h-4 w-4 text-[var(--accent-text)]" />
             <h3 className="text-[15.5px] font-bold text-[var(--ink)]">
               资讯频道与订阅源配置
             </h3>
+            <StatusPill tone="working">资讯简报</StatusPill>
             {sourcesDirty && <StatusPill tone="dirty">信源未保存</StatusPill>}
           </div>
 
@@ -724,10 +823,13 @@ export function EnvSourcesTab({
       {/* X / Twitter API Settings */}
       <Card className="space-y-4 p-5">
         <div>
-          <h3 className="text-[15px] font-bold text-[var(--ink)]">
-            X / Twitter 前沿一手动态接入（可选）
-          </h3>
-          <p className="text-[12px] text-[var(--muted)]">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-[15px] font-bold text-[var(--ink)]">
+              X / Twitter 前沿一手动态接入（可选）
+            </h3>
+            <StatusPill tone="working">资讯简报</StatusPill>
+          </div>
+          <p className="mt-0.5 text-[12px] text-[var(--muted)]">
             填写官方 Bearer Token 或第三方 twitterapi.io 密钥后，抓取器可一并追踪重点 AI 研究者与实验室动态。
           </p>
         </div>
@@ -824,10 +926,14 @@ export function EnvSourcesTab({
       {/* GitHub, Leaderboard & External Media Optional API Credentials */}
       <Card className="space-y-4 p-5">
         <div>
-          <h3 className="text-[15px] font-bold text-[var(--ink)]">
-            开源榜、大模型周榜与外部素材库 API 凭据（可选）
-          </h3>
-          <p className="text-[12px] text-[var(--muted)]">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-[15px] font-bold text-[var(--ink)]">
+              开源榜、大模型周榜与外部素材库 API 凭据（可选）
+            </h3>
+            <StatusPill tone="working">双工坊共享</StatusPill>
+            <StatusPill tone="indigo">科普素材库</StatusPill>
+          </div>
+          <p className="mt-0.5 text-[12px] text-[var(--muted)]">
             不填也可零 Key 抓取公开榜单、开源项目，以及 Openverse / Wikimedia / NASA / Internet Archive 免版权素材；配置下方密钥可提升 GitHub 配额，或额外解锁 OpenRouter、AA 与 Pexels / Pixabay 高清图库与实拍视频。
           </p>
         </div>

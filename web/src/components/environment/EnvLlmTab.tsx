@@ -214,11 +214,12 @@ export function EnvLlmTab({
       {/* LLM Gateway & Model */}
       <Card className="space-y-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Sparkles className="h-4 w-4 text-[var(--accent-text)]" />
             <h3 className="text-[15.5px] font-bold text-[var(--ink)]">
               写稿与脚本编排大模型 (LLM)
             </h3>
+            <StatusPill tone="working">双工坊共享</StatusPill>
           </div>
           <Button
             size="sm"
@@ -408,11 +409,12 @@ export function EnvLlmTab({
       {/* TTS Engine Settings */}
       <Card className="space-y-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Volume2 className="h-4 w-4 text-[var(--accent-text)]" />
             <h3 className="text-[15.5px] font-bold text-[var(--ink)]">
-              资讯配音引擎 (TTS Backend)
+              配音合成引擎 (TTS Backend)
             </h3>
+            <StatusPill tone="neutral">资讯简报默认</StatusPill>
           </div>
           <Button
             size="sm"
@@ -462,7 +464,9 @@ export function EnvLlmTab({
                   className="apple-input w-full font-mono text-[12px]"
                 />
               </Field>
-              <Field label="豆包语速参数 (-50 ~ 100)">
+              <Field
+                label={`豆包语速 (${Math.max(0.5, 1 + (Number(draft.tts_volc_speech_rate) || 0) / 100).toFixed(2)}× · -50~100)`}
+              >
                 <input
                   type="number"
                   min={-50}
@@ -594,11 +598,12 @@ export function EnvLlmTab({
       <Card className="space-y-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Volume2 className="h-4 w-4 text-[var(--accent-text)]" />
               <h3 className="text-[15.5px] font-bold text-[var(--ink)]">
-                火山引擎豆包语音凭据 (Seed-TTS V3 · 跨工坊共享)
+                火山引擎豆包语音凭据 (Seed-TTS V3)
               </h3>
+              <StatusPill tone="working">双工坊共享</StatusPill>
               <StatusPill tone={rt.volc_tts_key_configured ? "ready" : "neutral"}>
                 {rt.volc_tts_key_configured ? "已配置 Key" : "未配置"}
               </StatusPill>

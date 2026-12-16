@@ -4,22 +4,23 @@ import {
   ChevronDown,
   Copy,
   Download,
+  ExternalLink,
   QrCode,
   RefreshCw,
+  Terminal,
   Upload,
 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
-import { newsApi, rootApi } from "../../lib/api";
-import {
-  cn,
-  copyToClipboard,
-  defaultBiliDatetimeValue,
-} from "../../lib/format";
+import { explainerApi, newsApi, rootApi } from "../../lib/api";
+import { cn, copyToClipboard, defaultBiliDatetimeValue } from "../../lib/format";
 import type {
   BilibiliPublishConfig,
   BilibiliPublishReceipt,
   BilibiliSeasonItem,
   BilibiliStatus,
+  ExplainerBilibiliPreviewPayload,
+  ExplainerBilibiliPreviewResponse,
+  ExplainerJob,
 } from "../../lib/types";
 import {
   Button,
@@ -52,22 +53,42 @@ function shortCookiesPath(raw?: string): string {
   return parts.length > 2 ? "…/" + parts.slice(-2).join("/") : str;
 }
 
-export function BilibiliDrawer() {
+export function BilibiliPublishDrawer({
+  mode,
+}: {
+  mode: "news" | "explainer";
+}) {
   const {
     biliNewsDrawerOpen,
     setBiliNewsDrawerOpen,
+    explainerBiliOpen,
+    setExplainerBiliOpen,
     currentChannel,
     activeChannel,
     edition,
     launchNewsJob,
+    explainerCurrentId,
+    explainerDetail,
+    trackExplainerJob,
     refreshEnvCards,
     notice,
   } = useStudio();
 
+  const open = mode === "news" ? biliNewsDrawerOpen : explainerBiliOpen;
+  const onClose = useCallback(() => {
+    if (mode === "news") setBiliNewsDrawerOpen(false);
+    else setExplainerBiliOpen(false);
+  }, [mode, setBiliNewsDrawerOpen, setExplainerBiliOpen]);
+
   const [status, setStatus] = useState<BilibiliStatus | null>(null);
+  const [explainerPreview, setExplainerPreview] =
+    useState<ExplainerBilibiliPreviewPayload | null>(null);
+  const [history, setHistory] = useState<BilibiliPublishReceipt[]>([]);
   const [seasons, setSeasons] = useState<BilibiliSeasonItem[]>([]);
+  const seasonsLoadedRef = useRef(false);
   const [loadingSeasons, setLoadingSeasons] = useState(false);
   const [error, setError] = useState("");
+  const [dryRunOut, setDryRunOut] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -78,7 +99,7 @@ export function BilibiliDrawer() {
   const [qrMsg, setQrMsg] = useState("");
   const qrTimerRef = useRef<number | null>(null);
 
-  // Form fields
+  // Shared form fields
   const [title, setTitle] = useState("");
   const [desc, setDesc] = useState("");
   const [tagsText, setTagsText] = useState("");
@@ -103,8 +124,8 @@ export function BilibiliDrawer() {
   const [advOpen, setAdvOpen] = useState(false);
   const [cliHintOpen, setCliHintOpen] = useState(false);
 
-  const delivery = edition?.deliveries?.bilibili;
-  const film = delivery?.film || null;
+  const newsDelivery = edition?.deliveries?.bilibili;
+  const newsFilm = newsDelivery?.film || null;
 
   const stopQrPolling = useCallback(() => {
     if (qrTimerRef.current !== null) {
@@ -118,6 +139,7 @@ export function BilibiliDrawer() {
       setLoadingSeasons(true);
       try {
         const res = await rootApi<{ items: BilibiliSeasonItem[] }>("bilibili/seasons");
+        seasonsLoadedRef.current = true;
         setSeasons(res.items || []);
         if (!silent) {
           notice(
@@ -137,77 +159,113 @@ export function BilibiliDrawer() {
     [notice],
   );
 
+  const loadInitialData = useCallback(async () => {
+    setError("");
+    setDryRunOut("");
+    setForceDup(false);
+
+    if (mode === "news") {
+      if (!edition || !newsFilm) return;
+      const pack = newsDelivery?.publish;
+      const rawDesc = pack?.description_long || pack?.description_short || "";
+      setTitle(
+        Array.from(
+          pack?.selected ||
+            pack?.titles?.[0]?.title ||
+            `${edition.date} ${activeChannel.label}`,
+        )
+          .slice(0, 80)
+          .join(""),
+      );
+      setDesc(Array.from(rawDesc).slice(0, 2000).join(""));
+      setTagsText((pack?.tags || []).join(", "));
+      setHistory(newsDelivery?.publish_history || []);
+      setExplainerPreview(null);
+
+      const st = await newsApi<BilibiliStatus>("bilibili/status", currentChannel);
+      setStatus(st);
+      const cfg = st.config || ({} as BilibiliPublishConfig);
+      setTid(String(cfg.tid || 231));
+      setIncludeChapters(cfg.include_chapters !== false);
+      setPublishMode(cfg.publish_mode || "only_self");
+      setScheduleVal(defaultBiliDatetimeValue());
+      setDynamicText(cfg.dynamic_template || "");
+      setCopyright(cfg.copyright === 2 ? 2 : 1);
+      setSource(cfg.source || "");
+      setSubmitMode((cfg.submit as "web" | "app" | "b-cut-android") || "web");
+      setLine(cfg.line || "auto");
+      setLimit(String(cfg.limit || 3));
+      setTidV2(cfg.tid_v2 ? String(cfg.tid_v2) : "");
+      setSectionId(cfg.section_id ? String(cfg.section_id) : "");
+      setDescMode(cfg.desc_mode === "short" ? "short" : "long");
+      setNoReprint(cfg.no_reprint !== false);
+      setExtraFields(cfg.extra_fields || "");
+      if (st.ready && !seasonsLoadedRef.current) {
+        void loadSeasons(true);
+      }
+      return;
+    }
+
+    if (!explainerCurrentId) return;
+    const data = await explainerApi<ExplainerBilibiliPreviewResponse>(
+      `episodes/${encodeURIComponent(explainerCurrentId)}/bilibili/preview`,
+    );
+    setStatus(data.status);
+    setExplainerPreview(data.preview);
+    setHistory(data.history || []);
+    const p = data.preview;
+    const cfg = data.status?.config;
+    if (p) {
+      setTitle(p.title || "");
+      setDesc(p.base_desc || p.desc || "");
+      setTagsText((p.tags || []).join(", "));
+      setTid(String(p.tid || cfg?.tid || 231));
+      setIncludeChapters(p.include_chapters !== false);
+      setPublishMode(p.publish_mode || "only_self");
+      setScheduleVal(defaultBiliDatetimeValue());
+      setDynamicText(p.dynamic || "");
+      setCopyright(p.copyright === 2 ? 2 : 1);
+      setSource(p.source || "");
+      setSubmitMode(p.submit || "web");
+      setLine(p.line || "auto");
+      setLimit(String(p.limit || cfg?.limit || 3));
+      setTidV2(p.tid_v2 ? String(p.tid_v2) : "");
+      setNoReprint(p.no_reprint !== false);
+      setSectionId(p.section_id ? String(p.section_id) : "");
+      setExtraFields(p.extra_fields || "");
+    }
+    if (data.status?.ready && !seasonsLoadedRef.current) {
+      void loadSeasons(true);
+    }
+  }, [
+    activeChannel.label,
+    currentChannel,
+    edition,
+    explainerCurrentId,
+    loadSeasons,
+    mode,
+    newsDelivery?.publish,
+    newsDelivery?.publish_history,
+    newsFilm,
+  ]);
+
   useEffect(() => {
-    if (!biliNewsDrawerOpen) {
+    if (!open) {
       stopQrPolling();
       setQrOpen(false);
       return;
     }
-    if (!edition || !film) return;
-    setError("");
-    setForceDup(false);
-
-    const pack = delivery?.publish;
-    const rawDesc = pack?.description_long || pack?.description_short || "";
-    setTitle(
-      Array.from(
-        pack?.selected ||
-          pack?.titles?.[0]?.title ||
-          `${edition.date} ${activeChannel.label}`,
-      )
-        .slice(0, 80)
-        .join(""),
-    );
-    setDesc(Array.from(rawDesc).slice(0, 2000).join(""));
-    setTagsText((pack?.tags || []).join(", "));
-
     let cancelled = false;
-    (async () => {
-      try {
-        const st = await newsApi<BilibiliStatus>("bilibili/status", currentChannel);
-        if (cancelled) return;
-        setStatus(st);
-        const cfg = st.config || ({} as BilibiliPublishConfig);
-        setTid(String(cfg.tid || 231));
-        setIncludeChapters(cfg.include_chapters !== false);
-        setPublishMode(cfg.publish_mode || "only_self");
-        setScheduleVal(defaultBiliDatetimeValue());
-        setDynamicText(cfg.dynamic_template || "");
-        setCopyright(cfg.copyright === 2 ? 2 : 1);
-        setSource(cfg.source || "");
-        setSubmitMode((cfg.submit as "web" | "app" | "b-cut-android") || "web");
-        setLine(cfg.line || "auto");
-        setLimit(String(cfg.limit || 3));
-        setTidV2(cfg.tid_v2 ? String(cfg.tid_v2) : "");
-        setSectionId(cfg.section_id ? String(cfg.section_id) : "");
-        setDescMode(cfg.desc_mode === "short" ? "short" : "long");
-        setNoReprint(cfg.no_reprint !== false);
-        setExtraFields(cfg.extra_fields || "");
-        if (st.ready && seasons.length === 0) {
-          void loadSeasons(true);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "读取 B 站状态失败");
-        }
+    void loadInitialData().catch((err) => {
+      if (!cancelled) {
+        setError(err instanceof Error ? err.message : "读取 B 站投稿状态失败");
       }
-    })();
-
+    });
     return () => {
       cancelled = true;
       stopQrPolling();
     };
-  }, [
-    activeChannel.label,
-    biliNewsDrawerOpen,
-    currentChannel,
-    delivery?.publish,
-    edition,
-    film,
-    loadSeasons,
-    seasons.length,
-    stopQrPolling,
-  ]);
+  }, [loadInitialData, open, stopQrPolling]);
 
   const handleRefreshStatus = async () => {
     setError("");
@@ -221,8 +279,7 @@ export function BilibiliDrawer() {
         if (res.ok) notice(res.message || "登录态已刷新");
         else setError(res.message || "登录态刷新失败");
       } else {
-        const st = await newsApi<BilibiliStatus>("bilibili/status", currentChannel);
-        setStatus(st);
+        await loadInitialData();
       }
       await refreshEnvCards();
     } catch (err) {
@@ -280,6 +337,7 @@ export function BilibiliDrawer() {
             await refreshEnvCards();
             notice("B 站扫码登录成功");
             void loadSeasons(true);
+            if (mode === "explainer") void loadInitialData();
           } else {
             setQrUrl("");
             setQrMsg(res.message || "扫码未完成，请重试");
@@ -341,12 +399,31 @@ export function BilibiliDrawer() {
     setSavingConfig(true);
     try {
       const base = readSharedFields();
-      const saved = await newsApi<BilibiliPublishConfig>("bilibili/config", currentChannel, {
-        method: "PUT",
-        body: { ...base, dynamic_template: dynamicText.trim() },
-      });
-      setStatus((prev) => (prev ? { ...prev, config: saved } : prev));
-      notice("已保存为当前频道 B 站默认配置");
+      if (mode === "news") {
+        const saved = await newsApi<BilibiliPublishConfig>("bilibili/config", currentChannel, {
+          method: "PUT",
+          body: { ...base, dynamic_template: dynamicText.trim() },
+        });
+        setStatus((prev) => (prev ? { ...prev, config: saved } : prev));
+        notice(`已保存为「${activeChannel.label}」B 站默认配置`);
+      } else {
+        await explainerApi("bilibili/config", {
+          method: "PUT",
+          body: {
+            tid: base.tid,
+            copyright: base.copyright,
+            source: base.source,
+            submit: base.submit,
+            line: base.line,
+            publish_mode: base.publish_mode,
+            no_reprint: base.no_reprint,
+            include_chapters: base.include_chapters,
+            dynamic_template: dynamicText.trim(),
+            section_id: base.section_id,
+          },
+        });
+        notice("已保存为科普动画默认 B 站投稿配置");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "保存默认配置失败");
     } finally {
@@ -354,46 +431,104 @@ export function BilibiliDrawer() {
     }
   };
 
+  const buildExplainerPayload = () => {
+    const base = readSharedFields();
+    const req: Record<string, unknown> = {
+      title: title.trim(),
+      desc: desc.trim(),
+      tags: tagsText.trim(),
+      tid: base.tid,
+      publish_mode: base.publish_mode,
+      include_chapters: base.include_chapters,
+      dynamic: dynamicText.trim(),
+      copyright: base.copyright,
+      no_reprint: base.no_reprint,
+      source: base.source,
+      submit: base.submit,
+      line: base.line,
+      force: forceDup,
+    };
+    if (base.section_id) req.section_id = base.section_id;
+    if (base.publish_mode === "scheduled") req.dtime = scheduleVal.trim();
+    return req;
+  };
+
+  const handleDryRun = async () => {
+    if (mode !== "explainer" || !explainerCurrentId) return;
+    setError("");
+    setSubmitting(true);
+    try {
+      const res = await explainerApi<{ command?: string[] }>(
+        `episodes/${encodeURIComponent(explainerCurrentId)}/bilibili/publish`,
+        {
+          method: "POST",
+          body: { ...buildExplainerPayload(), dry_run: true },
+        },
+      );
+      setDryRunOut((res.command || []).join(" "));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "预演失败");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!edition) return;
     setError("");
+
     try {
       const base = readSharedFields();
-      let dtime: number | null = null;
-      if (base.publish_mode === "scheduled") {
-        if (!scheduleVal) throw new Error("请选择定时发布时间");
-        const ms = Date.parse(scheduleVal + ":00+08:00");
-        if (Number.isNaN(ms)) throw new Error("定时发布时间格式无效");
-        dtime = Math.floor(ms / 1000);
-        if (dtime < Math.floor(Date.now() / 1000) + 4 * 3600 + 60) {
-          throw new Error("定时发布时间必须晚于当前时间至少 4 小时");
+      if (mode === "news") {
+        if (!edition) return;
+        let dtime: number | null = null;
+        if (base.publish_mode === "scheduled") {
+          if (!scheduleVal) throw new Error("请选择定时发布时间");
+          const ms = Date.parse(scheduleVal + ":00+08:00");
+          if (Number.isNaN(ms)) throw new Error("定时发布时间格式无效");
+          dtime = Math.floor(ms / 1000);
+          if (dtime < Math.floor(Date.now() / 1000) + 4 * 3600 + 60) {
+            throw new Error("定时发布时间必须晚于当前时间至少 4 小时");
+          }
         }
-      }
-      const tags = tagsText
-        .split(/[,，\n]+/)
-        .map((t) => t.trim().replace(/^#+/, "").trim())
-        .filter(Boolean)
-        .slice(0, 10);
+        const tags = tagsText
+          .split(/[,，\n]+/)
+          .map((t) => t.trim().replace(/^#+/, "").trim())
+          .filter(Boolean)
+          .slice(0, 10);
 
-      setSubmitting(true);
-      await launchNewsJob({
-        kind: "publish_bilibili",
-        edition: edition.id,
-        target: "bilibili",
-        channel: currentChannel,
-        publish: {
-          ...base,
-          title: title.trim(),
-          desc: desc.trim(),
-          tags: tags.length ? tags : null,
-          dtime,
-          dynamic: dynamicText.trim(),
-          force: forceDup,
-        },
-      });
-      setBiliNewsDrawerOpen(false);
-      notice("已提交 B 站投稿任务");
+        setSubmitting(true);
+        await launchNewsJob({
+          kind: "publish_bilibili",
+          edition: edition.id,
+          target: "bilibili",
+          channel: currentChannel,
+          publish: {
+            ...base,
+            title: title.trim(),
+            desc: desc.trim(),
+            tags: tags.length ? tags : null,
+            dtime,
+            dynamic: dynamicText.trim(),
+            force: forceDup,
+          },
+        });
+        onClose();
+        notice("已提交 B 站投稿任务");
+      } else {
+        if (!explainerCurrentId) return;
+        setSubmitting(true);
+        const job = await explainerApi<ExplainerJob>(
+          `episodes/${encodeURIComponent(explainerCurrentId)}/bilibili/publish`,
+          {
+            method: "POST",
+            body: buildExplainerPayload(),
+          },
+        );
+        trackExplainerJob(job);
+        onClose();
+        notice(`已开始上传 ${explainerCurrentId}.mp4 到 B 站`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "投稿提交失败");
     } finally {
@@ -401,17 +536,27 @@ export function BilibiliDrawer() {
     }
   };
 
-  const pub = (delivery?.published || null) as BilibiliPublishReceipt | null;
-  const curVer =
-    film?.version || film?.url?.match(/\/film\/([a-f0-9]{24}|original)\//)?.[1];
-  const isDup = Boolean(
-    pub && (!curVer || !pub.render_version || pub.render_version === curVer),
-  );
+  // Duplicate guard calculation
+  const newsPub = (newsDelivery?.published || null) as BilibiliPublishReceipt | null;
+  const curNewsVer =
+    newsFilm?.version || newsFilm?.url?.match(/\/film\/([a-f0-9]{24}|original)\//)?.[1];
+  const dupReceipt: BilibiliPublishReceipt | null =
+    mode === "news"
+      ? newsPub && (!curNewsVer || !newsPub.render_version || newsPub.render_version === curNewsVer)
+        ? newsPub
+        : null
+      : explainerPreview?.existing_receipt || null;
 
   const partitions = status?.partitions || [];
   const tidMatched = partitions.some((p) => String(p.tid) === tid.trim());
   const lines = status?.lines || ["auto", "bda2", "bldsa", "tx"];
   const seasonMatched = seasons.some((s) => String(s.section_id) === sectionId.trim());
+  const chaptersHint =
+    mode === "news"
+      ? "在 B 站简介末尾写入时间轴锚点，观众点击即可空降对应新闻"
+      : explainerDetail?.chapters_text
+        ? "将在投稿简介末尾自动追加 00:00 章节看点"
+        : "暂无时间轴章节";
 
   let authPillTone: "ready" | "dirty" | "error" = "dirty";
   let authPillText = "检测中…";
@@ -449,12 +594,22 @@ export function BilibiliDrawer() {
     }
   }
 
+  const canSubmit =
+    Boolean(status?.ready) &&
+    !submitting &&
+    Boolean(title.trim()) &&
+    (mode === "news" || Boolean(explainerPreview));
+
   return (
     <SlideDrawer
-      open={biliNewsDrawerOpen}
-      onClose={() => setBiliNewsDrawerOpen(false)}
+      open={open}
+      onClose={onClose}
       title="投稿到 B 站"
-      subtitle={`${activeChannel.label}${edition ? ` · ${edition.date}` : ""} · 凭据保存在 ${shortCookiesPath(status?.cookies?.path)}`}
+      subtitle={
+        mode === "news"
+          ? `${activeChannel.label}${edition ? ` · ${edition.date}` : ""} · 凭据 ${shortCookiesPath(status?.cookies?.path)}`
+          : `科普剧集 ${explainerCurrentId} · 凭据 ${shortCookiesPath(status?.cookies?.path)}`
+      }
       badge={<StatusPill tone={authPillTone}>{authPillText}</StatusPill>}
       headerActions={
         <Button size="sm" variant="secondary" onClick={handleRefreshStatus}>
@@ -465,22 +620,37 @@ export function BilibiliDrawer() {
       width="lg"
       footer={
         <>
-          <Button
-            variant="secondary"
-            pill
-            onClick={handleSaveConfig}
-            disabled={savingConfig || !status}
-          >
-            {savingConfig ? "保存中…" : "保存为默认配置"}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              pill
+              onClick={handleSaveConfig}
+              disabled={savingConfig || !status}
+            >
+              {savingConfig ? "保存中…" : "保存为默认配置"}
+            </Button>
+            {mode === "explainer" && (
+              <Button
+                size="sm"
+                variant="ghost"
+                pill
+                disabled={!explainerPreview || submitting}
+                onClick={handleDryRun}
+              >
+                <Terminal className="h-3.5 w-3.5" />
+                预演命令
+              </Button>
+            )}
+          </div>
           <div className="flex items-center gap-2">
-            <Button variant="secondary" pill onClick={() => setBiliNewsDrawerOpen(false)}>
+            <Button variant="secondary" pill onClick={onClose}>
               取消
             </Button>
             <Button
               variant="bili"
               pill
-              disabled={!status?.ready || submitting || !title.trim()}
+              disabled={!canSubmit}
               onClick={handleSubmit}
             >
               <Upload className="h-3.5 w-3.5" />
@@ -580,13 +750,14 @@ export function BilibiliDrawer() {
           </Subcard>
         )}
 
-        {isDup && (
+        {dupReceipt && (
           <Subcard className="border-[var(--amber)]/40 bg-[var(--amber-soft)] p-3.5">
             <div className="flex items-start gap-2.5">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--amber)]" />
               <div className="space-y-2 text-[12.5px]">
                 <div className="font-medium text-[var(--ink)]">
-                  当前成片版本已投稿至 B 站（{pub?.bvid || "已有记录"}）。重复提交前请确认：
+                  当前成片版本已投稿至 B 站（{dupReceipt.bvid || dupReceipt.aid || "已有记录"}
+                  {dupReceipt.published_at ? ` · ${dupReceipt.published_at}` : ""}）。重复提交前请确认：
                 </div>
                 <label className="inline-flex cursor-pointer items-center gap-2 font-semibold text-[var(--ink)]">
                   <input
@@ -641,12 +812,22 @@ export function BilibiliDrawer() {
           />
         </Field>
 
-        <Field label="标签（逗号分隔，最多 10 个）">
+        <div className="flex items-center justify-between rounded-[12px] border border-[var(--edge)] bg-[var(--surface-sub)] px-3.5 py-2.5">
+          <div>
+            <div className="text-[13px] font-semibold text-[var(--ink)]">
+              自动附带分集章节时间戳
+            </div>
+            <div className="text-[11.5px] text-[var(--muted)]">{chaptersHint}</div>
+          </div>
+          <Switch checked={includeChapters} onChange={setIncludeChapters} />
+        </div>
+
+        <Field label="话题标签（逗号分隔，最多 10 个）">
           <input
             type="text"
             value={tagsText}
             onChange={(e) => setTagsText(e.target.value)}
-            placeholder="AI快讯, 大模型, 科技前沿"
+            placeholder={mode === "news" ? "AI快讯, 大模型, 科技前沿" : "大模型, 人工智能, 科普动画"}
             className="apple-input w-full"
           />
         </Field>
@@ -702,22 +883,17 @@ export function BilibiliDrawer() {
           </Field>
         )}
 
-        <div className="flex items-center justify-between rounded-[12px] border border-[var(--edge)] bg-[var(--surface-sub)] px-3.5 py-2.5">
-          <div>
-            <div className="text-[13px] font-semibold text-[var(--ink)]">自动附带分集章节时间戳</div>
-            <div className="text-[11.5px] text-[var(--muted)]">
-              在 B 站简介末尾写入时间轴锚点，观众点击即可空降对应新闻
-            </div>
-          </div>
-          <Switch checked={includeChapters} onChange={setIncludeChapters} />
-        </div>
-
-        <Field label="动态文案（可选，支持 {title} 等模板变量）">
+        <Field label="空间动态文案（可选）">
           <input
             type="text"
+            maxLength={233}
             value={dynamicText}
             onChange={(e) => setDynamicText(e.target.value)}
-            placeholder="今日科技热点速览，欢迎三连关注"
+            placeholder={
+              mode === "news"
+                ? "今日科技热点速览，欢迎三连关注（支持 {title}）"
+                : "留空则不自定义动态正文"
+            }
             className="apple-input w-full"
           />
         </Field>
@@ -728,7 +904,7 @@ export function BilibiliDrawer() {
             onClick={() => setAdvOpen((v) => !v)}
             className="flex w-full items-center justify-between px-3.5 py-2.5 text-[12.5px] font-semibold text-[var(--ink)] hover:bg-[var(--surface-hover)]"
           >
-            <span>高级参数（合集、线路、版权与新版分区）</span>
+            <span>高级参数（合集、线路、版权与投稿协议）</span>
             <ChevronDown
               className={cn("h-4 w-4 text-[var(--muted)] transition", advOpen && "rotate-180")}
             />
@@ -788,42 +964,38 @@ export function BilibiliDrawer() {
                   </select>
                 </Field>
 
-                <Field label="并发分片数 (1-8)">
-                  <input
-                    type="number"
-                    min={1}
-                    max={8}
-                    value={limit}
-                    onChange={(e) => setLimit(e.target.value)}
-                    className="apple-input w-full font-mono tabular-nums"
-                  />
-                </Field>
-
-                <Field label="新版二级分区 tid_v2（可选）">
-                  <input
-                    type="number"
-                    value={tidV2}
-                    onChange={(e) => setTidV2(e.target.value)}
-                    placeholder="留空按默认映射"
-                    className="apple-input w-full font-mono tabular-nums"
-                  />
-                </Field>
+                {mode === "news" && (
+                  <>
+                    <Field label="并发分片数 (1-8)">
+                      <input
+                        type="number"
+                        min={1}
+                        max={8}
+                        value={limit}
+                        onChange={(e) => setLimit(e.target.value)}
+                        className="apple-input w-full font-mono tabular-nums"
+                      />
+                    </Field>
+                    <Field label="新版二级分区 ID (tid_v2，可选)">
+                      <input
+                        type="number"
+                        min={1}
+                        value={tidV2}
+                        onChange={(e) => setTidV2(e.target.value)}
+                        placeholder="留空按默认"
+                        className="apple-input w-full font-mono tabular-nums"
+                      />
+                    </Field>
+                  </>
+                )}
               </div>
 
-              <Field label="加入 B 站合集小节">
-                <div className="flex flex-wrap items-center gap-2">
+              <Field label="加入 B 站合集 / 小节">
+                <div className="flex flex-wrap gap-2">
                   <select
-                    value={
-                      !sectionId.trim()
-                        ? ""
-                        : seasonMatched
-                          ? sectionId.trim()
-                          : "custom"
-                    }
+                    value={seasonMatched ? sectionId.trim() : sectionId ? "custom" : ""}
                     onChange={(e) => {
-                      const val = e.target.value;
-                      if (val === "") setSectionId("");
-                      else if (val !== "custom") setSectionId(val);
+                      if (e.target.value !== "custom") setSectionId(e.target.value);
                     }}
                     className="apple-input flex-1"
                   >
@@ -833,10 +1005,13 @@ export function BilibiliDrawer() {
                         {s.label || `${s.season_name} / ${s.section_name} (${s.section_id})`}
                       </option>
                     ))}
-                    <option value="custom">自定义小节 ID…</option>
+                    {sectionId && !seasonMatched && (
+                      <option value="custom">自定义小节 ID ({sectionId})</option>
+                    )}
                   </select>
                   <input
                     type="number"
+                    min={1}
                     value={sectionId}
                     onChange={(e) => setSectionId(e.target.value)}
                     placeholder="section_id"
@@ -846,32 +1021,84 @@ export function BilibiliDrawer() {
                     size="sm"
                     variant="secondary"
                     disabled={loadingSeasons || !status?.ready}
-                    onClick={() => loadSeasons(false)}
+                    onClick={() => void loadSeasons(false)}
                   >
                     {loadingSeasons ? "读取中…" : "读取合集"}
                   </Button>
                 </div>
               </Field>
 
+              {mode === "news" && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="默认选用简介版本">
+                    <select
+                      value={descMode}
+                      onChange={(e) =>
+                        setDescMode(e.target.value === "short" ? "short" : "long")
+                      }
+                      className="apple-input w-full"
+                    >
+                      <option value="long">详细长简介</option>
+                      <option value="short">精简短简介</option>
+                    </select>
+                  </Field>
+                  <Field label="扩展透传字段 (JSON，可选)">
+                    <input
+                      value={extraFields}
+                      onChange={(e) => setExtraFields(e.target.value)}
+                      placeholder='{"human_type2": ...}'
+                      className="apple-input w-full font-mono text-[12px]"
+                    />
+                  </Field>
+                </div>
+              )}
+
               <div className="flex items-center justify-between">
                 <span className="text-[12.5px] font-medium text-[var(--ink)]">
-                  声明未经作者授权禁止转载 (no_reprint)
+                  声明未经授权禁止转载
                 </span>
                 <Switch checked={noReprint} onChange={setNoReprint} />
               </div>
-
-              <Field label="附加 JSON 字段 (extra_fields，可选)">
-                <input
-                  type="text"
-                  value={extraFields}
-                  onChange={(e) => setExtraFields(e.target.value)}
-                  placeholder='{"dolby": 0}'
-                  className="apple-input w-full font-mono text-[12px]"
-                />
-              </Field>
             </div>
           )}
         </div>
+
+        {history.length > 0 && (
+          <Subcard className="space-y-1.5 p-3">
+            <div className="text-[11.5px] font-semibold text-[var(--muted)]">
+              历史投稿记录（{history.length}）
+            </div>
+            {history.map((h, i) => (
+              <div key={i} className="flex items-center justify-between gap-2 text-[12px]">
+                <span className="truncate">
+                  {h.url ? (
+                    <a
+                      href={h.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-mono text-[var(--accent-text)] hover:underline"
+                    >
+                      {h.bvid || h.aid}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  ) : (
+                    h.bvid || "已提交"
+                  )}{" "}
+                  · {h.title || ""}
+                </span>
+                <span className="shrink-0 text-[11px] text-[var(--muted)] tabular-nums">
+                  {h.published_at || ""}
+                </span>
+              </div>
+            ))}
+          </Subcard>
+        )}
+
+        {dryRunOut && (
+          <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-[10px] bg-[var(--log-bg)] p-3 font-mono text-[11px] text-[var(--log-ink)]">
+            {dryRunOut}
+          </pre>
+        )}
       </form>
     </SlideDrawer>
   );

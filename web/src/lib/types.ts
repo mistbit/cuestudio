@@ -7,7 +7,9 @@ export type ViewId =
   | "program"
   | "explainer"
   | "environment";
-export type NewsViewId = "film" | "edit" | "tasks" | "program";
+export type NewsViewId = "film" | "edit" | "program";
+export type NewsSubtab = "edit" | "publish" | "program";
+export type TasksScope = "all" | "news" | "explainer";
 export type TargetId = "bilibili" | "youtube" | "douyin";
 export type LangCode = "zh" | "en";
 export type ExplainerSubtab = "outline" | "media" | "voice";

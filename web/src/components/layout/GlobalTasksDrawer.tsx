@@ -1,21 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Activity, ExternalLink, RotateCcw, Sparkles, XCircle } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
 import { newsApi } from "../../lib/api";
 import { formatLiveElapsed } from "../../lib/format";
+import { NEWS_KIND_LABELS } from "../../lib/news";
 import type { ExplainerJob, TaskItem } from "../../lib/types";
 import { Button, SegmentedControl, SlideDrawer, StatusPill } from "../ui/Primitives";
-
-const KIND_LABELS: Record<string, string> = {
-  daily: "制作三平台成片",
-  prepare: "准备今日口播与截图",
-  translate: "生成英文口播稿",
-  voice: "生成单条配音",
-  voice_all: "批量补齐配音",
-  render: "合成视频成片",
-  publish_bilibili: "投稿到 B 站",
-  publish_youtube: "上传到 YouTube",
-};
 
 const EXP_KIND_LABELS: Record<string, string> = {
   ai_generate: "AI 提示词制片",
@@ -44,6 +34,7 @@ export function GlobalTasksDrawer() {
   const {
     globalTasksOpen,
     setGlobalTasksOpen,
+    workspace,
     activeChannel,
     currentChannel,
     tasks,
@@ -55,8 +46,14 @@ export function GlobalTasksDrawer() {
     notice,
   } = useStudio();
 
-  const [tab, setTab] = useState<"news" | "explainer">("news");
+  const [tab, setTab] = useState<"news" | "explainer">(workspace);
   const [expandedExpLog, setExpandedExpLog] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (globalTasksOpen) {
+      setTab(workspace);
+    }
+  }, [globalTasksOpen, workspace]);
 
   const handleCancelNews = async (t: TaskItem) => {
     try {
@@ -94,7 +91,7 @@ export function GlobalTasksDrawer() {
           variant="ghost"
           onClick={() => {
             setGlobalTasksOpen(false);
-            void navigateToView("tasks");
+            void navigateToView("tasks", { tasksScope: tab });
           }}
         >
           <span>完整任务页</span>
@@ -144,7 +141,7 @@ export function GlobalTasksDrawer() {
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <strong className="text-[13px] font-semibold text-[var(--ink)]">
-                          {KIND_LABELS[t.kind] || t.kind}
+                          {NEWS_KIND_LABELS[t.kind] || t.kind}
                         </strong>
                         <StatusPill tone={toneForState(t.state)}>
                           {stateLabel(t.state)}
@@ -182,7 +179,10 @@ export function GlobalTasksDrawer() {
                         variant="ghost"
                         onClick={() => {
                           setGlobalTasksOpen(false);
-                          void navigateToView("tasks", { taskId: t.id });
+                          void navigateToView("tasks", {
+                            taskId: t.id,
+                            tasksScope: "news",
+                          });
                         }}
                       >
                         详情
@@ -233,6 +233,19 @@ export function GlobalTasksDrawer() {
                         }
                       >
                         {showLogs ? "收起日志" : "日志"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setGlobalTasksOpen(false);
+                          void navigateToView("tasks", {
+                            explainerJobId: job.job_id,
+                            tasksScope: "explainer",
+                          });
+                        }}
+                      >
+                        详情
                       </Button>
                       <Button
                         size="sm"

@@ -14,16 +14,16 @@ import { runtimeToDraft, type RuntimeDraft } from "./types";
 
 const ENV_TABS: { value: EnvTabId; label: string }[] = [
   { value: "overview", label: "总览与健康" },
-  { value: "llm", label: "写稿模型与语音" },
+  { value: "llm", label: "模型与语音" },
   { value: "models", label: "本地模型与音色" },
-  { value: "sources", label: "频道与资讯源" },
+  { value: "sources", label: "频道栏目与素材源" },
   { value: "system", label: "账号定时与系统" },
 ];
 
 export function EnvironmentView() {
-  const { refreshEnvCards, registerDirtyHandler, notice } = useStudio();
+  const { envTab: tab, setEnvTab: setTab, refreshEnvCards, registerDirtyHandler, notice } =
+    useStudio();
 
-  const [tab, setTab] = useState<EnvTabId>("overview");
   const [rt, setRt] = useState<RuntimeSettings | null>(null);
   const [draft, setDraft] = useState<RuntimeDraft | null>(null);
   const [baseline, setBaseline] = useState<RuntimeDraft | null>(null);
@@ -58,21 +58,7 @@ export function EnvironmentView() {
 
   const anyDirty = runtimeDirty || sourcesDirty;
 
-  useEffect(() => {
-    registerDirtyHandler({
-      isDirty: () => anyDirty,
-      title: "放弃未保存的环境与配置？",
-      description:
-        runtimeDirty && sourcesDirty
-          ? "「全局配置」与「频道信源」均有未保存修改，离开后将丢失这些改动。"
-          : runtimeDirty
-            ? "「全局配置 (.env)」存在尚未保存的修改，离开后将丢失。"
-            : "「频道新闻数据源」存在尚未保存的修改，离开后将丢失。",
-    });
-    return () => registerDirtyHandler(null);
-  }, [anyDirty, registerDirtyHandler, runtimeDirty, sourcesDirty]);
-
-  const handleSaveRuntime = async () => {
+  const handleSaveRuntime = useCallback(async () => {
     if (!draft || !baseline || saving) return;
 
     const reqBody: Record<string, unknown> = {};
@@ -156,7 +142,22 @@ export function EnvironmentView() {
     } finally {
       setSaving(false);
     }
-  };
+  }, [baseline, draft, notice, refreshEnvCards, saving, setTab]);
+
+  useEffect(() => {
+    registerDirtyHandler({
+      isDirty: () => anyDirty,
+      title: "放弃未保存的环境与配置？",
+      description:
+        runtimeDirty && sourcesDirty
+          ? "「全局配置」与「频道信源」均有未保存修改，离开后将丢失这些改动。"
+          : runtimeDirty
+            ? "「全局配置 (.env)」存在尚未保存的修改，离开后将丢失。"
+            : "「频道新闻数据源」存在尚未保存的修改，离开后将丢失。",
+      save: runtimeDirty ? handleSaveRuntime : undefined,
+    });
+    return () => registerDirtyHandler(null);
+  }, [anyDirty, handleSaveRuntime, registerDirtyHandler, runtimeDirty, sourcesDirty]);
 
   return (
     <div className="mx-auto max-w-[1060px] space-y-4 pb-20">

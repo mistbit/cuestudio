@@ -138,11 +138,12 @@ export function EnvModelsTab({
       <Card className="space-y-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Cpu className="h-4 w-4 text-[var(--accent-text)]" />
               <h3 className="text-[15.5px] font-bold text-[var(--ink)]">
                 本地语音合成与对齐模型 (MLX / HuggingFace)
               </h3>
+              <StatusPill tone="working">双工坊共享</StatusPill>
             </div>
             <p className="mt-0.5 text-[12px] text-[var(--muted)]">
               缓存目录：{modelsStatus?.hf_cache_dir || "默认"} ·{" "}
@@ -248,9 +249,12 @@ export function EnvModelsTab({
           <div className="flex items-center gap-2">
             <Mic className="h-4 w-4 text-[var(--accent-text)]" />
             <div>
-              <h3 className="text-[15.5px] font-bold text-[var(--ink)]">
-                中文克隆音色参考音频 (Voice Clone)
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-[15.5px] font-bold text-[var(--ink)]">
+                  中文克隆音色参考音频 (Voice Clone)
+                </h3>
+                <StatusPill tone="neutral">资讯简报</StatusPill>
+              </div>
               <p className="text-[12px] text-[var(--muted)]">
                 用于本地 Qwen3-TTS 零样本克隆中文新闻主播声线（要求 1-60 秒清晰人声）。
               </p>

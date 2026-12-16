@@ -1,26 +1,8 @@
-import {
-  Activity,
-  Calendar,
-  ChevronDown,
-  Menu,
-  Play,
-  Search,
-} from "lucide-react";
-import { useStudio, VIEW_LABELS } from "../../context/StudioContext";
+import { Activity, Menu, Search } from "lucide-react";
+import { useStudio } from "../../context/StudioContext";
 import { formatExplainerTopbarLabel } from "../../lib/explainer";
 import { cn, dateLabel } from "../../lib/format";
-import { Button } from "../ui/Primitives";
-
-const NEWS_STAGE_SHORT: Record<string, string> = {
-  daily: "三平台出片",
-  prepare: "准备图文稿",
-  translate: "翻译英文稿",
-  voice: "生成配音",
-  voice_all: "批量配音",
-  render: "合成成片",
-  publish_bilibili: "B 站投稿",
-  publish_youtube: "上传 YouTube",
-};
+import { formatNewsTaskBadge } from "../../lib/news";
 
 export function Topbar() {
   const {
@@ -28,39 +10,52 @@ export function Topbar() {
     view,
     activeChannel,
     edition,
+    newsSidebarItems,
+    pendingNewsTaskId,
     tasks,
     activeExplainerSeries,
     explainerScript,
     explainerSeriesItems,
     explainerCurrentId,
     explainerActiveJob,
-    setEditionDrawerOpen,
-    setCoverageDrawerOpen,
     setCommandPaletteOpen,
     setGlobalTasksOpen,
-    setProduceDrawerOpen,
     setMobileSidebarOpen,
   } = useStudio();
 
-  const isEditionView = view === "film" || view === "edit";
   const activeExpEp = explainerSeriesItems.find(
     (e) => e.episode_id === explainerCurrentId,
   );
   const expNum = explainerScript?.episode_number || activeExpEp?.episode_number || "";
 
+  const activePendingNews = pendingNewsTaskId
+    ? newsSidebarItems.find(
+        (i) =>
+          i.is_pending &&
+          (i.active_task?.id === pendingNewsTaskId || i.failed_task?.id === pendingNewsTaskId),
+      )
+    : null;
+
   let crumbGroup = activeChannel.label;
-  let crumbPage = VIEW_LABELS[view];
+  let crumbPage = activePendingNews
+    ? `${activePendingNews.date ? dateLabel(activePendingNews.date) : "新期"}（准备中）`
+    : edition
+      ? dateLabel(edition.date)
+      : "期号工作区";
   if (view === "environment") {
     crumbGroup = "全局系统";
-    crumbPage = "环境与维护";
+    crumbPage = "设置与环境";
+  } else if (view === "tasks") {
+    crumbGroup = "全局系统";
+    crumbPage = "任务中心";
   } else if (workspace === "explainer") {
     crumbGroup = activeExplainerSeries.title || "科普动画工坊";
     crumbPage = expNum ? `EP${expNum}` : "剧集工作区";
   }
 
   // Dynamic task status across News + Explainer
-  const liveNews = tasks.find((t) => t.state === "running") ||
-    tasks.find((t) => t.state === "queued");
+  const liveNews =
+    tasks.find((t) => t.state === "running") || tasks.find((t) => t.state === "queued");
   const failedNews = !liveNews && tasks[0]?.state === "failed";
   const liveExp =
     explainerActiveJob &&
@@ -77,13 +72,13 @@ export function Topbar() {
     pillLabel = formatExplainerTopbarLabel(liveExp);
   } else if (liveNews) {
     pillTone = "running";
-    pillLabel = `${NEWS_STAGE_SHORT[liveNews.kind] || liveNews.kind}`;
+    pillLabel = formatNewsTaskBadge(liveNews);
   } else if (failedExp && view === "explainer") {
     pillTone = "error";
     pillLabel = "科普任务异常";
   } else if (failedNews) {
     pillTone = "error";
-    pillLabel = "最近任务异常";
+    pillLabel = "资讯任务异常";
   } else if (failedExp) {
     pillTone = "error";
     pillLabel = "科普任务异常";
@@ -101,7 +96,7 @@ export function Topbar() {
           <Menu className="h-4 w-4" />
         </button>
 
-        <div className="hidden min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[12px] text-[var(--muted)] sm:flex">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[12px] text-[var(--muted)]">
           <span className="shrink-0">{crumbGroup}</span>
           <span className="text-[var(--crumb-sep)]" aria-hidden="true">
             ›
@@ -110,35 +105,6 @@ export function Topbar() {
             {crumbPage}
           </strong>
         </div>
-
-        {isEditionView && (
-          <button
-            type="button"
-            onClick={() => setEditionDrawerOpen(true)}
-            className="inline-flex h-[30px] items-center gap-1.5 rounded-full border border-[var(--edge-strong)] bg-[var(--surface)] px-3 text-[12px] font-semibold whitespace-nowrap text-[var(--ink-2)] shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
-          >
-            <Calendar className="h-3.5 w-3.5 text-[var(--muted)]" />
-            <span>{edition ? dateLabel(edition.date) : "选择期号"}</span>
-            <ChevronDown className="h-3 w-3 text-[var(--muted)]" />
-          </button>
-        )}
-
-        {isEditionView && edition?.coverage && (
-          <button
-            type="button"
-            onClick={() => setCoverageDrawerOpen(true)}
-            className={cn(
-              "hidden h-7 items-center rounded-full px-2.5 text-[11.5px] font-semibold whitespace-nowrap md:inline-flex",
-              edition.coverage.failed
-                ? "bg-[var(--amber-soft)] text-[var(--amber)]"
-                : "bg-[var(--green-soft)] text-[var(--green)]",
-            )}
-          >
-            {edition.coverage.failed
-              ? `信源 ${edition.coverage.ok}/${edition.coverage.total}（${edition.coverage.failed} 异常）`
-              : `信源 ${edition.coverage.ok}/${edition.coverage.total} 正常`}
-          </button>
-        )}
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
@@ -146,7 +112,7 @@ export function Topbar() {
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
           aria-label="打开快捷指令面板"
-          className="inline-flex h-[30px] items-center gap-2 rounded-full border border-[var(--edge-strong)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)] xl:w-[190px] xl:justify-between xl:px-3"
+          className="inline-flex h-[30px] items-center gap-2 rounded-full border border-[var(--edge-strong)] bg-[var(--surface)] px-2.5 text-[12px] text-[var(--muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)] xl:w-[200px] xl:justify-between xl:px-3"
         >
           <span className="flex items-center gap-1.5">
             <Search className="h-3.5 w-3.5" />
@@ -164,7 +130,7 @@ export function Topbar() {
             onClick={() => setGlobalTasksOpen(true)}
             title="后台任务队列"
             aria-label="后台任务队列"
-            className="hidden h-[30px] w-[30px] items-center justify-center rounded-full border border-[var(--edge-strong)] bg-[var(--surface)] text-[var(--muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink)] sm:inline-flex"
+            className="inline-flex h-[30px] w-[30px] items-center justify-center rounded-full border border-[var(--edge-strong)] bg-[var(--surface)] text-[var(--muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
           >
             <Activity className="h-3.5 w-3.5" />
           </button>
@@ -175,7 +141,7 @@ export function Topbar() {
             onClick={() => setGlobalTasksOpen(true)}
             title="打开全站任务中心抽屉"
             className={cn(
-              "hidden h-[30px] items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold whitespace-nowrap transition sm:inline-flex",
+              "inline-flex h-[30px] items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold whitespace-nowrap transition",
               pillTone === "running"
                 ? "border-[var(--accent)]/25 bg-[var(--accent-soft)] text-[var(--accent-text)]"
                 : "border-[var(--red)]/25 bg-[var(--red-soft)] text-[var(--red)]",
@@ -191,19 +157,6 @@ export function Topbar() {
             />
             <span>{pillLabel}</span>
           </button>
-        )}
-
-        {workspace === "news" && view !== "environment" && (
-          <Button
-            variant="primary"
-            size="sm"
-            pill
-            onClick={() => setProduceDrawerOpen(true)}
-            className="h-[30px] px-3"
-          >
-            <Play className="h-3 w-3 fill-current" />
-            <span>制作成片</span>
-          </Button>
         )}
       </div>
     </header>

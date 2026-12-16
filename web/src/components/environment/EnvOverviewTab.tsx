@@ -17,7 +17,7 @@ export function EnvOverviewTab({
           <div>
             <h3 className="text-[15.5px] font-bold text-[var(--ink)]">核心运行依赖与环境健康</h3>
             <p className="text-[12px] text-[var(--muted)]">
-              必需依赖就绪即可完整制作新闻短片；可选模块仅在启用科普动画或直传投稿时需要。
+              统一检测「资讯简报」与「科普动画」双工坊运行依赖；必需项就绪即可出片，可选项按需配置。
             </p>
           </div>
           <CheckCircle2 className="h-5 w-5 text-[var(--green)] opacity-80" />
@@ -63,26 +63,26 @@ export function EnvOverviewTab({
         {[
           {
             tab: "llm" as EnvTabId,
-            title: "写稿模型与语音",
-            desc: "配置 OpenAI / Anthropic / Gemini 网关及 TTS 后端",
+            title: "模型与语音",
+            desc: "配置双工坊共享的 LLM 网关、资讯 TTS 与豆包语音凭据",
             icon: Sparkles,
           },
           {
             tab: "models" as EnvTabId,
             title: "本地模型与音色",
-            desc: "管理 Apple Silicon MLX 权重下载与参考克隆音色",
+            desc: "管理 Apple Silicon MLX 权重下载、对齐模型与克隆音色",
             icon: Cpu,
           },
           {
             tab: "sources" as EnvTabId,
-            title: "频道与资讯源",
-            desc: "定制自定义资讯频道、RSS/API 源与 AI 大模型周榜",
+            title: "频道栏目与素材源",
+            desc: "统一管理资讯频道/RSS、科普栏目矩阵、周榜与外部素材 API",
             icon: Globe,
           },
           {
             tab: "system" as EnvTabId,
             title: "账号定时与系统",
-            desc: "B 站扫码登录、macOS 定时排班、代理、编码与磁盘清理",
+            desc: "B 站与 YouTube 账号、定时排班、代理、编码与磁盘清理",
             icon: Settings,
           },
         ].map((item) => {

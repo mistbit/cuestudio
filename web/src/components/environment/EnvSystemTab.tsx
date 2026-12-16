@@ -294,9 +294,12 @@ export function EnvSystemTab({
           <div className="flex items-center gap-2">
             <UserCheck className="h-4 w-4 text-[var(--bili)]" />
             <div>
-              <h3 className="text-[15.5px] font-bold text-[var(--ink)]">
-                B 站全局投稿账号与 biliup 工具
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-[15.5px] font-bold text-[var(--ink)]">
+                  B 站全局投稿账号与 biliup 工具
+                </h3>
+                <StatusPill tone="working">双工坊共享</StatusPill>
+              </div>
               <p className="text-[12px] text-[var(--muted)]">
                 凭据路径：{bili?.cookies?.path || ".cache/bilibili/cookies.json"}（全局共享）
               </p>
@@ -376,9 +379,12 @@ export function EnvSystemTab({
           <div className="flex items-center gap-2">
             <Youtube className="h-4 w-4 text-[var(--red)]" />
             <div>
-              <h3 className="text-[15.5px] font-bold text-[var(--ink)]">
-                YouTube 全局上传账号与 Google OAuth 配置
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-[15.5px] font-bold text-[var(--ink)]">
+                  YouTube 全局上传账号与 Google OAuth 配置
+                </h3>
+                <StatusPill tone="neutral">资讯简报</StatusPill>
+              </div>
               <p className="text-[12px] text-[var(--muted)]">
                 用于英语资讯简报一键私密上传到 YouTube Studio；填写下方客户端 ID 与密钥并保存后即可授权连接。
               </p>
@@ -499,9 +505,12 @@ export function EnvSystemTab({
         <div className="flex items-center gap-2">
           <CalendarClock className="h-4 w-4 text-[var(--accent-text)]" />
           <div>
-            <h3 className="text-[15.5px] font-bold text-[var(--ink)]">
-              每日无人值守定时制片 (Launchd / Cron)
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-[15.5px] font-bold text-[var(--ink)]">
+                每日无人值守定时制片 (Launchd / Cron)
+              </h3>
+              <StatusPill tone="neutral">资讯简报</StatusPill>
+            </div>
             <p className="text-[12px] text-[var(--muted)]">
               {isDarwin
                 ? "在 macOS 上可直接一键安装/更新 LaunchAgent 定时任务；非 macOS 可复制下方 Cron 命令。"
@@ -608,11 +617,12 @@ export function EnvSystemTab({
 
       {/* Render, Paths, Binaries & Proxy */}
       <Card className="space-y-4 p-5">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Settings className="h-4 w-4 text-[var(--accent-text)]" />
           <h3 className="text-[15.5px] font-bold text-[var(--ink)]">
             渲染编码、存储路径、外部程序与网络代理
           </h3>
+          <StatusPill tone="working">双工坊共享</StatusPill>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

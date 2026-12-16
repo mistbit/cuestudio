@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { Calendar, Check, FileText, Sparkles } from "lucide-react";
+import { Calendar, Check, FileText, Loader2, Sparkles } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
 import { cn, dateLabel, shanghaiToday } from "../../lib/format";
-import { Button, Field, SlideDrawer, Subcard } from "../ui/Primitives";
+import { formatNewsTaskBadge } from "../../lib/news";
+import { Button, Field, SlideDrawer, StatusPill, Subcard } from "../ui/Primitives";
 
 export function EditionDrawer() {
   const {
@@ -10,6 +11,9 @@ export function EditionDrawer() {
     setEditionDrawerOpen,
     activeChannel,
     library,
+    newsSidebarItems,
+    pendingNewsTaskId,
+    selectPendingNewsTask,
     edition,
     reloadEdition,
     launchNewsJob,
@@ -49,6 +53,8 @@ export function EditionDrawer() {
     }
   };
 
+  const pendingItems = newsSidebarItems.filter((i) => i.is_pending);
+
   return (
     <SlideDrawer
       open={editionDrawerOpen}
@@ -86,6 +92,59 @@ export function EditionDrawer() {
           </form>
         </Subcard>
 
+        {pendingItems.length > 0 && (
+          <div>
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[12px] font-semibold text-[var(--muted)]">
+                正在准备的新期（{pendingItems.length}）
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              {pendingItems.map((item) => {
+                const task = item.active_task || item.failed_task;
+                if (!task) return null;
+                const active = pendingNewsTaskId === task.id;
+                const isLive = Boolean(item.active_task);
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={async () => {
+                      await selectPendingNewsTask(task.id);
+                      setEditionDrawerOpen(false);
+                    }}
+                    className={cn(
+                      "flex w-full items-center justify-between rounded-[12px] border px-3.5 py-2.5 text-left transition",
+                      active
+                        ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                        : "border-[var(--edge)] bg-[var(--surface-sub)] hover:bg-[var(--surface-hover)]",
+                    )}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      {isLive ? (
+                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--accent-text)]" />
+                      ) : (
+                        <Calendar className="h-4 w-4 shrink-0 text-[var(--red)]" />
+                      )}
+                      <div>
+                        <div className="text-[13.5px] font-semibold text-[var(--ink)]">
+                          {item.date ? dateLabel(item.date) : "新一期资讯"}
+                        </div>
+                        <div className="text-[11px] text-[var(--muted)]">
+                          {isLive ? "后台任务执行中，完成后自动归档" : task.error || "执行失败，点击查看日志"}
+                        </div>
+                      </div>
+                    </div>
+                    <StatusPill tone={isLive ? "working" : "error"}>
+                      {formatNewsTaskBadge(task)}
+                    </StatusPill>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div>
           <div className="mb-2 flex items-center justify-between">
             <span className="text-[12px] font-semibold text-[var(--muted)]">
@@ -99,7 +158,7 @@ export function EditionDrawer() {
           ) : (
             <div className="space-y-1.5">
               {library.map((item) => {
-                const active = edition?.id === item.id;
+                const active = !pendingNewsTaskId && edition?.id === item.id;
                 return (
                   <button
                     key={item.id}

@@ -21,6 +21,7 @@ import {
 import { useStudio } from "../../context/StudioContext";
 import { formatExplainerJobBadge } from "../../lib/explainer";
 import { cn, dateLabel, spaced } from "../../lib/format";
+import { formatNewsTaskBadge, shortEditionSuffix } from "../../lib/news";
 
 interface CmdItem {
   id: string;
@@ -40,14 +41,18 @@ export function CommandPalette() {
     workspace,
     activeChannel,
     channels,
-    library,
+    newsSidebarItems,
     edition,
+    explainerSeries,
     explainerSidebarItems,
     switchWorkspace,
     navigateToView,
     switchChannel,
+    switchExplainerSeries,
+    selectPendingNewsTask,
+    openNewsChannelModal,
+    openExplainerSeriesModal,
     refreshAll,
-    reloadEdition,
     setSelectedStoryIdx,
     setProduceDrawerOpen,
     setEditionDrawerOpen,
@@ -90,41 +95,41 @@ export function CommandPalette() {
         run: () => switchWorkspace("explainer"),
       },
       {
-        id: "nav-film",
-        title: "出片与发布",
-        subtitle: "预览 B 站 / YouTube / 抖音成片与发布文案",
-        cat: "资讯频道",
-        icon: <Film className="h-4 w-4" />,
-        run: () => navigateToView("film"),
-      },
-      {
         id: "nav-edit",
-        title: "稿件审阅台",
+        title: "资讯 · 稿件审阅",
         subtitle: "编辑中英文口播稿、试听波形配音与核对原文截图",
         cat: "资讯频道",
         icon: <FileText className="h-4 w-4" />,
-        run: () => navigateToView("edit"),
+        run: () => navigateToView("film", { newsSubtab: "edit" }),
       },
       {
-        id: "nav-tasks",
-        title: "任务与流水线",
-        subtitle: "查看采集、配音、视频渲染与投稿队列进度",
+        id: "nav-film",
+        title: "资讯 · 标题与简介发布包",
+        subtitle: "AI 标题候选、长短双版简介与三平台成片预览",
         cat: "资讯频道",
-        icon: <Activity className="h-4 w-4" />,
-        run: () => navigateToView("tasks"),
+        icon: <Film className="h-4 w-4" />,
+        run: () => navigateToView("film", { newsSubtab: "publish" }),
       },
       {
         id: "nav-program",
-        title: "节目与视听设置",
+        title: "资讯 · 节目与视听设置",
         subtitle: "开场收尾词、英文主播音色、视觉风格与背景音",
         cat: "资讯频道",
         icon: <Sliders className="h-4 w-4" />,
-        run: () => navigateToView("program"),
+        run: () => navigateToView("film", { newsSubtab: "program" }),
+      },
+      {
+        id: "nav-tasks",
+        title: "任务中心（全站流水线）",
+        subtitle: "统一追踪资讯频道与科普动画的后台任务、进度与日志",
+        cat: "全局系统",
+        icon: <Activity className="h-4 w-4" />,
+        run: () => navigateToView("tasks", { tasksScope: "all" }),
       },
       {
         id: "nav-env",
-        title: "环境与系统维护",
-        subtitle: "依赖检测、大模型、TTS 引擎、资讯源、B 站登录与清理",
+        title: "设置与环境（跨工坊配置）",
+        subtitle: "运行依赖、大模型、TTS、频道栏目信源、账号定时与清理",
         cat: "全局系统",
         icon: <Cpu className="h-4 w-4" />,
         run: () => navigateToView("environment"),
@@ -134,11 +139,22 @@ export function CommandPalette() {
     for (const ch of channels) {
       list.push({
         id: `ch-${ch.id}`,
-        title: `切换频道 · ${ch.label}`,
+        title: `切换资讯频道 · ${ch.label}`,
         subtitle: ch.source_label,
         cat: "资讯频道",
         icon: <Layers className="h-4 w-4" />,
         run: () => switchChannel(ch.id),
+      });
+    }
+
+    for (const series of explainerSeries) {
+      list.push({
+        id: `series-${series.id}`,
+        title: `切换科普栏目 · ${series.title}`,
+        subtitle: series.description || (series.kind === "github_repo" ? "GitHub 开源拆解" : "通用科普动画"),
+        cat: "科普栏目",
+        icon: <Sparkles className="h-4 w-4" />,
+        run: () => switchExplainerSeries(series.id),
       });
     }
 
@@ -172,11 +188,19 @@ export function CommandPalette() {
         },
         {
           id: "act-edition",
-          title: "切换期号 / 载入日报",
+          title: "切换期号 / 拉取新期",
           subtitle: "浏览历史期号或按日期拉取新日报",
           cat: "操作",
           icon: <Calendar className="h-4 w-4" />,
           run: () => setEditionDrawerOpen(true),
+        },
+        {
+          id: "act-new-channel",
+          title: "新建资讯频道",
+          subtitle: "创建自定义资讯频道并配置主题色与版块",
+          cat: "操作",
+          icon: <Layers className="h-4 w-4" />,
+          run: () => openNewsChannelModal(null),
         },
       );
     } else {
@@ -213,6 +237,14 @@ export function CommandPalette() {
             await switchWorkspace("explainer");
             setExplainerCreateOpen(true);
           },
+        },
+        {
+          id: "act-new-series",
+          title: "新建科普栏目",
+          subtitle: "创建通用科普或 GitHub 开源拆解新栏目",
+          cat: "操作",
+          icon: <Layers className="h-4 w-4" />,
+          run: () => openExplainerSeriesModal(null),
         },
       );
     }
@@ -252,18 +284,28 @@ export function CommandPalette() {
       },
     );
 
-    for (const e of library.slice(0, 6)) {
-      list.push({
-        id: `ed-${e.id}`,
-        title: `载入期号 · ${dateLabel(e.date)}`,
-        subtitle: e.id,
-        cat: "期号",
-        icon: <Calendar className="h-4 w-4" />,
-        run: async () => {
-          await navigateToView("film");
-          await reloadEdition(e.id);
-        },
-      });
+    for (const item of newsSidebarItems.slice(0, 8)) {
+      const pendingTask = item.active_task || item.failed_task;
+      if (item.is_pending && pendingTask) {
+        list.push({
+          id: `ed-${item.key}`,
+          title: `资讯新期 · ${item.date ? dateLabel(item.date) : "准备中"}`,
+          subtitle: `${activeChannel.label} · ${formatNewsTaskBadge(pendingTask)}`,
+          cat: "期号",
+          icon: <Calendar className="h-4 w-4" />,
+          run: () => selectPendingNewsTask(pendingTask.id),
+        });
+      } else if (item.edition_id) {
+        const suf = shortEditionSuffix(item.edition_id);
+        list.push({
+          id: `ed-${item.edition_id}`,
+          title: `载入期号 · ${dateLabel(item.date)}${suf ? ` (${suf})` : ""}`,
+          subtitle: item.edition_id,
+          cat: "期号",
+          icon: <Calendar className="h-4 w-4" />,
+          run: () => switchWorkspace("news", { editionId: item.edition_id! }),
+        });
+      }
     }
 
     if (edition?.stories?.length) {
@@ -275,7 +317,7 @@ export function CommandPalette() {
           cat: "选题",
           icon: <AlignLeft className="h-4 w-4" />,
           run: async () => {
-            await navigateToView("edit");
+            await navigateToView("film", { newsSubtab: "edit" });
             setSelectedStoryIdx(idx);
           },
         });
@@ -287,11 +329,14 @@ export function CommandPalette() {
     activeChannel.label,
     channels,
     edition?.stories,
+    explainerSeries,
     explainerSidebarItems,
-    library,
     navigateToView,
+    newsSidebarItems,
+    openExplainerSeriesModal,
+    openNewsChannelModal,
     refreshAll,
-    reloadEdition,
+    selectPendingNewsTask,
     setEditionDrawerOpen,
     setExplainerAdvancedOpen,
     setExplainerCreateOpen,
@@ -300,6 +345,7 @@ export function CommandPalette() {
     setSelectedStoryIdx,
     setShortcutsOpen,
     switchChannel,
+    switchExplainerSeries,
     switchWorkspace,
     theme,
     toggleTheme,

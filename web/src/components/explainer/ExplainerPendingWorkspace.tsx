@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Check,
   ChevronDown,
+  ExternalLink,
   Film,
   Loader2,
   RotateCcw,
@@ -162,10 +163,11 @@ export function ExplainerPendingWorkspace({
 }) {
   const {
     explainerCurrentId,
-    explainerSidebarItems,
+    explainerSeriesItems,
     selectExplainerEpisode,
     triggerExplainerPrompt,
     dismissExplainerJob,
+    navigateToView,
   } = useStudio();
 
   const [showJobLogs, setShowJobLogs] = useState(true);
@@ -191,7 +193,7 @@ export function ExplainerPendingWorkspace({
             aria-label="选择科普剧集"
             className="apple-input h-9 w-full truncate py-1.5 text-[12.5px] font-semibold lg:hidden"
           >
-            {explainerSidebarItems.map((ep) => (
+            {explainerSeriesItems.map((ep) => (
               <option key={ep.episode_id} value={ep.episode_id}>
                 EP{ep.episode_number} · {ep.title}
                 {ep.active_job
@@ -252,11 +254,27 @@ export function ExplainerPendingWorkspace({
               </Button>
             </>
           )}
+          {job && (
+            <Button
+              size="sm"
+              variant="secondary"
+              pill
+              onClick={() =>
+                void navigateToView("tasks", {
+                  explainerJobId: job.job_id,
+                  tasksScope: "explainer",
+                })
+              }
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              任务中心详情
+            </Button>
+          )}
         </div>
       </div>
 
       {/* Matching 2-Column Workspace Layout */}
-      <div className="grid grid-cols-1 gap-6 pb-8 lg:grid-cols-[minmax(0,1fr)_minmax(360px,44%)] xl:grid-cols-[minmax(0,1fr)_minmax(440px,48%)] lg:items-start">
+      <div className="grid grid-cols-1 gap-6 pb-8 lg:grid-cols-[minmax(0,1fr)_minmax(350px,42%)] xl:grid-cols-[minmax(0,1fr)_minmax(420px,44%)] lg:items-start">
         {/* Left Column: Prompt Summary + Pipeline Stepper + Script Placeholder */}
         <div className="min-w-0 space-y-3">
           {job?.prompt && (

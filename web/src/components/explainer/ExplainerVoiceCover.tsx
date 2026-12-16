@@ -21,6 +21,15 @@ function renderHighlightedHeadline(headline: string, highlight: string): React.R
   );
 }
 
+function formatSpeechMultiplier(rate: number): string {
+  const mult = Math.max(0.5, 1 + (Number(rate) || 0) / 100);
+  return `${mult.toFixed(2)}×`;
+}
+
+function formatBgmPercent(gain: number): string {
+  return `${Math.round(Math.max(0, Number(gain) || 0) * 100)}%`;
+}
+
 export function ExplainerVoiceCover() {
   const {
     explainerMeta,
@@ -241,7 +250,8 @@ export function ExplainerVoiceCover() {
         <div className="flex items-center justify-between gap-2">
           <div className="text-[14.5px] font-bold text-[var(--ink)]">配音音色与背景音</div>
           <span className="font-mono text-[11.5px] text-[var(--muted)] tabular-nums">
-            语速 {explainerScript.speech_rate >= 0 ? `+${explainerScript.speech_rate}` : explainerScript.speech_rate}
+            语速 {formatSpeechMultiplier(explainerScript.speech_rate)} · BGM{" "}
+            {explainerScript.bgm_enabled ? formatBgmPercent(explainerScript.bgm_gain) : "关"}
           </span>
         </div>
 
@@ -283,9 +293,12 @@ export function ExplainerVoiceCover() {
           <Field
             label={
               <span className="flex items-center justify-between">
-                <span>语速调节</span>
-                <span className="font-mono text-[11px] tabular-nums">
-                  {explainerScript.speech_rate}
+                <span>播报语速倍率</span>
+                <span className="font-mono text-[11.5px] font-semibold text-[var(--accent-text)] tabular-nums">
+                  {formatSpeechMultiplier(explainerScript.speech_rate)}{" "}
+                  <span className="font-normal text-[var(--muted)]">
+                    ({explainerScript.speech_rate >= 0 ? `+${explainerScript.speech_rate}` : explainerScript.speech_rate})
+                  </span>
                 </span>
               </span>
             }
@@ -294,7 +307,7 @@ export function ExplainerVoiceCover() {
               type="range"
               min={-50}
               max={100}
-              step={1}
+              step={5}
               value={explainerScript.speech_rate}
               onChange={(e) =>
                 updateExplainerScript(
@@ -309,9 +322,11 @@ export function ExplainerVoiceCover() {
           <Field
             label={
               <span className="flex items-center justify-between">
-                <span>BGM 增益</span>
-                <span className="font-mono text-[11px] tabular-nums">
-                  {Number(explainerScript.bgm_gain || 0).toFixed(2)}
+                <span>背景音乐 (BGM)</span>
+                <span className="font-mono text-[11.5px] font-semibold text-[var(--muted)] tabular-nums">
+                  {explainerScript.bgm_enabled
+                    ? formatBgmPercent(explainerScript.bgm_gain)
+                    : "已关闭"}
                 </span>
               </span>
             }

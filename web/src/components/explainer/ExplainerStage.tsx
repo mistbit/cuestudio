@@ -46,6 +46,7 @@ export function ExplainerStage({
     explainerSidebarItems,
     selectExplainerEpisode,
     dismissExplainerJob,
+    navigateToView,
     setLightbox,
     notice,
   } = useStudio();
@@ -160,6 +161,19 @@ export function ExplainerStage({
               <Button size="sm" variant="ghost" onClick={() => setShowJobLogs((v) => !v)}>
                 日志
                 <ChevronDown className={cn("h-3.5 w-3.5", showJobLogs && "rotate-180")} />
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  void navigateToView("tasks", {
+                    explainerJobId: currentJob.job_id,
+                    tasksScope: "explainer",
+                  })
+                }
+                className="text-[var(--accent-text)]"
+              >
+                详情
               </Button>
               {currentJob.state === "failed" && (
                 <Button

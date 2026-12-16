@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Ban,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -54,7 +55,7 @@ function parseDraftValue(raw: string | undefined, fallback: StoryItem): ParsedDr
   return { text: raw, previous: fallback.text, title: fallback.title };
 }
 
-export function NewsEditView() {
+export function NewsEditView({ compact = false }: { compact?: boolean }) {
   const {
     currentChannel,
     activeChannel,
@@ -87,6 +88,7 @@ export function NewsEditView() {
   } = useStudio();
 
   const [search, setSearch] = useState("");
+  const [queueOpen, setQueueOpen] = useState(false);
   const [proofIndex, setProofIndex] = useState(0);
   const [busy, setBusy] = useState(false);
   const [dragStoryId, setDragStoryId] = useState<string | null>(null);
@@ -110,8 +112,8 @@ export function NewsEditView() {
     currentStory && currentDraft && currentDraft.previous !== currentStory.text,
   );
 
-  const maxCopyLen = currentLang === "en" ? 900 : 320;
-  const maxTitleLen = currentLang === "en" ? 120 : 48;
+  const maxCopyLen = currentLang === "en" ? 400 : 220;
+  const maxTitleLen = currentLang === "en" ? 100 : 48;
   const estSeconds = estimateSpeechSeconds(copyVal, currentLang, speechRate);
 
   useEffect(() => {
@@ -359,11 +361,22 @@ export function NewsEditView() {
   const headlineLen = Array.from(headlineVal).length;
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[290px_minmax(0,1fr)] lg:items-start">
-      {/* Left Sticky Story Queue */}
-      <Card className="flex flex-col overflow-hidden lg:sticky lg:top-5 lg:max-h-[calc(100vh-96px)]">
+    <div
+      className={cn(
+        compact
+          ? "space-y-3"
+          : "grid gap-4 lg:grid-cols-[290px_minmax(0,1fr)] lg:items-start",
+      )}
+    >
+      {/* Story Queue (sidebar when full-width, compact collapsible bar when stage is open) */}
+      <Card
+        className={cn(
+          "flex flex-col overflow-hidden",
+          !compact && "lg:sticky lg:top-5 lg:max-h-[calc(100vh-96px)]",
+        )}
+      >
         <div className="space-y-2.5 border-b border-[var(--edge)] p-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <SegmentedControl<LangCode>
               value={currentLang}
               onChange={(l) => void switchLang(l)}
@@ -372,30 +385,93 @@ export function NewsEditView() {
                 { value: "en", label: "英文稿" },
               ]}
             />
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={busy || edition.has_script === false}
-              onClick={handleVoiceAll}
-            >
-              <Mic className="h-3.5 w-3.5" />
-              全期配音
-            </Button>
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy || edition.has_script === false}
+                onClick={handleVoiceAll}
+              >
+                <Mic className="h-3.5 w-3.5" />
+                全期配音
+              </Button>
+              {compact && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setQueueOpen((v) => !v)}
+                >
+                  <span>{queueOpen ? "收起编排" : `全部选题 (${stories.length})`}</span>
+                  <ChevronDown
+                    className={cn("h-3.5 w-3.5 transition", queueOpen && "rotate-180")}
+                  />
+                </Button>
+              )}
+            </div>
           </div>
 
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索选题或版块…"
-              className="apple-input w-full py-1.5 pl-9 pr-3 text-[12.5px]"
-            />
-          </div>
+          {/* Compact quick-index strip when queue is collapsed in dual-column mode */}
+          {compact && !queueOpen && stories.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {stories.map((s, idx) => {
+                const selected = idx === selectedStoryIdx;
+                const hasDraft = Boolean(pendingDrafts[draftKeyFor(s.id)]);
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    title={`${formatPadTwo(idx + 1)} · ${spaced(s.title)}`}
+                    onClick={() => setSelectedStoryIdx(idx)}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-[7px] border px-2 py-1 font-mono text-[11px] font-semibold tabular-nums transition",
+                      selected
+                        ? "border-[var(--accent)] bg-[var(--accent)] text-white"
+                        : "border-[var(--edge)] bg-[var(--surface-sub)] text-[var(--ink-2)] hover:border-[var(--accent)]",
+                      s.excluded && "line-through opacity-50",
+                    )}
+                  >
+                    <span>{formatPadTwo(idx + 1)}</span>
+                    {!s.excluded && (
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full",
+                          selected
+                            ? "bg-white/90"
+                            : hasDraft
+                              ? "bg-[var(--amber)]"
+                              : s.audio
+                                ? "bg-[var(--green-dot)]"
+                                : "bg-[var(--tertiary)]",
+                        )}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {(!compact || queueOpen) && (
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="搜索选题或版块…"
+                className="apple-input w-full py-1.5 pl-9 pr-3 text-[12.5px]"
+              />
+            </div>
+          )}
         </div>
 
-        <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
+        {(!compact || queueOpen) && (
+        <div
+          className={cn(
+            "flex-1 space-y-0.5 overflow-y-auto p-2",
+            compact && "max-h-[260px]",
+          )}
+        >
           {stories.map((s, idx) => {
             if (
               query &&
@@ -517,6 +593,7 @@ export function NewsEditView() {
             );
           })}
         </div>
+        )}
       </Card>
 
       {/* Right Workspace */}

@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ExternalLink,
   Image as ImageIcon,
   Loader2,
-  MoreHorizontal,
   Play,
   Plus,
   RefreshCw,
@@ -18,8 +17,9 @@ import {
 import { useStudio } from "../../context/StudioContext";
 import { explainerApi } from "../../lib/api";
 import { formatExplainerJobBadge } from "../../lib/explainer";
-import { formatPadTwo } from "../../lib/format";
+import { cn, formatPadTwo } from "../../lib/format";
 import type { ExplainerJob, ExplainerMediaAsset, ExplainerSubtab } from "../../lib/types";
+import { StudioWorkHeader, type StudioMoreMenuItem } from "../shared/StudioWorkHeader";
 import { Button, Card, SegmentedControl, SlideDrawer } from "../ui/Primitives";
 import { ExplainerAdvancedDrawer } from "./ExplainerAdvancedDrawer";
 import { ExplainerDirector } from "./ExplainerDirector";
@@ -42,6 +42,8 @@ export function ExplainerView() {
     explainerDirty,
     explainerSubtab,
     setExplainerSubtab,
+    stageVisible,
+    toggleStageVisible,
     setExplainerAdvancedOpen,
     setExplainerCreateOpen,
     setExplainerBiliOpen,
@@ -57,13 +59,11 @@ export function ExplainerView() {
   } = useStudio();
 
   const [expandedScenes, setExpandedScenes] = useState<Set<string>>(new Set());
-  const [moreOpen, setMoreOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [autoCasting, setAutoCasting] = useState(false);
   const [mediaPickerSceneId, setMediaPickerSceneId] = useState<string | null>(null);
   const [mediaCountOverride, setMediaCountOverride] = useState<number | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const moreRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setMediaPickerSceneId(null);
@@ -99,17 +99,6 @@ export function ExplainerView() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [explainerDirty, saveExplainerScript, saving]);
 
-  useEffect(() => {
-    if (!moreOpen) return;
-    const onDocClick = (e: MouseEvent) => {
-      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
-        setMoreOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
-  }, [moreOpen]);
-
   const speakerDisplayName = (speakerId: string) => {
     const all = [
       ...(explainerMeta?.volc_speakers || []),
@@ -118,47 +107,58 @@ export function ExplainerView() {
     return all.find((s) => s.id === speakerId)?.name || speakerId;
   };
 
-  const triggerBuild = async ({
-    scenes = null,
-    force = false,
-    skipRender = false,
-  }: {
-    scenes?: string[] | null;
-    force?: boolean;
-    skipRender?: boolean;
-  } = {}) => {
-    if (!explainerCurrentId || !explainerScript) return;
-    try {
-      if (explainerDirty) await saveExplainerScript(false);
-      const job = await explainerApi<ExplainerJob>(
-        `episodes/${encodeURIComponent(explainerCurrentId)}/build`,
-        {
-          method: "POST",
-          body: {
-            scenes,
-            force,
-            skip_render: skipRender,
-            verify_frames: true,
+  const triggerBuild = useCallback(
+    async ({
+      scenes = null,
+      force = false,
+      skipRender = false,
+    }: {
+      scenes?: string[] | null;
+      force?: boolean;
+      skipRender?: boolean;
+    } = {}) => {
+      if (!explainerCurrentId || !explainerScript) return;
+      try {
+        if (explainerDirty) await saveExplainerScript(false);
+        const job = await explainerApi<ExplainerJob>(
+          `episodes/${encodeURIComponent(explainerCurrentId)}/build`,
+          {
+            method: "POST",
+            body: {
+              scenes,
+              force,
+              skip_render: skipRender,
+              verify_frames: true,
+            },
           },
-        },
-      );
-      const alreadyRendered = Boolean(explainerDetail?.episode?.assets?.video_url);
-      trackExplainerJob(job);
-      notice(
-        scenes?.length
-          ? `开始快速渲染分镜：${scenes.join(", ")}`
-          : skipRender
-            ? "开始合成配音与时间轴"
-            : force
-              ? "开始强制全量重新渲染"
-              : alreadyRendered
-                ? "开始增量渲染成片"
-                : "开始配音并渲染成片",
-      );
-    } catch (err) {
-      notice(err instanceof Error ? err.message : "启动渲染任务失败");
-    }
-  };
+        );
+        const alreadyRendered = Boolean(explainerDetail?.episode?.assets?.video_url);
+        trackExplainerJob(job);
+        notice(
+          scenes?.length
+            ? `开始快速渲染分镜：${scenes.join(", ")}`
+            : skipRender
+              ? "开始合成配音与时间轴"
+              : force
+                ? "开始强制全量重新渲染"
+                : alreadyRendered
+                  ? "开始增量渲染成片"
+                  : "开始配音并渲染成片",
+        );
+      } catch (err) {
+        notice(err instanceof Error ? err.message : "启动渲染任务失败");
+      }
+    },
+    [
+      explainerCurrentId,
+      explainerDetail?.episode?.assets?.video_url,
+      explainerDirty,
+      explainerScript,
+      notice,
+      saveExplainerScript,
+      trackExplainerJob,
+    ],
+  );
 
   const handleAutoCastEpisode = async () => {
     if (!explainerCurrentId || !explainerScript || autoCasting) return;
@@ -263,13 +263,60 @@ export function ExplainerView() {
       ) || null
     : null;
 
+  const moreItems: StudioMoreMenuItem[] = explainerScript
+    ? [
+        {
+          id: "advanced",
+          label: "高级分镜与 JSON 精修",
+          icon: <Sliders className="h-3.5 w-3.5 text-[var(--accent-text)]" />,
+          onClick: () => setExplainerAdvancedOpen(true),
+        },
+        {
+          id: "create-blank",
+          label: "新建空白剧集",
+          icon: <Plus className="h-3.5 w-3.5 text-[var(--muted)]" />,
+          onClick: () => setExplainerCreateOpen(true),
+        },
+        {
+          id: "check",
+          label: "静态预检脚本",
+          icon: <ShieldCheck className="h-3.5 w-3.5 text-[var(--muted)]" />,
+          onClick: () => void runExplainerCheck(true),
+        },
+        {
+          id: "audio-only",
+          label: "仅合成配音与时间轴",
+          icon: <Volume2 className="h-3.5 w-3.5 text-[var(--muted)]" />,
+          onClick: () => void triggerBuild({ skipRender: true }),
+        },
+        {
+          id: "force-render",
+          label: "强制全量重渲",
+          icon: <RefreshCw className="h-3.5 w-3.5 text-[var(--muted)]" />,
+          onClick: () => void triggerBuild({ force: true }),
+        },
+        {
+          id: "delete",
+          label: "删除本集",
+          icon: <Trash2 className="h-3.5 w-3.5" />,
+          danger: true,
+          dividerBefore: true,
+          onClick: () =>
+            void deleteExplainerEpisode(explainerScript.episode_id, {
+              title: explainerScript.title,
+              episodeNumber: explainerScript.episode_number,
+            }),
+        },
+      ]
+    : [];
+
   return (
     <div className="space-y-4 pb-24">
       {explainerScript ? (
         <>
-          {/* Clean Single-Row Episode Header */}
-          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
+          {/* Unified Single-Row Episode Header (matches NewsWorkspaceView) */}
+          <StudioWorkHeader
+            mobileSelectors={
               <div className="grid w-full grid-cols-2 gap-2 lg:hidden">
                 <select
                   value={activeExplainerSeries.id}
@@ -301,176 +348,97 @@ export function ExplainerView() {
                   ))}
                 </select>
               </div>
-
-              <div className="hidden min-w-0 max-w-full items-center gap-2 lg:flex">
-                <span className="shrink-0 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[11px] font-bold text-[var(--accent-text)]">
-                  EP{explainerScript.episode_number}
+            }
+            badge={`EP${explainerScript.episode_number}`}
+            title={explainerScript.title}
+            meta={
+              <>
+                <span className="shrink-0 text-[12px] text-[var(--muted)] tabular-nums">
+                  {durStr} · {speakerDisplayName(explainerScript.default_speaker)}
                 </span>
-                <h2 className="min-w-0 truncate text-[17px] font-bold tracking-[-0.018em] text-[var(--ink)]">
-                  {explainerScript.title}
-                </h2>
-              </div>
-              <span className="shrink-0 text-[12px] text-[var(--muted)] tabular-nums">
-                {durStr} · {speakerDisplayName(explainerScript.default_speaker)}
-              </span>
-              {explainerScript.source_repo?.url && (
-                <a
-                  href={explainerScript.source_repo.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--edge)] bg-[var(--surface-sub)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--ink-2)] transition hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
-                >
-                  <span>{explainerScript.source_repo.full_name}</span>
-                  <span>
-                    · ★{" "}
-                    {explainerScript.source_repo.stars >= 1000
-                      ? `${(explainerScript.source_repo.stars / 1000).toFixed(1).replace(/\.0$/, "")}k`
-                      : explainerScript.source_repo.stars}
-                  </span>
-                  <ExternalLink className="h-2.5 w-2.5" />
-                </a>
-              )}
-              {latestBili?.url && (
-                <a
-                  href={latestBili.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex shrink-0 items-center gap-1 font-mono text-[11.5px] font-semibold text-[var(--accent-text)] hover:underline"
-                >
-                  {latestBili.bvid || "已投稿"}
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
-            </div>
-
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              {explainerDirty && (
-                <Button
-                  size="sm"
-                  variant={hasVideo ? "primary" : "secondary"}
-                  pill
-                  disabled={saving}
-                  onClick={() => {
-                    setSaving(true);
-                    void saveExplainerScript(true).finally(() => setSaving(false));
-                  }}
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  {saving ? "保存中…" : "保存修改"}
-                </Button>
-              )}
-
-              <Button
-                size="sm"
-                variant={hasVideo ? "secondary" : "primary"}
-                pill
-                onClick={() => void triggerBuild()}
-              >
-                <Play className="h-3.5 w-3.5" />
-                {hasVideo ? "增量渲染" : "生成成片"}
-              </Button>
-
-              <Button
-                size="sm"
-                variant="bili"
-                pill
-                disabled={!hasVideo}
-                onClick={() => setExplainerBiliOpen(true)}
-              >
-                <Upload className="h-3.5 w-3.5" />
-                投稿 B 站
-              </Button>
-
-              <div className="relative" ref={moreRef}>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => setMoreOpen((v) => !v)}
-                  aria-expanded={moreOpen}
-                  aria-label="更多剧集操作"
-                >
-                  <MoreHorizontal className="h-4 w-4" />
-                </Button>
-                {moreOpen && (
-                  <div className="apple-card apple-fade absolute right-0 z-30 mt-1.5 w-56 overflow-hidden py-1 shadow-lg">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setExplainerAdvancedOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-[12.5px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)]"
-                    >
-                      <Sliders className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                      高级分镜与 JSON 精修
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setExplainerCreateOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-[12.5px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)]"
-                    >
-                      <Plus className="h-3.5 w-3.5 text-[var(--muted)]" />
-                      新建空白剧集
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        void runExplainerCheck(true);
-                      }}
-                      className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-[12.5px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)]"
-                    >
-                      <ShieldCheck className="h-3.5 w-3.5 text-[var(--muted)]" />
-                      静态预检脚本
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        void triggerBuild({ skipRender: true });
-                      }}
-                      className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-[12.5px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)]"
-                    >
-                      <Volume2 className="h-3.5 w-3.5 text-[var(--muted)]" />
-                      仅合成配音与时间轴
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        void triggerBuild({ force: true });
-                      }}
-                      className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-[12.5px] font-medium text-[var(--ink)] hover:bg-[var(--surface-hover)]"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5 text-[var(--muted)]" />
-                      强制全量重渲
-                    </button>
-                    <div className="my-1 border-t border-[var(--edge)]" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        void deleteExplainerEpisode(explainerScript.episode_id, {
-                          title: explainerScript.title,
-                          episodeNumber: explainerScript.episode_number,
-                        });
-                      }}
-                      className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-[12.5px] font-medium text-[var(--red)] hover:bg-[var(--red-soft)]"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      删除本集
-                    </button>
-                  </div>
+                {explainerScript.source_repo?.url && (
+                  <a
+                    href={explainerScript.source_repo.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--edge)] bg-[var(--surface-sub)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--ink-2)] transition hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+                  >
+                    <span>{explainerScript.source_repo.full_name}</span>
+                    <span>
+                      · ★{" "}
+                      {explainerScript.source_repo.stars >= 1000
+                        ? `${(explainerScript.source_repo.stars / 1000).toFixed(1).replace(/\.0$/, "")}k`
+                        : explainerScript.source_repo.stars}
+                    </span>
+                    <ExternalLink className="h-2.5 w-2.5" />
+                  </a>
                 )}
-              </div>
-            </div>
-          </div>
+                {latestBili?.url && (
+                  <a
+                    href={latestBili.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex shrink-0 items-center gap-1 font-mono text-[11.5px] font-semibold text-[var(--accent-text)] hover:underline"
+                  >
+                    {latestBili.bvid || "已投稿"}
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </>
+            }
+            actions={
+              <>
+                {explainerDirty && (
+                  <Button
+                    size="sm"
+                    variant={hasVideo ? "primary" : "secondary"}
+                    pill
+                    disabled={saving}
+                    onClick={() => {
+                      setSaving(true);
+                      void saveExplainerScript(true).finally(() => setSaving(false));
+                    }}
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    {saving ? "保存中…" : "保存修改"}
+                  </Button>
+                )}
 
-          {/* Balanced Hero-Stage 2-Column Workspace */}
-          <div className="grid grid-cols-1 gap-6 pb-8 lg:grid-cols-[minmax(0,1fr)_minmax(360px,44%)] xl:grid-cols-[minmax(0,1fr)_minmax(440px,48%)] lg:items-start">
+                <Button
+                  size="sm"
+                  variant={hasVideo ? "secondary" : "primary"}
+                  pill
+                  onClick={() => void triggerBuild()}
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  {hasVideo ? "增量渲染" : "生成成片"}
+                </Button>
+
+                <Button
+                  size="sm"
+                  variant="bili"
+                  pill
+                  disabled={!hasVideo}
+                  onClick={() => setExplainerBiliOpen(true)}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  投稿 B 站
+                </Button>
+              </>
+            }
+            stageVisible={stageVisible}
+            onToggleStage={toggleStageVisible}
+            moreItems={moreItems}
+          />
+
+          {/* Balanced Hero-Stage 2-Column Workspace (matches NewsWorkspaceView) */}
+          <div
+            className={cn(
+              "grid grid-cols-1 gap-6 pb-8 lg:items-start",
+              stageVisible &&
+                "lg:grid-cols-[minmax(0,1fr)_minmax(350px,42%)] xl:grid-cols-[minmax(0,1fr)_minmax(420px,44%)]",
+            )}
+          >
             <div className="min-w-0 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <SegmentedControl<ExplainerSubtab>
@@ -531,11 +499,13 @@ export function ExplainerView() {
               )}
             </div>
 
-            <ExplainerStage
-              videoRef={videoRef}
-              onBuild={() => void triggerBuild()}
-              onOpenMedia={() => setExplainerSubtab("media")}
-            />
+            {stageVisible && (
+              <ExplainerStage
+                videoRef={videoRef}
+                onBuild={() => void triggerBuild()}
+                onOpenMedia={() => setExplainerSubtab("media")}
+              />
+            )}
           </div>
 
           {/* Floating Centered Bottom AI Command Bar */}

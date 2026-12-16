@@ -13,7 +13,7 @@ const EN_VOICES: { id: ProgramSettings["en_voice"]; desc: string }[] = [
   { id: "Vivian", desc: "明快活泼女声" },
 ];
 
-export function ProgramView() {
+export function ProgramView({ embedded = false }: { embedded?: boolean }) {
   const {
     currentChannel,
     activeChannel,
@@ -48,34 +48,38 @@ export function ProgramView() {
     return JSON.stringify(form) !== baseline;
   }, [baseline, form]);
 
+  const handleSave = useCallback(
+    async (e?: React.FormEvent) => {
+      if (e) e.preventDefault();
+      if (!form || saving) return;
+      setSaving(true);
+      try {
+        const saved = await newsApi<ProgramSettings>("program", currentChannel, {
+          method: "PUT",
+          body: form,
+        });
+        setForm(saved);
+        setBaseline(JSON.stringify(saved));
+        setSpeechRate(Number(saved.speech_rate) || 1);
+        notice("已保存当前频道节目与视听配置");
+      } catch (err) {
+        notice(err instanceof Error ? err.message : "保存节目设置失败");
+      } finally {
+        setSaving(false);
+      }
+    },
+    [currentChannel, form, notice, saving, setSpeechRate],
+  );
+
   useEffect(() => {
     registerDirtyHandler({
       isDirty: () => dirty,
       title: "放弃未保存的节目设置？",
       description: "「节目与视听」存在未保存的改动，离开页面后将丢失本次修改。",
+      save: () => handleSave(),
     });
     return () => registerDirtyHandler(null);
-  }, [dirty, registerDirtyHandler]);
-
-  const handleSave = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!form || saving) return;
-    setSaving(true);
-    try {
-      const saved = await newsApi<ProgramSettings>("program", currentChannel, {
-        method: "PUT",
-        body: form,
-      });
-      setForm(saved);
-      setBaseline(JSON.stringify(saved));
-      setSpeechRate(Number(saved.speech_rate) || 1);
-      notice("已保存当前频道节目与视听配置");
-    } catch (err) {
-      notice(err instanceof Error ? err.message : "保存节目设置失败");
-    } finally {
-      setSaving(false);
-    }
-  };
+  }, [dirty, handleSave, registerDirtyHandler]);
 
   const handlePreviewTurn = () => {
     if (!form) return;
@@ -97,7 +101,10 @@ export function ProgramView() {
   }
 
   return (
-    <form onSubmit={handleSave} className="mx-auto max-w-[920px] space-y-4 pb-20">
+    <form
+      onSubmit={handleSave}
+      className={cn(embedded ? "space-y-4 pb-16" : "mx-auto max-w-[920px] space-y-4 pb-20")}
+    >
       {/* Bookends ZH & EN */}
       <Card className="space-y-4 p-5">
         <div>
