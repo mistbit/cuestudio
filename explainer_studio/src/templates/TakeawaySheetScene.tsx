@@ -104,7 +104,7 @@ export const TakeawaySheetScene: React.FC<{
         style={{
           flex: 1,
           display: "grid",
-          gridTemplateColumns: `repeat(${Math.min(cards.length, 3)}, minmax(0, 1fr))`,
+          gridTemplateColumns: `repeat(${cards.length === 4 ? 2 : Math.min(cards.length, 3)}, minmax(0, 1fr))`,
           gap: 24,
           alignItems: "stretch",
         }}

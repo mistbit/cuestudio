@@ -38,6 +38,10 @@ class ExplainerSeries(BaseModel):
     description: str = Field(default="", max_length=240)
     default_duration_sec: int = Field(default=180, ge=20, le=600)
     default_speaker: str = Field(default="", max_length=120)
+    default_visual_style: Literal["studio", "classic"] = "studio"
+    default_studio_character: str = Field(default="momo", min_length=1, max_length=64)
+    default_studio_mascot: bool = True
+    default_studio_transitions: bool = True
     builtin: bool = False
 
 

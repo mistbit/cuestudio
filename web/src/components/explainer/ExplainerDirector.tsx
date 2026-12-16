@@ -155,6 +155,18 @@ export function ExplainerDirector() {
     () => activeExplainerSeries.default_duration_sec || 180,
   );
   const [speaker, setSpeaker] = useState("");
+  const [visualStyle, setVisualStyle] = useState<"studio" | "classic">(
+    () => activeExplainerSeries.default_visual_style || "studio",
+  );
+  const [studioCharacter, setStudioCharacter] = useState(
+    () => activeExplainerSeries.default_studio_character || "momo",
+  );
+  const [studioMascot, setStudioMascot] = useState(
+    () => activeExplainerSeries.default_studio_mascot !== false,
+  );
+  const [studioTransitions, setStudioTransitions] = useState(
+    () => activeExplainerSeries.default_studio_transitions !== false,
+  );
   const [autoBuild, setAutoBuildState] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(AUTO_BUILD_STORAGE_KEY) === "1";
@@ -184,6 +196,17 @@ export function ExplainerDirector() {
   const initializedRef = useRef(false);
 
   const speakers = explainerMeta?.volc_speakers || [];
+  const studioCharacters = explainerMeta?.studio_characters?.length
+    ? explainerMeta.studio_characters
+    : [
+        {
+          id: "momo",
+          label: "Momo · 暖阳书桌主播（内置）",
+          description: "",
+          has_host: true,
+          has_chibi: true,
+        },
+      ];
 
   useEffect(() => {
     if (!initializedRef.current && explainerScript) {
@@ -196,7 +219,18 @@ export function ExplainerDirector() {
 
   useEffect(() => {
     setDurationSec(activeExplainerSeries.default_duration_sec || 180);
-  }, [activeExplainerSeries.id, activeExplainerSeries.default_duration_sec]);
+    setVisualStyle(activeExplainerSeries.default_visual_style || "studio");
+    setStudioCharacter(activeExplainerSeries.default_studio_character || "momo");
+    setStudioMascot(activeExplainerSeries.default_studio_mascot !== false);
+    setStudioTransitions(activeExplainerSeries.default_studio_transitions !== false);
+  }, [
+    activeExplainerSeries.id,
+    activeExplainerSeries.default_duration_sec,
+    activeExplainerSeries.default_visual_style,
+    activeExplainerSeries.default_studio_character,
+    activeExplainerSeries.default_studio_mascot,
+    activeExplainerSeries.default_studio_transitions,
+  ]);
 
   useEffect(() => {
     if (!speaker && explainerScript?.default_speaker) {
@@ -377,6 +411,10 @@ export function ExplainerDirector() {
           series_title: effectiveNewFlow ? activeExplainerSeries.title : undefined,
           target_duration_sec: durationSec,
           speaker: speaker || null,
+          visual_style: effectiveNewFlow ? visualStyle : undefined,
+          studio_character: effectiveNewFlow ? studioCharacter : undefined,
+          studio_mascot: effectiveNewFlow ? studioMascot : undefined,
+          studio_transitions: effectiveNewFlow ? studioTransitions : undefined,
           auto_source_media: autoSourceMedia,
           overwrite_draft: overwriteDraft,
           auto_build: autoBuild,
@@ -459,6 +497,61 @@ export function ExplainerDirector() {
               <option value={420}>7 分钟（长视频）</option>
             </select>
           </div>
+
+          {!isRevise && (
+            <>
+              <div className="flex items-center justify-between gap-2 text-[12px]">
+                <span className="text-[var(--muted)]">画面风格</span>
+                <select
+                  value={visualStyle}
+                  onChange={(e) => {
+                    const next = e.target.value as "studio" | "classic";
+                    setVisualStyle(next);
+                    if (next === "classic") {
+                      setStudioMascot(false);
+                      setStudioTransitions(false);
+                    } else {
+                      setStudioMascot(true);
+                      setStudioTransitions(true);
+                    }
+                  }}
+                  aria-label="画面风格"
+                  className="apple-input w-36 py-1 text-[12px]"
+                >
+                  <option value="studio">精装动漫演播室</option>
+                  <option value="classic">经典暖白手记</option>
+                </select>
+              </div>
+
+              {visualStyle === "studio" && (
+                <>
+                  <div className="flex items-center justify-between gap-2 text-[12px]">
+                    <span className="text-[var(--muted)]">主播角色包</span>
+                    <select
+                      value={studioCharacter}
+                      onChange={(e) => setStudioCharacter(e.target.value || "momo")}
+                      aria-label="主播角色包"
+                      className="apple-input w-36 py-1 text-[12px]"
+                    >
+                      {studioCharacters.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <label className="flex cursor-pointer items-center justify-between text-[12px]">
+                    <span className="text-[var(--muted)]">角落 Q 版贴纸</span>
+                    <Switch checked={studioMascot} onChange={setStudioMascot} />
+                  </label>
+                  <label className="flex cursor-pointer items-center justify-between text-[12px]">
+                    <span className="text-[var(--muted)]">平滑画面转场</span>
+                    <Switch checked={studioTransitions} onChange={setStudioTransitions} />
+                  </label>
+                </>
+              )}
+            </>
+          )}
 
           {!isRevise && speakers.length > 0 && (
             <div className="flex items-center justify-between gap-2 text-[12px]">

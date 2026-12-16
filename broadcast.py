@@ -707,6 +707,8 @@ def export_broadcast(
     )
     is_briefing = brief.edition_style == "briefing"
     portrait = bool(program and program.aspect == "9:16" and is_briefing)
+    use_studio_remotion = bool(visual_theme == "studio" and is_briefing and not portrait)
+    pil_theme = "cyber" if visual_theme == "studio" else visual_theme
     frame_w, frame_h = (1080, 1920) if portrait else (W, H)
     if is_briefing:
         from channels import channel_for_brief
@@ -716,12 +718,12 @@ def export_broadcast(
         if portrait:
             shot_class = PortraitDigestShot
             make_caption = lambda txt, acc="#38bdf8": PortraitDigestShot.caption_bitmap(
-                txt, lang=effective_lang, theme=visual_theme, accent=acc
+                txt, lang=effective_lang, theme=pil_theme, accent=acc
             )
         else:
             shot_class = DigestShot
             make_caption = lambda txt, acc="#38bdf8": DigestShot.caption_bitmap(
-                txt, lang=effective_lang, theme=visual_theme, accent=acc
+                txt, lang=effective_lang, theme=pil_theme, accent=acc
             )
 
     # Pre-compute frame-accurate story directory entries (exact MM:SS timestamps) for Opening TOC Wall
@@ -791,6 +793,7 @@ def export_broadcast(
             "+faststart",
             str(video),
         ]
+        chapter_file: Path | None = None
         if brief.is_daily:
             metadata = [";FFMETADATA1"]
             index = []
@@ -833,107 +836,132 @@ def export_broadcast(
             chapter_file.write_text("\n".join(metadata) + "\n", encoding="utf-8")
             pos = cmd.index("-map")
             cmd[pos:pos] = ["-f", "ffmetadata", "-i", str(chapter_file), "-map_chapters", "2"]
-        if is_briefing and brief.stories and script.stories:
-            render_cover_image(
-                brief,
-                script,
-                portrait=portrait,
+        if use_studio_remotion:
+            from studio_remotion_bridge import render_studio_broadcast
+
+            render_studio_broadcast(
+                brief=brief,
+                script=script,
+                clips=clips,
+                voice=voice,
+                mix_wav=scratch / "mix.wav",
+                rate=rate,
+                out_folder=folder,
+                materials_dir=materials,
+                story_entries=story_entries,
+                audio_filter=audio_filter,
+                video_encoder=video_encoder_args(ff, crf="17"),
+                chapter_file=chapter_file,
                 lang=effective_lang,
-                theme=visual_theme,
-            ).save(folder / "cover.jpg", quality=95)
-        with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
-            try:
-                for idx, c in enumerate(clips):
-                    clip_accent = "#38bdf8"
-                    if c.kind == "section" and c.section_meta:
-                        from digest import PortraitSectionCardShot, SectionCardShot
+                fps=FPS,
+                studio_character=getattr(program, "studio_character", "momo") if program else "momo",
+                studio_host_mode=getattr(program, "studio_host_mode", "every_3") if program else "every_3",
+                studio_mascot=getattr(program, "studio_mascot", True) if program else True,
+                studio_transitions=getattr(program, "studio_transitions", True) if program else True,
+                report_fn=report,
+            )
+        else:
+            if is_briefing and brief.stories and script.stories:
+                render_cover_image(
+                    brief,
+                    script,
+                    portrait=portrait,
+                    lang=effective_lang,
+                    theme=pil_theme,
+                ).save(folder / "cover.jpg", quality=95)
+            with subprocess.Popen(cmd, stdin=subprocess.PIPE) as proc:
+                try:
+                    for idx, c in enumerate(clips):
+                        clip_accent = "#38bdf8"
+                        if c.kind == "section" and c.section_meta:
+                            from digest import PortraitSectionCardShot, SectionCardShot
 
-                        sec_cls = PortraitSectionCardShot if portrait else SectionCardShot
-                        shot = sec_cls(
-                            brief,
-                            *c.section_meta,
-                            lang=effective_lang,
-                            theme=visual_theme,
-                        )
-                    elif c.kind != "story" and not portrait:
-                        from digest import BookendShot
+                            sec_cls = PortraitSectionCardShot if portrait else SectionCardShot
+                            shot = sec_cls(
+                                brief,
+                                *c.section_meta,
+                                lang=effective_lang,
+                                theme=pil_theme,
+                            )
+                        elif c.kind != "story" and not portrait:
+                            from digest import BookendShot
 
-                        shot = BookendShot(
-                            brief,
-                            c.kind,
-                            lang=effective_lang,
-                            theme=visual_theme,
-                            story_entries=story_entries if (use_opening_toc and c.kind == "opening") else None,
-                            secs=max(0.2, (c.stop - c.start) / rate),
-                            samples=c.samples,
-                            rate=rate,
-                        )
-                    else:
-                        # In a short bulletin the voice opens/closes over the first/last
-                        # story artwork (or vertical full-directory stack on opening).
-                        story_index, beat = c.story_index, c.beat
-                        if c.kind in ("opening", "closing"):
-                            story_index = 0 if c.kind == "opening" else len(brief.stories) - 1
-                        source = brief.stories[story_index]
-                        story = script.stories[story_index]
-                        if c.kind in ("opening", "closing"):
-                            beat = story.production_beats(source)[0 if c.kind == "opening" else -1]
+                            shot = BookendShot(
+                                brief,
+                                c.kind,
+                                lang=effective_lang,
+                                theme=pil_theme,
+                                story_entries=story_entries if (use_opening_toc and c.kind == "opening") else None,
+                                secs=max(0.2, (c.stop - c.start) / rate),
+                                samples=c.samples,
+                                rate=rate,
+                            )
+                        else:
+                            # In a short bulletin the voice opens/closes over the first/last
+                            # story artwork (or vertical full-directory stack on opening).
+                            story_index, beat = c.story_index, c.beat
+                            if c.kind in ("opening", "closing"):
+                                story_index = 0 if c.kind == "opening" else len(brief.stories) - 1
+                            source = brief.stories[story_index]
+                            story = script.stories[story_index]
+                            if c.kind in ("opening", "closing"):
+                                beat = story.production_beats(source)[0 if c.kind == "opening" else -1]
+                            if is_briefing:
+                                clip_accent = _section_cyber_color(story_sections[story_index], ch_prof.id)
+                                shot_kwargs = {
+                                    "lang": effective_lang,
+                                    "sections_override": unique_sections,
+                                    "theme": pil_theme,
+                                    "fps": FPS,
+                                }
+                                if portrait:
+                                    shot_kwargs["clip_kind"] = c.kind
+                                    if use_opening_toc and c.kind == "opening":
+                                        shot_kwargs["story_entries"] = story_entries
+                            else:
+                                shot_kwargs = {}
+                            shot = shot_class(
+                                brief,
+                                source,
+                                story,
+                                beat,
+                                story_index,
+                                materials,
+                                c.samples,
+                                rate,
+                                takes,
+                                idx,
+                                len(clips),
+                                **shot_kwargs,
+                            )
+                        start, stop = frame_at(c.start), frame_at(c.stop)
+                        times = [x[0] for x in c.captions]
                         if is_briefing:
-                            clip_accent = _section_cyber_color(story_sections[story_index], ch_prof.id)
-                            shot_kwargs = {
-                                "lang": effective_lang,
-                                "sections_override": unique_sections,
-                                "theme": visual_theme,
-                                "fps": FPS,
-                            }
-                            if portrait:
-                                shot_kwargs["clip_kind"] = c.kind
-                                if use_opening_toc and c.kind == "opening":
-                                    shot_kwargs["story_entries"] = story_entries
+                            layers = [make_caption(x[1], clip_accent) for x in c.captions]
                         else:
-                            shot_kwargs = {}
-                        shot = shot_class(
-                            brief,
-                            source,
-                            story,
-                            beat,
-                            story_index,
-                            materials,
-                            c.samples,
-                            rate,
-                            takes,
-                            idx,
-                            len(clips),
-                            **shot_kwargs,
-                        )
-                    start, stop = frame_at(c.start), frame_at(c.stop)
-                    times = [x[0] for x in c.captions]
-                    if is_briefing:
-                        layers = [make_caption(x[1], clip_accent) for x in c.captions]
-                    else:
-                        layers = [make_caption(x[1]) for x in c.captions]
-                    if idx == 0 and not (is_briefing and brief.stories and script.stories):
-                        shot.frame(1.0, None).save(folder / "cover.jpg", quality=94)
-                    fast_render = getattr(shot, "frame_bytes", None)
-                    for f in range(start, stop):
-                        t = (f - start) / FPS
-                        ix = bisect.bisect_right(times, f) - 1
-                        layer = (
-                            layers[ix]
-                            if ix >= 0 and f < frame_at(c.start + len(c.samples))
-                            else None
-                        )
-                        if fast_render is not None:
-                            proc.stdin.write(fast_render(t, layer))
-                        else:
-                            proc.stdin.write(shot.frame(t, layer).tobytes())
-                    report("render", done=idx + 1, total=len(clips), note="渲染镜头")
-                    print(f"  动态镜头 {idx + 1}/{len(clips)}", flush=True)
-            finally:
-                proc.stdin.close()
-            if proc.wait() != 0:
-                raise RuntimeError("动态画面编码失败")
-        video.replace(folder / "video.mp4")
+                            layers = [make_caption(x[1]) for x in c.captions]
+                        if idx == 0 and not (is_briefing and brief.stories and script.stories):
+                            shot.frame(1.0, None).save(folder / "cover.jpg", quality=94)
+                        fast_render = getattr(shot, "frame_bytes", None)
+                        for f in range(start, stop):
+                            t = (f - start) / FPS
+                            ix = bisect.bisect_right(times, f) - 1
+                            layer = (
+                                layers[ix]
+                                if ix >= 0 and f < frame_at(c.start + len(c.samples))
+                                else None
+                            )
+                            if fast_render is not None:
+                                proc.stdin.write(fast_render(t, layer))
+                            else:
+                                proc.stdin.write(shot.frame(t, layer).tobytes())
+                        report("render", done=idx + 1, total=len(clips), note="渲染镜头")
+                        print(f"  动态镜头 {idx + 1}/{len(clips)}", flush=True)
+                finally:
+                    proc.stdin.close()
+                if proc.wait() != 0:
+                    raise RuntimeError("动态画面编码失败")
+            video.replace(folder / "video.mp4")
         if brief.is_daily:
             from editorial import save_json
             save_json(folder / "chapters.json", index)

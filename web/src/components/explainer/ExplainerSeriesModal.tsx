@@ -17,6 +17,7 @@ const ACCENT_SWATCHES = [
 
 export function ExplainerSeriesModal() {
   const {
+    explainerMeta,
     explainerSeriesModalOpen,
     editingExplainerSeries,
     closeExplainerSeriesModal,
@@ -31,8 +32,22 @@ export function ExplainerSeriesModal() {
   const [kind, setKind] = useState<ExplainerSeriesKind>("general");
   const [accent, setAccent] = useState("#007aff");
   const [defaultDurationSec, setDefaultDurationSec] = useState(180);
+  const [defaultVisualStyle, setDefaultVisualStyle] = useState<"studio" | "classic">("studio");
+  const [defaultStudioCharacter, setDefaultStudioCharacter] = useState("momo");
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const studioCharacters = explainerMeta?.studio_characters?.length
+    ? explainerMeta.studio_characters
+    : [
+        {
+          id: "momo",
+          label: "Momo · 暖阳书桌主播（内置）",
+          description: "",
+          has_host: true,
+          has_chibi: true,
+        },
+      ];
 
   useEffect(() => {
     if (!explainerSeriesModalOpen) return;
@@ -41,12 +56,16 @@ export function ExplainerSeriesModal() {
       setKind(editingExplainerSeries.kind);
       setAccent(editingExplainerSeries.accent || "#007aff");
       setDefaultDurationSec(editingExplainerSeries.default_duration_sec || 180);
+      setDefaultVisualStyle(editingExplainerSeries.default_visual_style || "studio");
+      setDefaultStudioCharacter(editingExplainerSeries.default_studio_character || "momo");
       setDescription(editingExplainerSeries.description || "");
     } else {
       setTitle("");
       setKind("general");
       setAccent("#007aff");
       setDefaultDurationSec(180);
+      setDefaultVisualStyle("studio");
+      setDefaultStudioCharacter("momo");
       setDescription("");
     }
   }, [editingExplainerSeries, explainerSeriesModalOpen]);
@@ -75,6 +94,10 @@ export function ExplainerSeriesModal() {
             kind,
             accent,
             default_duration_sec: defaultDurationSec,
+            default_visual_style: defaultVisualStyle,
+            default_studio_character: defaultStudioCharacter,
+            default_studio_mascot: defaultVisualStyle === "studio",
+            default_studio_transitions: defaultVisualStyle === "studio",
             description: description.trim(),
           },
         });
@@ -93,6 +116,10 @@ export function ExplainerSeriesModal() {
             kind,
             accent,
             default_duration_sec: defaultDurationSec,
+            default_visual_style: defaultVisualStyle,
+            default_studio_character: defaultStudioCharacter,
+            default_studio_mascot: defaultVisualStyle === "studio",
+            default_studio_transitions: defaultVisualStyle === "studio",
             description: description.trim(),
           },
         });
@@ -232,6 +259,34 @@ export function ExplainerSeriesModal() {
               <option value={240}>4 分钟（专题）</option>
               <option value={300}>5 分钟（完整）</option>
               <option value={420}>7 分钟（长视频）</option>
+            </select>
+          </Field>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="默认画面风格">
+            <select
+              value={defaultVisualStyle}
+              onChange={(e) => setDefaultVisualStyle(e.target.value as "studio" | "classic")}
+              className="apple-input w-full"
+            >
+              <option value="studio">精装动漫演播室（默认）</option>
+              <option value="classic">经典暖白手记</option>
+            </select>
+          </Field>
+
+          <Field label="默认主播角色包">
+            <select
+              value={defaultStudioCharacter}
+              disabled={defaultVisualStyle !== "studio"}
+              onChange={(e) => setDefaultStudioCharacter(e.target.value || "momo")}
+              className="apple-input w-full disabled:opacity-50"
+            >
+              {studioCharacters.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label}
+                </option>
+              ))}
             </select>
           </Field>
         </div>

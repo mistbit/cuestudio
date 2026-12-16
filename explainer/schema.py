@@ -240,6 +240,132 @@ REGISTERED_COMPONENTS: dict[str, dict[str, Any]] = {
             ],
         },
     },
+    "TalkingHostScene": {
+        "label": "虚拟主播书桌口播 + 动态数据面板",
+        "description": "全屏温暖书桌动漫主播，按真实语音包络驱动口型、自动眨眼与手势切换，右侧浮空展示动态计数卡、提纲要点与概念金句。",
+        "default_cues": ["stat_1", "stat_2", "emphasis"],
+        "default_props": {
+            "character": "momo",
+            "eyebrow": "AI 黑盒手记 · LIVE",
+            "headline": "一万八千亿参数的开关魔术",
+            "subhead": "一句话抛出核心反直觉问题",
+            "stats": [
+                {"label": "总规模", "countTo": 1.8, "countDecimals": 1, "countSuffix": "T", "tone": "amber"},
+                {"label": "单次激活", "countTo": 25, "countSuffix": "B", "tone": "green"},
+            ],
+            "callout": "参数容量暴涨，单次算力却纹丝不动",
+            "stampText": "KEY INSIGHT",
+        },
+    },
+    "ChalkboardDiagramScene": {
+        "label": "木框粉笔黑板分层图解",
+        "description": "深绿木框黑板舞台，支持零成本矢量粉笔图标与要点对照卡（leftIcon/leftPoints + rightIcon/rightPoints）、闪电分屏对比与重磅盖章。",
+        "default_cues": ["left_show", "split_flash", "right_show", "stamp_verdict"],
+        "default_props": {
+            "leftTitle": "传统方案痛点",
+            "leftSubtitle": "一句话概括旧架构瓶颈",
+            "leftBadge": "OLD WAY",
+            "leftIcon": "overload",
+            "leftPoints": ["计算或存储成本随规模线性暴涨", "热点瓶颈难以按需隔离"],
+            "leftTag": "效率瓶颈 !",
+            "rightTitle": "新架构破局",
+            "rightSubtitle": "一句话概括核心机制优势",
+            "rightBadge": "NEW WAY",
+            "rightIcon": "bolt",
+            "rightPoints": ["按需路由与局部激活", "容量与单次开销彻底解耦"],
+            "rightTag": "高效解耦",
+            "bottomNote": "核心机制升级，让性能与成本同步跃迁",
+            "stampText": "BREAKTHROUGH",
+        },
+    },
+    "ScrapbookDeskScene": {
+        "label": "2.5D 虚拟摄像机剪报批注桌",
+        "description": "在超大暖色手账桌面上铺开多张剪报、论文截图与便签卡片（自动排版坐标，无需手算 x/y），配合沸腾手绘线框、荧光笔扫黄与平滑推拉摇移摄像机。",
+        "default_cues": ["step_1", "step_2", "step_3", "step_4"],
+        "default_props": {
+            "badge": "HISTORY · 演进剪报",
+            "worldTitle": "TIMELINE ARCHIVE · 演进档案",
+            "stops": [
+                {
+                    "id": "st1",
+                    "cue": "step_1",
+                    "year": "STAGE 01",
+                    "title": "早期雏形与核心想法",
+                    "body": "用具体年份和代表论文说明技术起点。",
+                    "highlight": "核心起点",
+                    "stickyNote": "关键转折",
+                    "tone": "kraft",
+                },
+                {
+                    "id": "st2",
+                    "cue": "step_2",
+                    "year": "STAGE 02",
+                    "title": "工程规模化突破",
+                    "body": "结合关键指标说明系统如何突破旧瓶颈。",
+                    "metricTo": 10,
+                    "metricSuffix": "x 加速",
+                    "tone": "dark",
+                },
+                {
+                    "id": "st3",
+                    "cue": "step_3",
+                    "year": "NOW",
+                    "title": "成为行业主流范式",
+                    "body": "总结当前开源社区与工业界的主流落地形态。",
+                    "stampText": "MAINSTREAM ✓",
+                    "tone": "green",
+                },
+            ],
+        },
+    },
+    "ThreeDMetricScene": {
+        "label": "3D 立体数据柱与架构演进",
+        "description": "暗黑电影感等轴测 3D 柱阵与动态相机环绕，支持 3 种模式：ranking（通用 3D 指标/榜单排名柱图，支持 sideCards）、paradox（总规模 vs 激活量 16 柱矩阵）、balance（过载塌缩到均衡再调度）。",
+        "default_cues": ["phase_1", "phase_2", "phase_3"],
+        "default_props": {
+            "badge": "3D TELEMETRY",
+            "mode": "ranking",
+            "title": "核心指标 3D 横向对比",
+            "subtitle": "直观呈现关键架构或基准分数差距",
+            "unitLabel": "SCORE",
+            "bars": [
+                {"label": "方案 A", "value": 95, "displayValue": "95", "badge": "#1", "highlight": True},
+                {"label": "方案 B", "value": 84, "displayValue": "84"},
+                {"label": "方案 C", "value": 71, "displayValue": "71"},
+                {"label": "基线", "value": 54, "displayValue": "54"},
+            ],
+            "stampText": "DATA PROOF",
+        },
+    },
+    "InteractiveRouterScene": {
+        "label": "暗黑交互机理流（路由器/分流器）",
+        "description": "流式粒子进入核心处理盒、实时跳动评分条、Top-K 黄金锁定与加权合并输出，可自定义路由器名称、节点列表与输出公式。",
+        "default_cues": ["step_1", "step_2", "step_3", "warn_collapse"],
+        "default_props": {
+            "badge": "MECHANISM · LIVE FLOW",
+            "title": "核心调度器实时分流机制",
+            "tokenLabel": "输入请求 x",
+            "routerTitle": "智能调度器",
+            "routerFormula": "score = softmax(W · x)",
+            "experts": ["代码", "数学", "逻辑", "多语", "推理", "常识"],
+            "itemSuffix": "模块",
+            "scores": [0.08, 0.52, 0.05, 0.03, 0.29, 0.03],
+            "activeIndices": [1, 4],
+            "outputFormula": "y = 0.52·M₂ + 0.29·M₅",
+            "warnText": "⚠ 热点节点易过载",
+        },
+    },
+    "KineticTitleScene": {
+        "label": "电影级动态章节大字",
+        "description": "深石板暗黑/暖纸全屏大字动效章节卡，带打字机光标、高亮下划线与强节奏音效衔接。",
+        "default_cues": ["reveal_sub"],
+        "default_props": {
+            "eyebrow": "CHAPTER 02",
+            "headline": "架构转折点",
+            "subtitle": "从原理直觉到工程落地的分水岭",
+            "accent": "amber",
+        },
+    },
 }
 
 
@@ -393,6 +519,91 @@ def validate_scene_props(component: str, props: dict[str, Any]) -> list[str]:
                     errors.append(
                         f"CompareMatrixScene.props.rows[{idx}] 缺少非空 dimension 字段。"
                     )
+    elif component == "TalkingHostScene":
+        stats = props.get("stats")
+        if stats is not None and (
+            not isinstance(stats, list) or not all(isinstance(s, dict) for s in stats)
+        ):
+            errors.append("TalkingHostScene.props.stats 必须是对象数组。")
+        bullets = props.get("bullets")
+        if bullets is not None and (
+            not isinstance(bullets, list) or not all(isinstance(b, str) for b in bullets)
+        ):
+            errors.append("TalkingHostScene.props.bullets 必须是字符串数组。")
+    elif component == "ChalkboardDiagramScene":
+        for art_key in ("leftArt", "rightArt"):
+            art_val = props.get(art_key)
+            if art_val is not None:
+                if not isinstance(art_val, str):
+                    errors.append(f"ChalkboardDiagramScene.props.{art_key} 必须是字符串。")
+                else:
+                    norm_path = art_val.strip().replace("\\", "/")
+                    if norm_path.startswith("/") or ".." in Path(norm_path).parts:
+                        errors.append(
+                            f"ChalkboardDiagramScene.props.{art_key} 不能包含越界或绝对路径。"
+                        )
+        for pts_key in ("leftPoints", "rightPoints"):
+            pts_val = props.get(pts_key)
+            if pts_val is not None and (
+                not isinstance(pts_val, list) or not all(isinstance(p, str) for p in pts_val)
+            ):
+                errors.append(f"ChalkboardDiagramScene.props.{pts_key} 必须是字符串数组。")
+    elif component == "ScrapbookDeskScene":
+        stops = props.get("stops")
+        if stops is not None:
+            if not isinstance(stops, list):
+                errors.append("ScrapbookDeskScene.props.stops 必须是对象数组。")
+            else:
+                for idx, st in enumerate(stops):
+                    if not isinstance(st, dict):
+                        errors.append(f"ScrapbookDeskScene.props.stops[{idx}] 必须是对象。")
+                        continue
+                    img_val = st.get("imageFile")
+                    if img_val is not None:
+                        if not isinstance(img_val, str):
+                            errors.append(
+                                f"ScrapbookDeskScene.props.stops[{idx}].imageFile 必须是字符串。"
+                            )
+                        else:
+                            norm_path = img_val.strip().replace("\\", "/")
+                            if norm_path.startswith("/") or ".." in Path(norm_path).parts:
+                                errors.append(
+                                    f"ScrapbookDeskScene.props.stops[{idx}].imageFile 不能包含越界或绝对路径。"
+                                )
+    elif component == "ThreeDMetricScene":
+        mode = props.get("mode")
+        if mode is not None and mode not in ("paradox", "balance", "ranking"):
+            errors.append(
+                "ThreeDMetricScene.props.mode 必须是 'paradox'、'balance' 或 'ranking'。"
+            )
+        bars = props.get("bars")
+        if bars is not None:
+            if not isinstance(bars, list):
+                errors.append("ThreeDMetricScene.props.bars 必须是对象数组。")
+            else:
+                for idx, bar in enumerate(bars):
+                    if not isinstance(bar, dict) or not str(bar.get("label") or "").strip():
+                        errors.append(
+                            f"ThreeDMetricScene.props.bars[{idx}] 缺少非空 label 字段。"
+                        )
+                    elif not isinstance(bar.get("value"), (int, float)) or isinstance(
+                        bar.get("value"), bool
+                    ):
+                        errors.append(
+                            f"ThreeDMetricScene.props.bars[{idx}] 需要数值型的 value 字段。"
+                        )
+    elif component == "InteractiveRouterScene":
+        experts = props.get("experts")
+        if experts is not None and (
+            not isinstance(experts, list) or not all(isinstance(e, str) for e in experts)
+        ):
+            errors.append("InteractiveRouterScene.props.experts 必须是字符串数组。")
+        scores = props.get("scores")
+        if scores is not None and (
+            not isinstance(scores, list)
+            or not all(isinstance(s, (int, float)) and not isinstance(s, bool) for s in scores)
+        ):
+            errors.append("InteractiveRouterScene.props.scores 必须是数字数组。")
     return errors
 
 
@@ -415,6 +626,7 @@ class LineSpec(BaseModel):
     text: str = Field(min_length=1)
     spoken: str | None = None
     direction: str = ""
+    mood: str = ""
     hold: float = Field(default=0.20, ge=0.0, le=5.0)
     sfx_at_start: str | None = None
     cues: list[CueSpec] = Field(default_factory=list)
@@ -432,6 +644,10 @@ class SceneSpec(BaseModel):
     subtitle: str = ""
     props: dict[str, Any] = Field(default_factory=dict)
     lines: list[LineSpec] = Field(default_factory=list)
+    surface: Literal["paper", "dark_slate", "chalkboard", "scrapbook", "cinema"] | None = None
+    chrome: Literal["editorial", "minimal", "none"] | None = None
+    transition: Literal["none", "fade", "slide", "wipe", "flip"] | None = None
+    mascot: dict[str, Any] | None = None
     transition_sfx: str | None = None
     lead_in: float = Field(default=0.12, ge=0.0, le=3.0)
     tail_out: float = Field(default=0.28, ge=0.0, le=5.0)
@@ -489,6 +705,10 @@ class ExplainerScript(BaseModel):
     bgm_enabled: bool = True
     bgm_gain: float = Field(default=0.22, ge=0.0, le=0.60)
     bgm_path: str | None = None
+    visual_style: Literal["studio", "classic"] = "studio"
+    studio_character: str = Field(default="momo", min_length=1, max_length=64)
+    studio_mascot: bool = True
+    studio_transitions: bool = True
     pronunciation_map: dict[str, str] = Field(default_factory=dict)
     source_repo: SourceRepoMeta | None = None
     scenes: list[SceneSpec] = Field(min_length=1)

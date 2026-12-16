@@ -354,6 +354,97 @@ def next_episode_slot(
     return ep_num_str, cand
 
 
+_VALID_SURFACES = frozenset({"paper", "dark_slate", "chalkboard", "scrapbook", "cinema"})
+_VALID_CHROMES = frozenset({"editorial", "minimal", "none"})
+_VALID_TRANSITIONS = frozenset({"none", "fade", "slide", "wipe", "flip"})
+_VALID_MASCOT_POSITIONS = frozenset({"bottom_right", "bottom_left", "top_right"})
+_VALID_MASCOT_POSES = frozenset({"point", "sweat", "sparkle", "shrug"})
+_VALID_MOODS = frozenset(
+    {"", "base", "explain", "excited", "sparkle", "think", "curious", "point", "sweat", "shrug"}
+)
+
+_DEFAULT_COMPONENT_STAGE: dict[str, dict[str, Any]] = {
+    "TalkingHostScene": {"surface": "cinema", "chrome": "none", "transition": "fade"},
+    "ChalkboardDiagramScene": {
+        "surface": "chalkboard",
+        "chrome": "minimal",
+        "transition": "wipe",
+        "mascot": {"enabled": True, "position": "bottom_right", "defaultPose": "point"},
+    },
+    "ScrapbookDeskScene": {
+        "surface": "scrapbook",
+        "chrome": "minimal",
+        "transition": "slide",
+        "mascot": {"enabled": True, "position": "bottom_right", "defaultPose": "point"},
+    },
+    "ThreeDMetricScene": {
+        "surface": "dark_slate",
+        "chrome": "minimal",
+        "transition": "fade",
+        "mascot": {"enabled": True, "position": "bottom_right", "defaultPose": "sparkle"},
+    },
+    "InteractiveRouterScene": {
+        "surface": "dark_slate",
+        "chrome": "minimal",
+        "transition": "wipe",
+        "mascot": {"enabled": True, "position": "bottom_right", "defaultPose": "point"},
+    },
+    "KineticTitleScene": {"surface": "dark_slate", "chrome": "none", "transition": "fade"},
+}
+
+
+def _clean_safe_rel_path(val: Any) -> str:
+    if not isinstance(val, str):
+        return ""
+    norm_path = val.strip().replace("\\", "/")
+    if not norm_path or norm_path.startswith("/") or ".." in Path(norm_path).parts:
+        return ""
+    return norm_path
+
+
+def _clean_mascot_config(raw: Any, comp: str) -> dict[str, Any] | None:
+    if raw is None:
+        default_m = _DEFAULT_COMPONENT_STAGE.get(comp, {}).get("mascot")
+        return dict(default_m) if isinstance(default_m, dict) else None
+    if isinstance(raw, bool):
+        return (
+            {"enabled": True, "position": "bottom_right", "defaultPose": "point"}
+            if raw
+            else {"enabled": False}
+        )
+    if not isinstance(raw, dict):
+        return None
+    enabled = bool(raw.get("enabled", True))
+    if not enabled:
+        return {"enabled": False}
+    pos = str(raw.get("position") or "bottom_right").strip()
+    if pos not in _VALID_MASCOT_POSITIONS:
+        pos = "bottom_right"
+    pose = str(raw.get("defaultPose") or raw.get("pose") or "point").strip()
+    if pose not in _VALID_MASCOT_POSES:
+        pose = "point"
+    cleaned: dict[str, Any] = {"enabled": True, "position": pos, "defaultPose": pose}
+    if isinstance(raw.get("scale"), (int, float)) and not isinstance(raw.get("scale"), bool):
+        cleaned["scale"] = max(0.5, min(1.5, float(raw["scale"])))
+    if isinstance(raw.get("moodCues"), list):
+        cues_out = []
+        for mc in raw["moodCues"]:
+            if not isinstance(mc, dict):
+                continue
+            p = str(mc.get("pose") or "").strip()
+            if p not in _VALID_MASCOT_POSES:
+                continue
+            item: dict[str, Any] = {"pose": p}
+            if isinstance(mc.get("frame"), (int, float)) and not isinstance(mc.get("frame"), bool):
+                item["frame"] = int(mc["frame"])
+            elif isinstance(mc.get("cue"), str) and mc["cue"].strip():
+                item["cue"] = mc["cue"].strip()
+            cues_out.append(item)
+        if cues_out:
+            cleaned["moodCues"] = cues_out
+    return cleaned
+
+
 def _fallback_component(
     name: str, scene_idx: int, total_scenes: int, props: Any = None
 ) -> str:
@@ -361,6 +452,18 @@ def _fallback_component(
     if clean in REGISTERED_COMPONENTS:
         return clean
     low = clean.lower()
+    if any(k in low for k in ("host", "talking", "anchor")):
+        return "TalkingHostScene"
+    if any(k in low for k in ("chalk", "blackboard")):
+        return "ChalkboardDiagramScene"
+    if any(k in low for k in ("scrapbook", "desk", "archive", "timeline")):
+        return "ScrapbookDeskScene"
+    if any(k in low for k in ("threed", "3d", "ranking", "metric")):
+        return "ThreeDMetricScene"
+    if any(k in low for k in ("router", "gating", "dispatch")):
+        return "InteractiveRouterScene"
+    if any(k in low for k in ("kinetic", "chapter")):
+        return "KineticTitleScene"
     if any(k in low for k in ("repo", "hero")):
         return "RepoHeroScene"
     if any(k in low for k in ("media", "showcase", "screenshot", "capture")):
@@ -380,6 +483,12 @@ def _fallback_component(
     if any(k in low for k in ("token", "split")):
         return "TokenSplitScene"
     if isinstance(props, dict):
+        if "stops" in props:
+            return "ScrapbookDeskScene"
+        if "experts" in props and ("scores" in props or "activeIndices" in props):
+            return "InteractiveRouterScene"
+        if "leftTitle" in props and "rightTitle" in props:
+            return "ChalkboardDiagramScene"
         if "fullName" in props:
             return "RepoHeroScene"
         if "imageFile" in props or "calloutTitle" in props:
@@ -482,6 +591,90 @@ def _repair_scene_props(component: str, props: Any) -> dict[str, Any]:
                 if isinstance(row, dict) and str(row.get("dimension") or "").strip()
             ]
             merged["rows"] = cleaned_rows or list(defaults["rows"])
+    if component == "TalkingHostScene":
+        if "stats" in merged and not isinstance(merged["stats"], list):
+            merged["stats"] = []
+        elif isinstance(merged.get("stats"), list):
+            merged["stats"] = [s for s in merged["stats"] if isinstance(s, dict)][:2]
+        if "bullets" in merged and not isinstance(merged["bullets"], list):
+            merged["bullets"] = []
+        elif isinstance(merged.get("bullets"), list):
+            merged["bullets"] = [str(b).strip() for b in merged["bullets"] if str(b).strip()][:4]
+        if not str(merged.get("character") or "").strip():
+            merged["character"] = "momo"
+    if component == "ChalkboardDiagramScene":
+        for art_key in ("leftArt", "rightArt"):
+            if art_key in merged:
+                merged[art_key] = _clean_safe_rel_path(merged.get(art_key))
+        for pts_key in ("leftPoints", "rightPoints"):
+            if pts_key in merged:
+                raw_pts = merged.get(pts_key)
+                merged[pts_key] = (
+                    [str(x).strip() for x in raw_pts if str(x).strip()][:4]
+                    if isinstance(raw_pts, list)
+                    else []
+                )
+    if component == "ScrapbookDeskScene":
+        raw_stops = merged.get("stops")
+        if isinstance(raw_stops, list):
+            cleaned_stops = []
+            for idx, st in enumerate(raw_stops[:8]):
+                if not isinstance(st, dict):
+                    continue
+                item = dict(st)
+                item["id"] = str(item.get("id") or f"stop_{idx + 1}").strip()
+                item["year"] = str(item.get("year") or f"#{idx + 1:02d}").strip()
+                item["title"] = str(item.get("title") or "").strip() or f"节点 {idx + 1}"
+                item["body"] = str(item.get("body") or "").strip()
+                if "imageFile" in item:
+                    item["imageFile"] = _clean_safe_rel_path(item.get("imageFile"))
+                cleaned_stops.append(item)
+            merged["stops"] = cleaned_stops
+        elif "stops" in merged:
+            merged["stops"] = list(defaults["stops"])
+    if component == "ThreeDMetricScene":
+        if merged.get("mode") not in (None, "paradox", "balance", "ranking"):
+            merged["mode"] = "ranking" if isinstance(merged.get("bars"), list) else "paradox"
+        if "bars" in merged:
+            raw_bars = merged.get("bars")
+            if isinstance(raw_bars, list):
+                cleaned_bars = []
+                for idx, bar in enumerate(raw_bars[:7]):
+                    if not isinstance(bar, dict):
+                        continue
+                    label = str(bar.get("label") or bar.get("name") or f"项目 {idx + 1}").strip()
+                    raw_val = bar.get("value", bar.get("score", bar.get("pct", 0)))
+                    try:
+                        val = float(raw_val)
+                    except (TypeError, ValueError):
+                        val = float(max(10, 90 - idx * 12))
+                    item = dict(bar)
+                    item["label"] = label
+                    item["value"] = val
+                    cleaned_bars.append(item)
+                merged["bars"] = cleaned_bars
+            else:
+                merged.pop("bars", None)
+    if component == "InteractiveRouterScene":
+        if "experts" in merged:
+            raw_exp = merged.get("experts")
+            merged["experts"] = (
+                [str(e).strip() for e in raw_exp if str(e).strip()][:8]
+                if isinstance(raw_exp, list)
+                else list(defaults["experts"])
+            )
+        if "scores" in merged:
+            raw_sc = merged.get("scores")
+            if isinstance(raw_sc, list):
+                cleaned_sc = []
+                for s in raw_sc[:8]:
+                    try:
+                        cleaned_sc.append(float(s))
+                    except (TypeError, ValueError):
+                        cleaned_sc.append(0.05)
+                merged["scores"] = cleaned_sc
+            else:
+                merged.pop("scores", None)
 
     errors = validate_scene_props(component, merged)
     if not errors:
@@ -512,6 +705,11 @@ def _repair_scene_props(component: str, props: Any) -> dict[str, Any]:
             "highlights",
             "fallbackBullets",
             "focusRegion",
+            "stops",
+            "experts",
+            "scores",
+            "stats",
+            "bullets",
         }
         return {**defaults, **{k: v for k, v in merged.items() if k not in structural}}
     return merged
@@ -623,6 +821,18 @@ def _ground_episode_media_script(
                 props["sourceLabel"] = asset.get("attribution") or asset.get("license")
             if asset.get("title") and not props.get("caption"):
                 props["caption"] = asset["title"]
+        if sc.get("component") == "ScrapbookDeskScene" and isinstance(props.get("stops"), list):
+            for st in props["stops"]:
+                if not isinstance(st, dict):
+                    continue
+                st_img = str(st.get("imageFile") or "").strip()
+                if st_img and not st_img.startswith("characters/") and st_img not in allowed_paths:
+                    st["imageFile"] = ""
+        if sc.get("component") == "ChalkboardDiagramScene":
+            for art_key in ("leftArt", "rightArt"):
+                art_rel = str(props.get(art_key) or "").strip()
+                if art_rel and not art_rel.startswith("characters/") and art_rel not in allowed_paths:
+                    props[art_key] = ""
         sc["props"] = props
     return ExplainerScript.model_validate(data)
 
@@ -639,9 +849,17 @@ def _sanitize_script_payload(
     tts_context: str,
     bgm_enabled: bool = True,
     bgm_gain: float = 0.22,
+    visual_style: str = "studio",
+    studio_character: str = "momo",
+    studio_mascot: bool = True,
+    studio_transitions: bool = True,
     source_repo: SourceRepoMeta | dict[str, Any] | None = None,
     extracted_intents: dict[str, dict[str, Any]] | None = None,
 ) -> ExplainerScript:
+    eff_visual_style = "classic" if str(visual_style or "").strip().lower() == "classic" else "studio"
+    eff_char = (studio_character or "momo").strip() or "momo"
+    eff_mascot = bool(studio_mascot) and eff_visual_style == "studio"
+    eff_transitions = bool(studio_transitions) and eff_visual_style == "studio"
     title = str(raw_obj.get("title") or "").strip() or "AI 原理解说"
     pron_map_raw = raw_obj.get("pronunciation_map")
     pron_map: dict[str, str] = {}
@@ -675,6 +893,8 @@ def _sanitize_script_payload(
             total_raw,
             props=raw_sc.get("props"),
         )
+        if eff_visual_style == "classic" and comp == "TalkingHostScene":
+            comp = "TitleRevealScene" if s_idx == 0 else "AlgoStepBoardScene"
         intent = _extract_clean_media_intent(raw_sc)
         if intent is not None and extracted_intents is not None:
             extracted_intents[sid] = intent
@@ -760,12 +980,16 @@ def _sanitize_script_payload(
             except (TypeError, ValueError):
                 hold = 0.20
 
+            mood_raw = str(raw_line.get("mood") or "").strip().lower()
+            clean_mood = mood_raw if mood_raw in _VALID_MOODS else ""
+
             clean_lines.append(
                 {
                     "id": lid,
                     "text": text,
                     "spoken": explicit_spoken,
                     "direction": str(raw_line.get("direction") or "").strip(),
+                    "mood": clean_mood,
                     "hold": round(hold, 2),
                     "sfx_at_start": _clean_sfx(raw_line.get("sfx_at_start")),
                     "cues": clean_cues,
@@ -786,6 +1010,38 @@ def _sanitize_script_payload(
         except (TypeError, ValueError):
             tail_out = 0.26
 
+        if eff_visual_style == "classic":
+            clean_surface = None
+            clean_chrome = None
+            clean_transition = None
+            clean_mascot = None
+        else:
+            stage_defaults = _DEFAULT_COMPONENT_STAGE.get(comp, {})
+            raw_surface = str(raw_sc.get("surface") or "").strip().lower()
+            clean_surface = (
+                raw_surface if raw_surface in _VALID_SURFACES else stage_defaults.get("surface")
+            )
+            raw_chrome = str(raw_sc.get("chrome") or "").strip().lower()
+            clean_chrome = (
+                raw_chrome if raw_chrome in _VALID_CHROMES else stage_defaults.get("chrome")
+            )
+            raw_transition = str(raw_sc.get("transition") or "").strip().lower()
+            if not eff_transitions:
+                clean_transition = None
+            elif raw_transition in _VALID_TRANSITIONS:
+                clean_transition = raw_transition
+            elif s_idx > 0 and stage_defaults.get("transition"):
+                clean_transition = stage_defaults["transition"]
+            else:
+                clean_transition = None
+            clean_mascot = (
+                _clean_mascot_config(raw_sc.get("mascot"), comp) if eff_mascot else None
+            )
+            if isinstance(clean_mascot, dict) and clean_mascot.get("enabled"):
+                clean_mascot["character"] = eff_char
+            if comp == "TalkingHostScene":
+                props["character"] = eff_char
+
         clean_scenes.append(
             {
                 "id": sid,
@@ -795,6 +1051,10 @@ def _sanitize_script_payload(
                 "subtitle": str(raw_sc.get("subtitle") or "").strip(),
                 "props": props,
                 "lines": clean_lines,
+                "surface": clean_surface,
+                "chrome": clean_chrome,
+                "transition": clean_transition,
+                "mascot": clean_mascot,
                 "transition_sfx": _clean_sfx(raw_sc.get("transition_sfx")),
                 "lead_in": round(lead_in, 2),
                 "tail_out": round(tail_out, 2),
@@ -830,6 +1090,10 @@ def _sanitize_script_payload(
         "bgm_enabled": bool(bgm_enabled),
         "bgm_gain": float(bgm_gain),
         "bgm_path": None,
+        "visual_style": eff_visual_style,
+        "studio_character": eff_char,
+        "studio_mascot": eff_mascot,
+        "studio_transitions": eff_transitions,
         "pronunciation_map": pron_map,
         "source_repo": repo_meta_dict,
         "scenes": clean_scenes,
@@ -854,6 +1118,7 @@ def _build_system_prompt(
     *,
     media_assets: list[dict[str, Any]] | None = None,
     allow_auto_media: bool = False,
+    visual_style: str = "studio",
 ) -> str:
     budget = _plan_duration_budget(target_duration_sec, speech_rate)
     dur_label = _format_duration_label(target_duration_sec)
@@ -897,19 +1162,35 @@ def _build_system_prompt(
         if allow_auto_media
         else ""
     )
-    return f"""你是顶级「AI / 计算机原理 / 技术史」不露脸科普动画导演，负责把用户的主题提示词编排成一套【暖白手记风 · 1080p】Audio-First 分镜剧本 JSON（仅输出严格 JSON 对象，不要任何多余解释）。
+    style_directive = (
+        """2. 极简暖白手记风编导（经典无人物模式）：
+   - 全片保持经典暖白网格纸与极简手绘图表风格，**不要使用 `TalkingHostScene`**，也无需输出 `surface` / `mascot` / `transition` 字段；
+   - 优先使用 `ChatBugScene`、`TitleRevealScene`、`TokenSplitScene`、`AlgoStepBoardScene`、`BarDistributionScene`、`CompareMatrixScene`、`MediaShowcaseScene`、`TakeawaySheetScene` 完成清晰硬核推导。"""
+        if str(visual_style or "").strip().lower() == "classic"
+        else """2. 多画布高密度视觉切换（杜绝单调 PPT）：
+   - **优先用好 6 个旗舰动态组件**：开篇第 1 幕强烈推荐使用 `TalkingHostScene`（虚拟书桌动漫主播 5 秒 Hook + 右侧动态数字卡，`surface: "cinema"`, `chrome: "none"`）；
+   - 机制对比/新旧路线对决使用 `ChalkboardDiagramScene`（绿板粉笔闪电分屏，`surface: "chalkboard"`，直接填 `leftIcon/leftPoints` 和 `rightIcon/rightPoints`，无需填图片路径）；
+   - 历史脉络/多阶段档案使用 `ScrapbookDeskScene`（2.5D 摄像机推拉摇移剪报桌，`surface: "scrapbook"`，无需填 x/y 坐标，系统自动排版）；
+   - 规模反差/核心榜单指标/负载均衡对比使用 `ThreeDMetricScene`（暗黑等轴测 3D 柱阵，`surface: "dark_slate"`，通用指标请用 `mode: "ranking"` + `bars` + 可选 `sideCards`）；
+   - 调度/路由/过滤机制使用 `InteractiveRouterScene`（暗黑粒子流与评分锁定，`surface: "dark_slate"`）；
+   - 章节强转折使用 `KineticTitleScene`（电影级大字转场，`surface: "dark_slate"`），中段可穿插 1 幕 `TalkingHostScene` 主播回归拉回节奏，结尾用 `TakeawaySheetScene` 或 `TalkingHostScene` 收束。
+   - **画布防重复**：相邻两幕尽量切换不同 `surface`（`cinema` / `chalkboard` / `dark_slate` / `scrapbook` / `paper`），并为第 2 幕起的每个分镜指定顺滑 `transition`（`"fade" | "slide" | "wipe"`）及合适 `transition_sfx`（如 `whoosh`、`chalk_draw`、`comic_pop`、`stamp_hit`、`sparkle`）。
+   - **角色与情绪驱动**：在每句台词填写 `mood`（`"explain" | "excited" | "think" | "sweat" | "sparkle" | "shrug"`），用于驱动主播姿势切换与非主播分镜角落 Q 版贴纸（`mascot: {"enabled": true, "position": "bottom_right", "defaultPose": "point|sweat|sparkle|shrug"}`）的实时互动！"""
+    )
+    return f"""你是顶级「AI / 计算机原理 / 技术史」科普动画导演（对标 B 站百万播硬核科普视觉节奏），负责把用户的主题提示词编排成一套【{"经典暖白手记风" if str(visual_style or "").strip().lower() == "classic" else "多画布动态演播室"} · 1080p】Audio-First 分镜剧本 JSON（仅输出严格 JSON 对象，不要任何多余解释）。
 
-美学与叙事节奏准则：
-1. 主攻 B 站：开篇前 5 秒必须抛出反直觉现象/痛点提问抓人（Hook），中段按历史演进脉络结合具体年份、代表事件、数字与直观视觉隐喻把机制讲深讲透，结尾凝练 2~3 条工程直觉独立收束全片。严禁在台词、标题或总结卡片中出现「下集预告 / 下一集 / 下期我们讲...」等预告语，每集必须完整独立收尾。
-2. 时长与字数预算（重要）：目标成片约 {dur_label}（{target_duration_sec} 秒）。全片所有分镜 `lines[].text` 的总字数必须达到 {min_chars}~{max_chars} 字！请规划 {scene_count} 个分镜（不同视觉组件可以按章节搭配复用，例如多个 `AlgoStepBoardScene` / `BarDistributionScene` 分别呈现不同年代阶段与量化对比），每幕安排 {min_lines}~{max_lines} 句口播，每句 20~42 字、干脆有停顿感（hold 0.18~0.32s）。切忌偷懒只写几句短话导致视频不到目标时长！同时注意：尽量不要在口播或标题中硬写「今天用 X 分钟 / X 秒带你…」；如果确实提到视频时长，必须严格与本次目标时长「{dur_label}」一致，绝不可写成其他时长（例如目标 {dur_label} 时绝不能说成「五分钟」或「十分钟」）。
-3. 发音保真：展示字幕 text 里可以自然保留 `9.11`、`3.14`、`105.3%`；严禁在 `pronunciation_map` 或 `spoken` 中输出任何国际音标（IPA，如 `vaɪb`、`ˈkoʊdɪŋ`）！常见英文专有名词（如 `Vibe Coding`、`Copilot`、`Cursor`、`Agent`、`Claude`、`ChatGPT` 等）请直接保留在原句中交由双语 TTS 引擎自然朗读，仅需为易错缩写或特殊数字填简单读法（如 `"GPT-3": "G P T 三"`、`"BPE": "B P E"`）。
-4. 节点精确对齐：每条 cue 的 `match` 必须是该句实际读音文字中连续出现的子串！若无把握命中可少放节点。
-5. 组件 Props 贴合主题：使用 `ChatBugScene` 时，请同时填写贴合本集主题的 `codeFooterLeft`、`codeFooterRight`、`chatBadge`（如 `工作流对比`），非纠错对比时将 `q1Tag`、`q2Tag` 留空 `""` 并设 `q2Strike: false`，避免出现无关的测试/报错标签；使用 `TakeawaySheetScene` 时，可用 `footerNote` 填写一句收束金句（或留空 `""`），严禁输出 `nextEpisode` 字段或任何「下集/下期预告」内容。{media_guidance}
+美学与视觉编导准则：
+1. 主攻 B 站：开篇前 5 秒必须抛出反直觉现象/痛点提问抓人（Hook），中段按演进脉络结合具体年份、代表事件、数字与直观视觉隐喻把机制讲深讲透，结尾凝练 2~3 条工程直觉独立收束全片。严禁在台词、标题或总结卡片中出现「下集预告 / 下一集 / 下期我们讲...」等预告语，每集必须完整独立收尾。
+{style_directive}
+3. 时长与字数预算（重要）：目标成片约 {dur_label}（{target_duration_sec} 秒）。全片所有分镜 `lines[].text` 的总字数必须达到 {min_chars}~{max_chars} 字！请规划 {scene_count} 个分镜，每幕安排 {min_lines}~{max_lines} 句口播，每句 20~42 字、干脆有停顿感（hold 0.18~0.32s）。切忌偷懒只写几句短话导致视频不到目标时长！同时注意：尽量不要在口播或标题中硬写「今天用 X 分钟 / X 秒带你…」；如果确实提到视频时长，必须严格与本次目标时长「{dur_label}」一致，绝不可写成其他时长。
+4. 发音保真：展示字幕 text 里可以自然保留 `9.11`、`3.14`、`105.3%`；严禁在 `pronunciation_map` 或 `spoken` 中输出任何国际音标（IPA，如 `vaɪb`、`ˈkoʊdɪŋ`）！常见英文专有名词（如 `Vibe Coding`、`Copilot`、`Cursor`、`Agent`、`Claude`、`ChatGPT` 等）请直接保留在原句中交由双语 TTS 引擎自然朗读，仅需为易错缩写或特殊数字填简单读法（如 `"GPT-3": "G P T 三"`、`"BPE": "B P E"`）。
+5. 节点精确对齐：每条 cue 的 `match` 必须是该句实际读音文字中连续出现的子串！若无把握命中可少放节点。
+6. 组件 Props 贴合主题：使用 `ChatBugScene` 时，请同时填写贴合本集主题的 `codeFooterLeft`、`codeFooterRight`、`chatBadge`，非纠错对比时将 `q1Tag`、`q2Tag` 留空 `""` 并设 `q2Strike: false`；使用 `TakeawaySheetScene` 时，可用 `footerNote` 填写一句收束金句，严禁输出 `nextEpisode` 字段或任何「下集/下期预告」内容。{media_guidance}
 
 可用的视觉组件（`component` 必须严格使用以下 {len(REGISTERED_COMPONENTS)} 个之一，可多幕复用）与 Props 格式：
 {_component_catalog_guide()}
 
-可用手绘/纸笔音效（`transition_sfx`, `sfx_at_start`, `cue.sfx`）：
+可用手绘/黑板/动漫拟音音效（`transition_sfx`, `sfx_at_start`, `cue.sfx`）：
 {", ".join(sorted(SUPPORTED_SFX))}
 
 输出 JSON 顶层结构：
@@ -917,16 +1198,20 @@ def _build_system_prompt(
   "title": "B站吸引点击的剧集主标题",
   "cover_headline": "16字以内的封面超大主标题",
   "cover_highlight": "cover_headline 中要加琥珀色荧光笔底纹的2-5个核心词",
-  "cover_badge": "封面副标签（如 动画拆解 Vibe Coding）",
+  "cover_badge": "封面副标签（如 动画拆解 MoE 架构）",
   "pronunciation_map": {{"GPT-3": "G P T 三"}},
   "scenes": [
     {{
       "id": "s01_hook",
-      "component": "ChatBugScene | TitleRevealScene | AlgoStepBoardScene | ...",
+      "component": "TalkingHostScene | ChalkboardDiagramScene | ScrapbookDeskScene | ThreeDMetricScene | InteractiveRouterScene | KineticTitleScene | AlgoStepBoardScene | ...",
       "chapter": "01 · 章节名",
       "title": "分镜抬头标题",
       "subtitle": "一句话副标题",
-      "transition_sfx": "page_turn 或 null",
+      "surface": "cinema | chalkboard | dark_slate | scrapbook | paper",
+      "chrome": "none | minimal | editorial",
+      "transition": "none | fade | slide | wipe",
+      "mascot": {{"enabled": true, "position": "bottom_right", "defaultPose": "point"}},
+      "transition_sfx": "whoosh 或 null",
       "lead_in": 0.12,
       "tail_out": 0.26,{intent_schema_hint}
       "props": {{ ... 严格符合对应组件字段并贴合本集主题 ... }},
@@ -935,6 +1220,7 @@ def _build_system_prompt(
           "id": "l1",
           "text": "展示与字幕文案",
           "spoken": null,
+          "mood": "explain | excited | think | sweat | sparkle | shrug",
           "hold": 0.22,
           "cues": [
             {{"id": "与组件匹配的节点ID", "match": "本句text中出现的触发词", "sfx": "wood_tick"}}
@@ -958,6 +1244,10 @@ def _run_generation_loop(
     default_speaker: str,
     tts_provider: str,
     tts_context: str,
+    visual_style: str = "studio",
+    studio_character: str = "momo",
+    studio_mascot: bool = True,
+    studio_transitions: bool = True,
     source_repo: SourceRepoMeta | None = None,
     post_sanitize_fn: Callable[[ExplainerScript], ExplainerScript] | None = None,
     media_intents_out: dict[str, dict[str, Any]] | None = None,
@@ -985,6 +1275,10 @@ def _run_generation_loop(
                 tts_provider=tts_provider,
                 speech_rate=speech_rate,
                 tts_context=tts_context,
+                visual_style=visual_style,
+                studio_character=studio_character,
+                studio_mascot=studio_mascot,
+                studio_transitions=studio_transitions,
                 source_repo=source_repo,
                 extracted_intents=attempt_intents,
             )
@@ -1060,6 +1354,10 @@ def generate_script_from_prompt(
     tts_provider: str = "volc",
     speech_rate: int = 12,
     tts_context: str | None = None,
+    visual_style: str = "studio",
+    studio_character: str = "momo",
+    studio_mascot: bool = True,
+    studio_transitions: bool = True,
     media_assets: list[dict[str, Any]] | None = None,
     allow_auto_media: bool = False,
     media_intents_out: dict[str, dict[str, Any]] | None = None,
@@ -1095,6 +1393,7 @@ def generate_script_from_prompt(
                 speech_rate,
                 media_assets=media_assets,
                 allow_auto_media=allow_auto_media,
+                visual_style=visual_style,
             ),
         },
         {
@@ -1120,6 +1419,10 @@ def generate_script_from_prompt(
         default_speaker=eff_speaker,
         tts_provider=eff_provider,
         tts_context=eff_ctx,
+        visual_style=visual_style,
+        studio_character=studio_character,
+        studio_mascot=studio_mascot,
+        studio_transitions=studio_transitions,
         post_sanitize_fn=(
             lambda sc: _ground_episode_media_script(sc, media_assets)
             if media_assets is not None
@@ -1133,11 +1436,15 @@ def _github_component_catalog_guide() -> str:
     preferred_order = (
         "RepoHeroScene",
         "MediaShowcaseScene",
+        "TalkingHostScene",
+        "ChalkboardDiagramScene",
+        "InteractiveRouterScene",
+        "ThreeDMetricScene",
+        "ScrapbookDeskScene",
         "AlgoStepBoardScene",
         "TerminalDemoScene",
         "CompareMatrixScene",
         "BarDistributionScene",
-        "ChatBugScene",
         "TakeawaySheetScene",
     )
     parts: list[str] = []
@@ -1187,11 +1494,11 @@ def _build_github_system_prompt(
 3 分钟栏目标准 6 幕节奏与字数预算（目标 {dur_label} / {target_duration_sec} 秒，总字数 {min_chars}~{max_chars} 字）：
 - 第 1 幕 `RepoHeroScene`（`01 · 痛点引入与项目亮相`，约 20s）：前 5 秒先抛出真实开发痛点，再亮出仓库名片、`stars`、`forks`、`language`、`license` 与核心定位。
 - 第 2 幕 `MediaShowcaseScene`（`02 · 真实效果速览`，约 30s）：展示真实项目界面/效果截图或规格亮点，讲清“它到底能做出什么效果”。
-- 第 3 幕 `AlgoStepBoardScene`（`03 · 核心架构拆解`，约 40s）：结合 `tree` 与 `manifest` 拆解 3~4 步核心工作流/数据流，讲透底层为什么快或好用。
+- 第 3 幕 `AlgoStepBoardScene` 或 `InteractiveRouterScene`（`03 · 核心架构拆解`，约 40s）：结合 `tree` 与 `manifest` 拆解 3~4 步核心工作流/调度数据流，讲透底层为什么快或好用。
 - 第 4 幕 `TerminalDemoScene`（`04 · 30 秒极速上手`，约 30s）：用 `readme_commands` 的真实安装与启动命令做终端演示（为命令 cue 配 `type_clack` 键盘拟音）。
-- 第 5 幕 `CompareMatrixScene`（`05 · 竞品对比与真实边界`，约 30s）：对比传统方案/常见替代品，并点出真实局限与踩坑提示（`caveatPoints`）。
-- 第 6 幕 `TakeawaySheetScene`（`06 · 适不适合你`，约 30s）：3 张总结卡分别讲清「适合谁 / 核心亮点 / 上手前提」，口播结尾提醒「仓库地址放在视频简介区，感兴趣可以点开 Star 收藏」，严禁输出任何「下集预告 / 下期再见」字样！
-注意：每幕建议安排 4~6 句口播，每句 18~42 字，停顿 `hold` 取 `0.18~0.30`。若口播提及视频时长，必须严格与「{dur_label}」一致。
+- 第 5 幕 `CompareMatrixScene` 或 `ChalkboardDiagramScene`（`05 · 竞品对比与真实边界`，约 30s）：对比传统方案/常见替代品，并点出真实局限与踩坑提示（使用 `ChalkboardDiagramScene` 时填 `leftIcon/leftPoints` 与 `rightIcon/rightPoints` 呈现绿板粉笔对决）。
+- 第 6 幕 `TakeawaySheetScene` 或 `TalkingHostScene`（`06 · 适不适合你`，约 30s）：讲清「适合谁 / 核心亮点 / 上手前提」，口播结尾提醒「仓库地址放在视频简介区，感兴趣可以点开 Star 收藏」，严禁输出任何「下集预告 / 下期再见」字样！
+注意：可为第 2 幕起配置平滑 `transition`（`"fade" | "slide" | "wipe"`）、`surface`（`paper | dark_slate | chalkboard | scrapbook | cinema`）、`mascot`（角落 Q 版角色贴纸）与台词 `mood`，让开源拆解节奏更有层次。每幕建议安排 4~6 句口播，每句 18~42 字，停顿 `hold` 取 `0.18~0.30`。若口播提及视频时长，必须严格与「{dur_label}」一致。
 
 发音保真与节点对齐规则：
 - 严禁在 `pronunciation_map` 或 `spoken` 中输出任何 IPA 国际音标！英文项目名与常用开发术语（如 `GitHub`、`Docker`、`CLI`、`API`、`FastAPI`、`TypeScript`、`Rust`）直接保留在原句由双语 TTS 朗读，仅在 `pronunciation_map` 中为易读错缩写或版本号提供自然中文/字母读法（如 `"README": "read me"`、`"CLI": "C L I"`）。
@@ -1294,6 +1601,18 @@ def _ground_github_script(
                 props["imageFile"] = preferred_media
             if not str(props.get("browserUrl") or "").strip():
                 props["browserUrl"] = repo_meta.url
+        if sc.get("component") == "ScrapbookDeskScene" and isinstance(props.get("stops"), list):
+            for st in props["stops"]:
+                if not isinstance(st, dict):
+                    continue
+                st_img = str(st.get("imageFile") or "").strip()
+                if st_img and not st_img.startswith("characters/") and st_img not in allowed_paths:
+                    st["imageFile"] = ""
+        if sc.get("component") == "ChalkboardDiagramScene":
+            for art_key in ("leftArt", "rightArt"):
+                art_rel = str(props.get(art_key) or "").strip()
+                if art_rel and not art_rel.startswith("characters/") and art_rel not in allowed_paths:
+                    props[art_key] = ""
         sc["props"] = props
 
     return ExplainerScript.model_validate(data)
@@ -1311,6 +1630,10 @@ def generate_github_repo_script(
     tts_provider: str = "volc",
     speech_rate: int = 12,
     tts_context: str | None = None,
+    visual_style: str = "studio",
+    studio_character: str = "momo",
+    studio_mascot: bool = True,
+    studio_transitions: bool = True,
     llm_fn: LlmJsonFn | None = None,
 ) -> tuple[ExplainerScript, dict[str, Any]]:
     """Generate a fact-grounded 3-minute GitHub explainer script from a repository dossier."""
@@ -1391,6 +1714,10 @@ def generate_github_repo_script(
         default_speaker=eff_speaker,
         tts_provider=eff_provider,
         tts_context=eff_ctx,
+        visual_style=visual_style,
+        studio_character=studio_character,
+        studio_mascot=studio_mascot,
+        studio_transitions=studio_transitions,
         source_repo=repo_meta,
         post_sanitize_fn=lambda sc: _ground_github_script(sc, dossier),
     )
@@ -1413,12 +1740,17 @@ def revise_script_with_prompt(
 
     load_dotenv(ROOT / ".env", override=False)
     eff_tokens = max(4096, min(16384, int((target_duration_sec or 180) * 45)))
-    preserve_paths = {
-        str(sc.props.get(k) or "").strip()
-        for sc in script.scenes
-        for k in ("imageFile", "videoFile")
-        if str(sc.props.get(k) or "").strip()
-    }
+    preserve_paths: set[str] = set()
+    for sc in script.scenes:
+        for k in ("imageFile", "videoFile", "leftArt", "rightArt"):
+            v = str(sc.props.get(k) or "").strip()
+            if v:
+                preserve_paths.add(v)
+        for st in sc.props.get("stops") or []:
+            if isinstance(st, dict):
+                v = str(st.get("imageFile") or "").strip()
+                if v:
+                    preserve_paths.add(v)
 
     def _invoke_llm(msgs: list[dict[str, str]]) -> tuple[str, str]:
         if llm_fn is not None:
@@ -1445,7 +1777,8 @@ def revise_script_with_prompt(
         )
     sys_msg = (
         "你是硬核科技科普动画剧本主笔。请根据修改指令改写下方已有剧本 JSON，"
-        "严格保留相同的 JSON 结构（已注册视觉组件，可按需多幕复用："
+        "严格保留相同的 JSON 结构（含 surface / chrome / transition / mascot / lines[].mood 等视觉编导字段；"
+        "已注册视觉组件，可按需多幕复用："
         + ", ".join(REGISTERED_COMPONENTS.keys())
         + "；严禁输出 IPA 国际音标；确保每条 cue.match 准确出现在对应台词中；"
         "独立完结收尾，严禁在台词或 TakeawaySheetScene 中输出 nextEpisode 或「下集预告 / 下一集 / 下期…」）。"
@@ -1479,6 +1812,10 @@ def revise_script_with_prompt(
                 tts_context=script.tts_context,
                 bgm_enabled=script.bgm_enabled,
                 bgm_gain=script.bgm_gain,
+                visual_style=script.visual_style,
+                studio_character=script.studio_character,
+                studio_mascot=script.studio_mascot,
+                studio_transitions=script.studio_transitions,
                 source_repo=script.source_repo,
                 extracted_intents=attempt_intents,
             )

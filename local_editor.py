@@ -1869,6 +1869,12 @@ def create_app(
         ch_obj, ch_root, _ = ctx(channel)
         return load_program(ch_root, channel=ch_obj.id)
 
+    @app.get("/api/studio/characters")
+    def studio_characters():
+        from explainer.render import list_studio_characters
+
+        return {"characters": list_studio_characters()}
+
     @app.put("/api/program")
     def save_program(settings: ProgramSettings, channel: str = DEFAULT_CHANNEL):
         _, ch_root, _ = ctx(channel)

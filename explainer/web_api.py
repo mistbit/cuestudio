@@ -80,7 +80,7 @@ from explainer.providers import (
     is_volc_configured,
     synthesize_script_lines,
 )
-from explainer.render import render_episode_incremental
+from explainer.render import list_studio_characters, render_episode_incremental
 from explainer.schema import REGISTERED_COMPONENTS, ExplainerScript, load_script
 from explainer.series import (
     create_series,
@@ -112,6 +112,12 @@ SFX_LABELS: dict[str, str] = {
     "chime": "清脆提示音",
     "whoosh": "卡片掠过",
     "type_clack": "键盘清脆敲击",
+    "chalk_draw": "粉笔板书",
+    "comic_pop": "Q版弹出",
+    "shatter": "过载碎裂",
+    "stamp_hit": "重磅盖章",
+    "sparkle": "高光闪烁",
+    "alarm_blip": "警报提示",
 }
 
 
@@ -361,6 +367,10 @@ class GenerateEpisodeRequest(BaseModel):
     auto_source_media: bool = True
     overwrite_draft: bool = False
     auto_build: bool = True
+    visual_style: Literal["studio", "classic"] | None = None
+    studio_character: str | None = Field(default=None, max_length=64)
+    studio_mascot: bool | None = None
+    studio_transitions: bool | None = None
 
 
 class UpdateMediaMetaRequest(BaseModel):
@@ -392,6 +402,10 @@ class CreateSeriesRequest(BaseModel):
     description: str = Field(default="", max_length=240)
     default_duration_sec: int = Field(default=180, ge=20, le=600)
     default_speaker: str = Field(default="", max_length=120)
+    default_visual_style: Literal["studio", "classic"] = "studio"
+    default_studio_character: str = Field(default="momo", min_length=1, max_length=64)
+    default_studio_mascot: bool = True
+    default_studio_transitions: bool = True
 
 
 class UpdateSeriesRequest(BaseModel):
@@ -401,6 +415,10 @@ class UpdateSeriesRequest(BaseModel):
     description: str | None = Field(default=None, max_length=240)
     default_duration_sec: int | None = Field(default=None, ge=20, le=600)
     default_speaker: str | None = Field(default=None, max_length=120)
+    default_visual_style: Literal["studio", "classic"] | None = None
+    default_studio_character: str | None = Field(default=None, min_length=1, max_length=64)
+    default_studio_mascot: bool | None = None
+    default_studio_transitions: bool | None = None
 
 
 def _default_starter_script(req: CreateEpisodeRequest) -> dict[str, Any]:
@@ -690,6 +708,7 @@ def build_explainer_router(
             ],
             "volc_speakers": VOLC_SPEAKER_CATALOG,
             "mlx_speakers": MLX_SPEAKER_CATALOG,
+            "studio_characters": list_studio_characters(),
             "volc_configured": is_volc_configured(),
             "default_tts_context": DEFAULT_TTS_CONTEXT,
             "llm": llm_status(),
@@ -1026,6 +1045,22 @@ def build_explainer_router(
                     log_fn(
                         f"[AI] 编排《{eff_series}》分镜与口播 ({target_id}, 目标 {body.target_duration_sec}s)..."
                     )
+                    eff_vstyle = body.visual_style or (
+                        target_series.default_visual_style if target_series else "studio"
+                    )
+                    eff_char = (body.studio_character or (
+                        target_series.default_studio_character if target_series else "momo"
+                    ) or "momo").strip()
+                    eff_mascot = (
+                        body.studio_mascot
+                        if body.studio_mascot is not None
+                        else (target_series.default_studio_mascot if target_series else True)
+                    )
+                    eff_trans = (
+                        body.studio_transitions
+                        if body.studio_transitions is not None
+                        else (target_series.default_studio_transitions if target_series else True)
+                    )
                     script, report = generate_github_repo_script(
                         dossier,
                         extra_instruction=extra_instruction,
@@ -1035,6 +1070,10 @@ def build_explainer_router(
                         target_duration_sec=body.target_duration_sec,
                         speaker=body.speaker,
                         tts_provider=body.tts_provider or "volc",
+                        visual_style=eff_vstyle,
+                        studio_character=eff_char,
+                        studio_mascot=eff_mascot,
+                        studio_transitions=eff_trans,
                     )
                 else:
                     if pre_media:
@@ -1051,6 +1090,22 @@ def build_explainer_router(
                         f"[AI] 根据提示词编排分镜与口播 ({target_id}, 目标 {body.target_duration_sec}s)..."
                     )
                     planned_intents = {}
+                    eff_vstyle = body.visual_style or (
+                        target_series.default_visual_style if target_series else "studio"
+                    )
+                    eff_char = (body.studio_character or (
+                        target_series.default_studio_character if target_series else "momo"
+                    ) or "momo").strip()
+                    eff_mascot = (
+                        body.studio_mascot
+                        if body.studio_mascot is not None
+                        else (target_series.default_studio_mascot if target_series else True)
+                    )
+                    eff_trans = (
+                        body.studio_transitions
+                        if body.studio_transitions is not None
+                        else (target_series.default_studio_transitions if target_series else True)
+                    )
                     script, report = generate_script_from_prompt(
                         body.prompt,
                         episode_id=target_id,
@@ -1059,6 +1114,10 @@ def build_explainer_router(
                         target_duration_sec=body.target_duration_sec,
                         speaker=body.speaker,
                         tts_provider=body.tts_provider or "volc",
+                        visual_style=eff_vstyle,
+                        studio_character=eff_char,
+                        studio_mascot=eff_mascot,
+                        studio_transitions=eff_trans,
                         media_assets=pre_media,
                         allow_auto_media=body.auto_source_media,
                         media_intents_out=planned_intents,

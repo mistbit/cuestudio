@@ -9,7 +9,14 @@ import {
 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
 import { cn, formatPadTwo } from "../../lib/format";
-import type { ExplainerCue, ExplainerLine, ExplainerScene } from "../../lib/types";
+import type {
+  ExplainerCue,
+  ExplainerLine,
+  ExplainerMascotConfig,
+  ExplainerScene,
+  ExplainerSurface,
+  ExplainerTransition,
+} from "../../lib/types";
 import { Button, Card, Field, Subcard } from "../ui/Primitives";
 
 export function ExplainerScenes({
@@ -281,6 +288,77 @@ export function ExplainerScenes({
                       />
                     </Field>
                   </div>
+                  <Field label="画布风格 (surface)">
+                    <select
+                      value={sc.surface || ""}
+                      onChange={(e) =>
+                        updateScene(sIdx, (cur) => ({
+                          ...cur,
+                          surface: (e.target.value || null) as ExplainerSurface | null,
+                        }))
+                      }
+                      className="apple-input w-full"
+                    >
+                      <option value="">自动 / 经典暖白手记</option>
+                      <option value="cinema">书桌实景主播 (cinema)</option>
+                      <option value="chalkboard">绿板粉笔黑板 (chalkboard)</option>
+                      <option value="scrapbook">2.5D 剪报桌面 (scrapbook)</option>
+                      <option value="dark_slate">暗黑电影感 (dark_slate)</option>
+                      <option value="paper">暖纸手记 (paper)</option>
+                    </select>
+                  </Field>
+                  <Field label="画面转场 (transition)">
+                    <select
+                      value={sc.transition || ""}
+                      onChange={(e) =>
+                        updateScene(sIdx, (cur) => ({
+                          ...cur,
+                          transition: (e.target.value || null) as ExplainerTransition | null,
+                        }))
+                      }
+                      className="apple-input w-full"
+                    >
+                      <option value="">默认直切</option>
+                      <option value="fade">淡入淡出 (fade)</option>
+                      <option value="slide">平滑推入 (slide)</option>
+                      <option value="wipe">黑板擦除 (wipe)</option>
+                      <option value="flip">翻转卡片 (flip)</option>
+                      <option value="none">关闭转场 (none)</option>
+                    </select>
+                  </Field>
+                  <Field label="Q 版角色贴纸 (mascot)">
+                    <select
+                      value={
+                        sc.mascot?.enabled
+                          ? `${sc.mascot.position || "bottom_right"}:${sc.mascot.defaultPose || "point"}`
+                          : ""
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) {
+                          updateScene(sIdx, (cur) => ({ ...cur, mascot: { enabled: false } }));
+                          return;
+                        }
+                        const [position, defaultPose] = val.split(":") as [
+                          NonNullable<ExplainerMascotConfig["position"]>,
+                          NonNullable<ExplainerMascotConfig["defaultPose"]>,
+                        ];
+                        updateScene(sIdx, (cur) => ({
+                          ...cur,
+                          mascot: { enabled: true, position, defaultPose },
+                        }));
+                      }}
+                      className="apple-input w-full"
+                    >
+                      <option value="">关闭贴纸</option>
+                      <option value="bottom_right:point">右下角 · 指点讲解</option>
+                      <option value="bottom_right:sparkle">右下角 · 星星眼高光</option>
+                      <option value="bottom_right:sweat">右下角 · 汗颜吐槽</option>
+                      <option value="bottom_right:shrug">右下角 · 摊手思考</option>
+                      <option value="bottom_left:point">左下角 · 指点讲解</option>
+                      <option value="top_right:sparkle">右上角 · 星星眼高光</option>
+                    </select>
+                  </Field>
                 </div>
 
                 {/* Component Props JSON Editor */}
@@ -429,6 +507,29 @@ export function ExplainerScenes({
                                   {s.label}
                                 </option>
                               ))}
+                            </select>
+                            <select
+                              value={line.mood || ""}
+                              onChange={(e) =>
+                                updateScene(sIdx, (cur) => {
+                                  const lines = [...cur.lines];
+                                  lines[lIdx] = {
+                                    ...lines[lIdx],
+                                    mood: e.target.value,
+                                  };
+                                  return { ...cur, lines };
+                                })
+                              }
+                              className="apple-input py-1 text-[12px]"
+                              title="驱动虚拟主播表情与角落 Q 版角色姿势"
+                            >
+                              <option value="">角色情绪：默认</option>
+                              <option value="explain">讲解 (explain)</option>
+                              <option value="excited">高光兴奋 (excited)</option>
+                              <option value="sparkle">星星眼 (sparkle)</option>
+                              <option value="think">思考托腮 (think)</option>
+                              <option value="sweat">汗颜吐槽 (sweat)</option>
+                              <option value="shrug">摊手无奈 (shrug)</option>
                             </select>
                           </div>
 

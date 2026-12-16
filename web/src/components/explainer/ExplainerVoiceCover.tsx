@@ -54,6 +54,17 @@ export function ExplainerVoiceCover() {
     explainerScript?.tts_provider === "mlx"
       ? explainerMeta?.mlx_speakers || []
       : explainerMeta?.volc_speakers || [];
+  const studioCharacters = explainerMeta?.studio_characters?.length
+    ? explainerMeta.studio_characters
+    : [
+        {
+          id: "momo",
+          label: "Momo · 暖阳书桌主播（内置）",
+          description: "书桌口播立绘 + 4 款 Q 版动态贴纸",
+          has_host: true,
+          has_chibi: true,
+        },
+      ];
 
   useEffect(() => {
     if (!explainerScript) return;
@@ -243,6 +254,201 @@ export function ExplainerVoiceCover() {
             </Field>
           </div>
         </div>
+      </Card>
+
+      {/* Card 1.5: Visual Packaging & Studio Settings */}
+      <Card className="space-y-3.5 p-4">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className="text-[14.5px] font-bold text-[var(--ink)]">画面风格与演播室设置</div>
+            <div className="mt-0.5 text-[11.5px] text-[var(--muted)]">
+              全局控制本集视觉包装、角色形象、Q 版贴纸与转场渲染模式
+            </div>
+          </div>
+          <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-text)]">
+            {(explainerScript.visual_style || "studio") === "studio"
+              ? "精装动漫演播室"
+              : "经典暖白手记"}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          {[
+            {
+              id: "studio" as const,
+              title: "精装动漫演播室（默认）",
+              desc: "虚拟主播口播 + 黑板 / 3D / 剪报多画布 + Q 版动态贴纸与平滑转场",
+              previewCls: "from-amber-200 via-orange-100 to-emerald-900 text-stone-900",
+            },
+            {
+              id: "classic" as const,
+              title: "经典暖白手记",
+              desc: "极简无人物网格纸风格，专注手绘图表并始终走单幕增量快缓存",
+              previewCls: "from-stone-100 via-neutral-50 to-amber-50 text-stone-900",
+            },
+          ].map((opt) => {
+            const active = (explainerScript.visual_style || "studio") === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() =>
+                  updateExplainerScript((prev) => {
+                    if (opt.id === "classic") {
+                      return {
+                        ...prev,
+                        visual_style: "classic",
+                        studio_mascot: false,
+                        studio_transitions: false,
+                      };
+                    }
+                    const nextChar = prev.studio_character || "momo";
+                    const hasAnyTrans = prev.scenes.some(
+                      (sc, i) => i > 0 && sc.transition && sc.transition !== "none",
+                    );
+                    const hasAnyMascot = prev.scenes.some((sc) => sc.mascot?.enabled);
+                    const cycle: Array<"fade" | "slide" | "wipe"> = ["fade", "wipe", "slide"];
+                    return {
+                      ...prev,
+                      visual_style: "studio",
+                      studio_character: nextChar,
+                      studio_mascot: true,
+                      studio_transitions: true,
+                      scenes: prev.scenes.map((sc, idx) => ({
+                        ...sc,
+                        transition:
+                          !hasAnyTrans && idx > 0
+                            ? sc.transition || cycle[idx % cycle.length]
+                            : sc.transition,
+                        mascot:
+                          !hasAnyMascot && sc.component !== "TalkingHostScene"
+                            ? sc.mascot || {
+                                enabled: true,
+                                position: "bottom_right",
+                                defaultPose: "point",
+                              }
+                            : sc.mascot,
+                      })),
+                    };
+                  }, false)
+                }
+                className={cn(
+                  "rounded-[12px] border p-3 text-left transition",
+                  active
+                    ? "border-[var(--accent)] ring-2 ring-[var(--accent)]"
+                    : "border-[var(--edge)] hover:bg-[var(--surface-hover)]",
+                )}
+              >
+                <div
+                  className={cn(
+                    "mb-2 flex h-11 items-center justify-center rounded-[8px] bg-gradient-to-br text-[12px] font-bold shadow-inner",
+                    opt.previewCls,
+                  )}
+                >
+                  {opt.title}
+                </div>
+                <div className="text-[11.5px] leading-snug text-[var(--muted)]">{opt.desc}</div>
+              </button>
+            );
+          })}
+        </div>
+
+        {(explainerScript.visual_style || "studio") === "studio" && (
+          <Subcard className="space-y-3 p-3.5">
+            <Field label="虚拟主播与贴纸角色包">
+              <select
+                value={explainerScript.studio_character || "momo"}
+                onChange={(e) => {
+                  const nextChar = e.target.value || "momo";
+                  updateExplainerScript((prev) => ({
+                    ...prev,
+                    studio_character: nextChar,
+                    scenes: prev.scenes.map((sc) =>
+                      sc.component === "TalkingHostScene"
+                        ? { ...sc, props: { ...(sc.props || {}), character: nextChar } }
+                        : sc,
+                    ),
+                  }), false);
+                }}
+                className="apple-input w-full text-[12.5px]"
+              >
+                {studioCharacters.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[var(--edge)] bg-[var(--surface)] px-3 py-2">
+                <div>
+                  <div className="text-[12.5px] font-semibold text-[var(--ink)]">角落 Q 版贴纸</div>
+                  <div className="text-[11px] text-[var(--muted)]">
+                    一键开关全片角色情绪互动贴纸
+                  </div>
+                </div>
+                <Switch
+                  checked={explainerScript.studio_mascot !== false}
+                  onChange={(v) =>
+                    updateExplainerScript((prev) => {
+                      const hasAny = prev.scenes.some((sc) => sc.mascot?.enabled);
+                      return {
+                        ...prev,
+                        studio_mascot: v,
+                        scenes:
+                          v && !hasAny
+                            ? prev.scenes.map((sc) =>
+                                sc.component === "TalkingHostScene"
+                                  ? sc
+                                  : {
+                                      ...sc,
+                                      mascot: {
+                                        enabled: true,
+                                        position: "bottom_right",
+                                        defaultPose: "point",
+                                      },
+                                    },
+                              )
+                            : prev.scenes,
+                      };
+                    }, false)
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[var(--edge)] bg-[var(--surface)] px-3 py-2">
+                <div>
+                  <div className="text-[12.5px] font-semibold text-[var(--ink)]">平滑画面转场</div>
+                  <div className="text-[11px] text-[var(--muted)]">
+                    关闭后走单幕增量快缓存，改单句秒级重渲
+                  </div>
+                </div>
+                <Switch
+                  checked={explainerScript.studio_transitions !== false}
+                  onChange={(v) =>
+                    updateExplainerScript((prev) => {
+                      const hasAny = prev.scenes.some(
+                        (sc, i) => i > 0 && sc.transition && sc.transition !== "none",
+                      );
+                      const cycle: Array<"fade" | "slide" | "wipe"> = ["fade", "wipe", "slide"];
+                      return {
+                        ...prev,
+                        studio_transitions: v,
+                        scenes:
+                          v && !hasAny
+                            ? prev.scenes.map((sc, i) =>
+                                i > 0 ? { ...sc, transition: cycle[i % cycle.length] } : sc,
+                              )
+                            : prev.scenes,
+                      };
+                    }, false)
+                  }
+                />
+              </div>
+            </div>
+          </Subcard>
+        )}
       </Card>
 
       {/* Card 2: Speaker Selection & BGM */}

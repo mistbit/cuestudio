@@ -154,8 +154,12 @@ class ProgramSettings(BaseModel):
     speech_rate: float = Field(default=1.0, ge=0.85, le=1.25)
     dynamic_opening: bool = False
     section_cards: bool = False
-    visual_theme: Literal["cyber", "paper"] = "cyber"
+    visual_theme: Literal["cyber", "paper", "studio"] = "cyber"
     opening_toc: bool = True
+    studio_character: str = Field(default="momo", min_length=1, max_length=64)
+    studio_host_mode: Literal["every_3", "bookends", "off"] = "every_3"
+    studio_mascot: bool = True
+    studio_transitions: bool = True
 
     @field_validator("opening", "closing", "opening_en", "closing_en")
     @classmethod
@@ -292,6 +296,15 @@ class ProgramSettings(BaseModel):
             }
             if self.visual_theme != "cyber":
                 extra["visual_theme"] = self.visual_theme
+            if self.visual_theme == "studio":
+                extra.update(
+                    {
+                        "studio_character": self.studio_character,
+                        "studio_host_mode": self.studio_host_mode,
+                        "studio_mascot": bool(self.studio_mascot),
+                        "studio_transitions": bool(self.studio_transitions),
+                    }
+                )
             if not self.opening_toc:
                 extra["opening_toc"] = False
             if target != "zh":

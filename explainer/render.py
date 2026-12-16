@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import shutil
 import subprocess
 import tempfile
@@ -20,6 +21,61 @@ ROOT = Path(__file__).resolve().parent.parent
 STUDIO_DIR = ROOT / "explainer_studio"
 STUDIO_PREVIEW_AUDIO = STUDIO_DIR / "public" / "preview_audio.wav"
 CHROME_APP_BIN = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+
+
+def list_studio_characters(studio_dir: Path | None = None) -> list[dict[str, Any]]:
+    """Scan `explainer_studio/public/characters/` for reusable anime host & chibi packs."""
+    chars_root = ((studio_dir or STUDIO_DIR) / "public" / "characters").resolve()
+    builtin_labels = {
+        "momo": "Momo · 暖阳书桌主播（内置）",
+    }
+    results: list[dict[str, Any]] = []
+    if chars_root.is_dir():
+        for entry in sorted(chars_root.iterdir()):
+            if not entry.is_dir() or entry.name.startswith("."):
+                continue
+            cid = entry.name.strip()
+            has_host = (entry / "host_base_closed.jpg").is_file() or (
+                entry / "host_base_closed.png"
+            ).is_file()
+            has_chibi = (entry / "chibi_point.png").is_file()
+            if not (has_host or has_chibi):
+                continue
+            label = builtin_labels.get(cid, cid)
+            desc = "书桌口播立绘 + 4 款 Q 版动态贴纸" if (has_host and has_chibi) else (
+                "仅书桌主播立绘" if has_host else "仅 Q 版动态贴纸"
+            )
+            meta_file = entry / "meta.json"
+            if meta_file.is_file():
+                try:
+                    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                    if isinstance(meta, dict):
+                        if str(meta.get("label") or "").strip():
+                            label = str(meta["label"]).strip()
+                        if str(meta.get("description") or "").strip():
+                            desc = str(meta["description"]).strip()
+                except Exception:
+                    pass
+            results.append(
+                {
+                    "id": cid,
+                    "label": label,
+                    "description": desc,
+                    "has_host": has_host,
+                    "has_chibi": has_chibi,
+                }
+            )
+    if not results:
+        results.append(
+            {
+                "id": "momo",
+                "label": builtin_labels["momo"],
+                "description": "书桌口播立绘 + 4 款 Q 版动态贴纸",
+                "has_host": True,
+                "has_chibi": True,
+            }
+        )
+    return results
 
 
 def browser_executable_args() -> list[str]:
@@ -181,6 +237,65 @@ def sync_episode_media_to_studio(
     return digests
 
 
+def _sanitize_scene_props_media(
+    props_map: dict[str, Any], *, studio_dir: Path | None = None
+) -> dict[str, Any]:
+    cleaned = dict(props_map)
+    for media_key in ("imageFile", "videoFile", "leftArt", "rightArt"):
+        raw_media = cleaned.get(media_key)
+        if isinstance(raw_media, str) and raw_media.strip():
+            resolved_media = _resolve_public_media_file(raw_media, studio_dir=studio_dir)
+            cleaned[media_key] = (
+                raw_media.strip().replace("\\", "/") if resolved_media else ""
+            )
+    if isinstance(cleaned.get("stops"), list):
+        new_stops = []
+        for st in cleaned["stops"]:
+            if not isinstance(st, dict):
+                new_stops.append(st)
+                continue
+            item = dict(st)
+            raw_img = item.get("imageFile")
+            if isinstance(raw_img, str) and raw_img.strip():
+                resolved_img = _resolve_public_media_file(raw_img, studio_dir=studio_dir)
+                item["imageFile"] = (
+                    raw_img.strip().replace("\\", "/") if resolved_img else ""
+                )
+            new_stops.append(item)
+        cleaned["stops"] = new_stops
+    return cleaned
+
+
+def _collect_props_media_digests(
+    props_map: dict[str, Any], *, studio_dir: Path | None = None
+) -> list[str]:
+    media_digests: list[str] = []
+    for media_key in ("imageFile", "videoFile", "leftArt", "rightArt"):
+        media_rel = str(props_map.get(media_key) or "").strip()
+        if media_rel:
+            media_file = _resolve_public_media_file(media_rel, studio_dir=studio_dir)
+            if media_file is not None:
+                media_digests.append(f"{media_key}:{_file_sha256_prefix(media_file)}")
+    if isinstance(props_map.get("stops"), list):
+        for idx, st in enumerate(props_map["stops"]):
+            if not isinstance(st, dict):
+                continue
+            media_rel = str(st.get("imageFile") or "").strip()
+            if media_rel:
+                media_file = _resolve_public_media_file(media_rel, studio_dir=studio_dir)
+                if media_file is not None:
+                    media_digests.append(f"stop_{idx}:{_file_sha256_prefix(media_file)}")
+    return media_digests
+
+
+def _timeline_has_transitions(timeline: dict[str, Any]) -> bool:
+    scenes = timeline.get("scenes") or []
+    return any(
+        str(sc.get("transition") or "").strip().lower() in ("fade", "slide", "wipe", "flip")
+        for sc in scenes[1:]
+    )
+
+
 def build_scene_render_props(
     timeline: dict[str, Any],
     scene_index: int,
@@ -214,6 +329,7 @@ def build_scene_render_props(
             {
                 "id": line["id"],
                 "text": line["text"],
+                "mood": str(line.get("mood") or ""),
                 "start_frame": max(0, int(line["start_frame"]) - s0),
                 "end_frame": max(1, int(line["end_frame"]) - s0),
                 "audio_start_frame": max(0, int(line["audio_start_frame"]) - s0),
@@ -225,14 +341,9 @@ def build_scene_render_props(
         )
 
     cues_local = dict(scene.get("cues") or {})
-    scene_props = dict(scene.get("props") or {})
-    for media_key in ("imageFile", "videoFile"):
-        raw_media = scene_props.get(media_key)
-        if isinstance(raw_media, str) and raw_media.strip():
-            resolved_media = _resolve_public_media_file(raw_media, studio_dir=studio_dir)
-            scene_props[media_key] = (
-                raw_media.strip().replace("\\", "/") if resolved_media else ""
-            )
+    scene_props = _sanitize_scene_props_media(
+        dict(scene.get("props") or {}), studio_dir=studio_dir
+    )
 
     scene_local = {
         "id": scene["id"],
@@ -241,6 +352,11 @@ def build_scene_render_props(
         "chapter_index": int(scene.get("chapter_index") or 0),
         "title": str(scene.get("title") or ""),
         "subtitle": str(scene.get("subtitle") or ""),
+        "surface": scene.get("surface"),
+        "chrome": scene.get("chrome"),
+        "transition": scene.get("transition"),
+        "mascot": scene.get("mascot"),
+        "voice_rms": list(scene.get("voice_rms") or []),
         "props": scene_props,
         "start_frame": 0,
         "end_frame": dur,
@@ -274,19 +390,46 @@ def scene_cache_hash(
     """Compute a deterministic hash for one scene, invariant to sibling scene timings."""
     digest = studio_digest if studio_digest is not None else compute_studio_source_digest(studio_dir=studio_dir)
     scene_props = build_scene_render_props(timeline, scene_index, studio_dir=studio_dir)
-    media_digests: list[str] = []
     props_map = (scene_props.get("scene") or {}).get("props", {})
-    for media_key in ("imageFile", "videoFile"):
-        media_rel = str(props_map.get(media_key) or "").strip()
-        if media_rel:
-            media_file = _resolve_public_media_file(media_rel, studio_dir=studio_dir)
-            if media_file is not None:
-                media_digests.append(f"{media_key}:{_file_sha256_prefix(media_file)}")
+    media_digests = _collect_props_media_digests(props_map, studio_dir=studio_dir)
     payload = {
-        "version": "explainer-scene-v2",
+        "version": "explainer-scene-v3",
         "studio": digest,
         "media_digest": "|".join(media_digests),
         "scene_props": scene_props,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def full_episode_cache_hash(
+    timeline: dict[str, Any],
+    *,
+    studio_digest: str | None = None,
+    studio_dir: Path | None = None,
+) -> str:
+    """Compute a deterministic cache hash for a full `ExplainerVideo` transition render."""
+    digest = (
+        studio_digest
+        if studio_digest is not None
+        else compute_studio_source_digest(studio_dir=studio_dir)
+    )
+    sanitized_scenes: list[dict[str, Any]] = []
+    media_digests: list[str] = []
+    for idx, sc in enumerate(timeline.get("scenes") or []):
+        sc_copy = dict(sc)
+        clean_props = _sanitize_scene_props_media(
+            dict(sc.get("props") or {}), studio_dir=studio_dir
+        )
+        sc_copy["props"] = clean_props
+        sanitized_scenes.append(sc_copy)
+        for item in _collect_props_media_digests(clean_props, studio_dir=studio_dir):
+            media_digests.append(f"s{idx}_{item}")
+    payload = {
+        "version": "explainer-full-v1",
+        "studio": digest,
+        "media_digest": "|".join(media_digests),
+        "timeline": {**timeline, "scenes": sanitized_scenes},
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
@@ -651,6 +794,50 @@ def _render_single_scene_mp4(
         tmp_mp4.replace(dest_mp4)
 
 
+def _render_full_episode_mp4(
+    timeline: dict[str, Any],
+    dest_mp4: Path,
+    *,
+    studio_dir: Path | None = None,
+    log_fn: Callable[[str], None] | None = None,
+) -> None:
+    """Render full `ExplainerVideo` composition with Remotion `<TransitionSeries>` transitions."""
+    sanitized_scenes: list[dict[str, Any]] = []
+    for sc in timeline.get("scenes") or []:
+        sc_copy = dict(sc)
+        sc_copy["props"] = _sanitize_scene_props_media(
+            dict(sc.get("props") or {}), studio_dir=studio_dir
+        )
+        sanitized_scenes.append(sc_copy)
+    clean_timeline = {**timeline, "scenes": sanitized_scenes}
+    concurrency = min(8, max(2, os.cpu_count() or 4))
+
+    dest_mp4.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest_mp4.parent) as tmp:
+        tmp_dir = Path(tmp)
+        props_file = tmp_dir / "timeline_props.json"
+        props_file.write_text(
+            json.dumps(clean_timeline, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        tmp_mp4 = tmp_dir / "episode_raw.mp4"
+        run_remotion(
+            [
+                "render",
+                "src/index.ts",
+                "ExplainerVideo",
+                str(tmp_mp4),
+                f"--props={props_file}",
+                f"--concurrency={concurrency}",
+                "--pixel-format=yuv420p",
+                "--codec=h264",
+                "--overwrite",
+            ],
+            studio_dir=studio_dir,
+            log_fn=log_fn,
+        )
+        tmp_mp4.replace(dest_mp4)
+
+
 def _prune_stale_cache(cache_dir: Path, active_names: set[str], max_extra: int = 12) -> None:
     extras = sorted(
         (p for p in cache_dir.iterdir() if p.is_file() and p.name not in active_names),
@@ -754,47 +941,84 @@ def render_episode_incremental(
             "chapters_text": format_bilibili_chapters(timeline),
         }
 
-    # Full episode incremental build
-    scene_mp4s: list[Path] = []
+    # Full episode build: use TransitionSeries full pass when transitions are active,
+    # otherwise keep ultra-fast per-scene incremental concat caching.
     cache_hits: list[str] = []
     rendered_scenes: list[str] = []
     active_cache_names: set[str] = set()
     total = len(scenes)
+    raw_video = target_dir / "video_raw.mp4"
 
-    for idx, scene in enumerate(scenes):
-        sid = str(scene["id"])
-        s_hash = scene_cache_hash(timeline, idx, studio_digest=studio_digest, studio_dir=studio_dir)
-        cached_clip = cache_dir / f"{sid}_{s_hash}.mp4"
-        active_cache_names.add(cached_clip.name)
-
-        hit = not force and cached_clip.is_file() and cached_clip.stat().st_size > 1024
+    if _timeline_has_transitions(timeline):
+        f_hash = full_episode_cache_hash(
+            timeline, studio_digest=studio_digest, studio_dir=studio_dir
+        )
+        cached_full = cache_dir / f"full_{f_hash}.mp4"
+        active_cache_names.add(cached_full.name)
+        hit = not force and cached_full.is_file() and cached_full.stat().st_size > 1024
         if on_progress:
             on_progress(
                 {
                     "stage": "render_scenes",
-                    "scene_id": sid,
-                    "current": idx + 1,
+                    "scene_id": "ExplainerVideo",
+                    "current": total if hit else 1,
                     "total": total,
                     "cached": hit,
                 }
             )
         if hit:
-            cache_hits.append(sid)
-            _emit_log(f"  [Cache HIT] {sid} ({idx + 1}/{total}) <- {cached_clip.name}", on_log)
-        else:
-            _emit_log(f"  [Render] {sid} ({idx + 1}/{total})...", on_log)
-            _render_single_scene_mp4(
-                timeline, idx, cached_clip, studio_dir=studio_dir, log_fn=on_log
+            cache_hits = [str(s["id"]) for s in scenes]
+            _emit_log(
+                f"  [Cache HIT] 整片转场缓存命中（{total} 幕 TransitionSeries）<- {cached_full.name}",
+                on_log,
             )
-            rendered_scenes.append(sid)
-        scene_mp4s.append(cached_clip)
+        else:
+            rendered_scenes = [str(s["id"]) for s in scenes]
+            _emit_log(
+                f"  [Render] 检测到动态转场，渲染整片 ExplainerVideo（{total} 幕 TransitionSeries）...",
+                on_log,
+            )
+            _render_full_episode_mp4(
+                timeline, cached_full, studio_dir=studio_dir, log_fn=on_log
+            )
+        shutil.copy2(cached_full, raw_video)
+    else:
+        scene_mp4s: list[Path] = []
+        for idx, scene in enumerate(scenes):
+            sid = str(scene["id"])
+            s_hash = scene_cache_hash(
+                timeline, idx, studio_digest=studio_digest, studio_dir=studio_dir
+            )
+            cached_clip = cache_dir / f"{sid}_{s_hash}.mp4"
+            active_cache_names.add(cached_clip.name)
 
-    raw_video = target_dir / "video_raw.mp4"
-    _emit_log(
-        f"  [Concat] 无损拼接 {len(scene_mp4s)} 段分镜（命中缓存 {len(cache_hits)}/{total}）...",
-        on_log,
-    )
-    concat_scene_mp4s(scene_mp4s, raw_video)
+            hit = not force and cached_clip.is_file() and cached_clip.stat().st_size > 1024
+            if on_progress:
+                on_progress(
+                    {
+                        "stage": "render_scenes",
+                        "scene_id": sid,
+                        "current": idx + 1,
+                        "total": total,
+                        "cached": hit,
+                    }
+                )
+            if hit:
+                cache_hits.append(sid)
+                _emit_log(f"  [Cache HIT] {sid} ({idx + 1}/{total}) <- {cached_clip.name}", on_log)
+            else:
+                _emit_log(f"  [Render] {sid} ({idx + 1}/{total})...", on_log)
+                _render_single_scene_mp4(
+                    timeline, idx, cached_clip, studio_dir=studio_dir, log_fn=on_log
+                )
+                rendered_scenes.append(sid)
+            scene_mp4s.append(cached_clip)
+
+        _emit_log(
+            f"  [Concat] 无损拼接 {len(scene_mp4s)} 段分镜（命中缓存 {len(cache_hits)}/{total}）...",
+            on_log,
+        )
+        concat_scene_mp4s(scene_mp4s, raw_video)
 
     c_hash = cover_cache_hash(timeline, studio_digest=studio_digest)
     cached_cover = cache_dir / f"cover_{c_hash}.jpg"

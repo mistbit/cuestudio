@@ -3,7 +3,7 @@ import { Music, RotateCcw, Save, SlidersHorizontal, Volume2 } from "lucide-react
 import { useStudio } from "../../context/StudioContext";
 import { newsApi } from "../../lib/api";
 import { cn } from "../../lib/format";
-import type { ProgramSettings } from "../../lib/types";
+import type { ProgramSettings, StudioCharacterOption } from "../../lib/types";
 import { Button, Card, Field, Subcard, Switch } from "../ui/Primitives";
 
 const EN_VOICES: { id: ProgramSettings["en_voice"]; desc: string }[] = [
@@ -25,7 +25,25 @@ export function ProgramView({ embedded = false }: { embedded?: boolean }) {
   const [form, setForm] = useState<ProgramSettings | null>(null);
   const [baseline, setBaseline] = useState<string>("");
   const [saving, setSaving] = useState(false);
+  const [characters, setCharacters] = useState<StudioCharacterOption[]>([
+    {
+      id: "momo",
+      label: "Momo · 暖阳书桌主播（内置）",
+      description: "书桌口播立绘 + 4 款 Q 版动态贴纸",
+      has_host: true,
+      has_chibi: true,
+    },
+  ]);
   const turnAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    void fetch("/api/studio/characters")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { characters?: StudioCharacterOption[] } | null) => {
+        if (data?.characters?.length) setCharacters(data.characters);
+      })
+      .catch(() => undefined);
+  }, []);
 
   const loadProgram = useCallback(async () => {
     const data = await newsApi<ProgramSettings>("program", currentChannel);
@@ -156,19 +174,26 @@ export function ProgramView({ embedded = false }: { embedded?: boolean }) {
       <div className="grid gap-4 md:grid-cols-2">
         <Card className="space-y-3.5 p-5">
           <h3 className="text-[15px] font-bold text-[var(--ink)]">视频视觉包装风格</h3>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             {[
               {
                 id: "cyber" as const,
                 title: "暗夜赛博科技",
-                desc: "深邃石墨底色 + 霓虹强调线，适合科技/AI/开发者频道",
+                desc: "深邃石墨底色 + 霓虹强调线，秒级快渲",
                 previewCls: "from-slate-900 via-slate-800 to-blue-950 text-white",
               },
               {
                 id: "paper" as const,
                 title: "柔和纸感书刊",
-                desc: "暖白/浅灰印刷质感 + 墨色高对比标题，长看舒适不刺眼",
+                desc: "暖白印刷质感 + 墨色标题，长看舒适不刺眼",
                 previewCls: "from-stone-100 via-neutral-50 to-amber-50 text-stone-900",
+              },
+              {
+                id: "studio" as const,
+                title: "精装动漫演播室",
+                desc: "Remotion 主播口播 + 2.5D 剪报桌 + 3D 榜单柱图 + Q版贴纸（横屏 16:9 生效，竖屏自动回退赛博）",
+                previewCls:
+                  "from-amber-200 via-orange-100 to-emerald-900 text-stone-900",
               },
             ].map((themeOpt) => {
               const selected = form.visual_theme === themeOpt.id;
@@ -200,6 +225,85 @@ export function ProgramView({ embedded = false }: { embedded?: boolean }) {
               );
             })}
           </div>
+
+          {form.visual_theme === "studio" && (
+            <Subcard className="space-y-3 border-[var(--accent)]/35 bg-[var(--accent-soft)]/25 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[12.5px] font-bold text-[var(--ink)]">
+                  动漫演播室专属设置（16:9 横屏）
+                </div>
+                <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--accent-text)]">
+                  Remotion Tier-1
+                </span>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="虚拟主播角色包">
+                  <select
+                    value={form.studio_character || "momo"}
+                    onChange={(e) =>
+                      setForm({ ...form, studio_character: e.target.value || "momo" })
+                    }
+                    className="apple-input w-full text-[12px]"
+                  >
+                    {characters.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="主播口播穿插频率">
+                  <select
+                    value={form.studio_host_mode || "every_3"}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        studio_host_mode: e.target.value as NonNullable<
+                          ProgramSettings["studio_host_mode"]
+                        >,
+                      })
+                    }
+                    className="apple-input w-full text-[12px]"
+                  >
+                    <option value="every_3">每 3 条新闻穿插一次（推荐）</option>
+                    <option value="bookends">仅片头与片尾出场</option>
+                    <option value="off">关闭主播（纯剪报与 3D 榜单）</option>
+                  </select>
+                </Field>
+              </div>
+
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[var(--edge)] bg-[var(--surface)] px-3 py-2">
+                  <div>
+                    <div className="text-[12px] font-semibold text-[var(--ink)]">角落 Q 版贴纸</div>
+                    <div className="text-[10.5px] text-[var(--muted)]">按新闻情绪自动切换表情</div>
+                  </div>
+                  <Switch
+                    checked={form.studio_mascot !== false}
+                    onChange={(v) => setForm({ ...form, studio_mascot: v })}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[var(--edge)] bg-[var(--surface)] px-3 py-2">
+                  <div>
+                    <div className="text-[12px] font-semibold text-[var(--ink)]">平滑画面转场</div>
+                    <div className="text-[10.5px] text-[var(--muted)]">推镜/淡化/擦除无缝衔接</div>
+                  </div>
+                  <Switch
+                    checked={form.studio_transitions !== false}
+                    onChange={(v) => setForm({ ...form, studio_transitions: v })}
+                  />
+                </div>
+              </div>
+              <p className="text-[10.5px] text-[var(--muted)]">
+                提示：将新角色立绘放入{" "}
+                <code className="rounded bg-[var(--surface)] px-1 py-0.5 font-mono">
+                  explainer_studio/public/characters/&lt;角色名&gt;/
+                </code>{" "}
+                即可自动扫描切换。
+              </p>
+            </Subcard>
+          )}
 
           <div className="space-y-2.5 pt-1">
             {[

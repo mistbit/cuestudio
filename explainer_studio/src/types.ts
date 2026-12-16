@@ -8,6 +8,7 @@ export interface TimelineLine {
   id: string;
   text: string;
   spoken?: string;
+  mood?: string;
   start_frame: number;
   end_frame: number;
   audio_start_frame: number;
@@ -17,6 +18,46 @@ export interface TimelineLine {
   cues_abs: Record<string, number>;
 }
 
+export type SceneSurface =
+  | "paper"
+  | "dark_slate"
+  | "chalkboard"
+  | "scrapbook"
+  | "cinema";
+
+export type SceneChrome = "editorial" | "minimal" | "none";
+
+export type SceneTransitionType = "none" | "fade" | "slide" | "wipe" | "flip";
+
+export interface MascotCueConfig {
+  frame?: number;
+  cue?: string;
+  mood: "point" | "sweat" | "sparkle" | "shrug";
+  bubble?: string;
+}
+
+export interface SceneMascotConfig {
+  enabled?: boolean;
+  character?: string;
+  position?:
+    | "bottom-right"
+    | "bottom-left"
+    | "top-right"
+    | "bottom_right"
+    | "bottom_left"
+    | "top_right";
+  scale?: number;
+  defaultMood?: "point" | "sweat" | "sparkle" | "shrug";
+  defaultPose?: "point" | "sweat" | "sparkle" | "shrug";
+  cues?: MascotCueConfig[];
+  moodCues?: Array<{
+    frame?: number;
+    cue?: string;
+    pose: "point" | "sweat" | "sparkle" | "shrug";
+    bubble?: string;
+  }>;
+}
+
 export interface TimelineScene {
   id: string;
   component: string;
@@ -24,6 +65,11 @@ export interface TimelineScene {
   chapter_index: number;
   title: string;
   subtitle: string;
+  surface?: SceneSurface | null;
+  chrome?: SceneChrome | null;
+  transition?: SceneTransitionType | null;
+  mascot?: SceneMascotConfig | null;
+  voice_rms?: number[];
   props: Record<string, unknown>;
   start_frame: number;
   end_frame: number;

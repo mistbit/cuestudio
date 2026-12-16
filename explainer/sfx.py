@@ -29,6 +29,12 @@ SUPPORTED_SFX = frozenset(
         "chime",
         "whoosh",
         "type_clack",
+        "chalk_draw",
+        "comic_pop",
+        "shatter",
+        "stamp_hit",
+        "sparkle",
+        "alarm_blip",
     }
 )
 
@@ -183,6 +189,81 @@ def get_sfx(name: str, rate: int) -> np.ndarray:
         sweep = (1.0 - 0.5 * u) * airy_low + np.sin(np.pi * u) * 0.85 * airy_mid
         glide = 0.14 * np.sin(2.0 * np.pi * (140.0 * t + 260.0 * t * t)) * env
         return _normalize_peak(sweep * env + glide, 0.19)
+
+    if key == "chalk_draw":
+        dur = 0.34
+        n = max(64, round(rate * dur))
+        t = np.arange(n, dtype=np.float32) / rate
+        rng = np.random.default_rng(42071)
+        noise = rng.normal(0.0, 1.0, size=n).astype(np.float32)
+        grit = _bandpass(noise, rate, 1100.0, 4200.0, order=3)
+        u = t / dur
+        env = (u**0.45) * ((1.0 - u) ** 1.35)
+        chatter = 0.72 + 0.28 * np.sin(2.0 * np.pi * 38.0 * t + 0.5 * np.sin(2.0 * np.pi * 7.0 * t))
+        return _normalize_peak(grit * env * chatter, 0.20)
+
+    if key == "comic_pop":
+        dur = 0.13
+        n = max(48, round(rate * dur))
+        t = np.arange(n, dtype=np.float32) / rate
+        f_inst = 240.0 + 780.0 * (1.0 - np.exp(-t * 36.0))
+        phase = 2.0 * np.pi * np.cumsum(f_inst) / rate
+        attack = np.sin(np.pi * np.minimum(t / 0.004, 1.0) * 0.5) ** 2
+        decay = np.exp(-t * 28.0)
+        body = np.sin(phase) + 0.28 * np.sin(phase * 2.0) * np.exp(-t * 45.0)
+        return _normalize_peak(attack * decay * body, 0.24)
+
+    if key == "shatter":
+        dur = 0.42
+        n = max(64, round(rate * dur))
+        t = np.arange(n, dtype=np.float32) / rate
+        rng = np.random.default_rng(99103)
+        noise = rng.normal(0.0, 1.0, size=n).astype(np.float32)
+        thump = np.sin(2.0 * np.pi * (145.0 * t * np.exp(-t * 4.0))) * np.exp(-t * 26.0)
+        shards = _bandpass(noise, rate, 2400.0, min(8200.0, rate * 0.45), order=3) * np.exp(-t * 11.0)
+        tinkle = (
+            np.sin(2.0 * np.pi * 3120.0 * t) * np.exp(-np.maximum(0.0, t - 0.02) * 20.0) * (t >= 0.02)
+            + 0.7 * np.sin(2.0 * np.pi * 4380.0 * t) * np.exp(-np.maximum(0.0, t - 0.055) * 18.0) * (t >= 0.055)
+            + 0.5 * np.sin(2.0 * np.pi * 5620.0 * t) * np.exp(-np.maximum(0.0, t - 0.095) * 16.0) * (t >= 0.095)
+        )
+        return _normalize_peak(0.75 * thump + 0.65 * shards + 0.30 * tinkle, 0.26)
+
+    if key == "stamp_hit":
+        dur = 0.16
+        n = max(48, round(rate * dur))
+        t = np.arange(n, dtype=np.float32) / rate
+        rng = np.random.default_rng(61331)
+        snap = _bandpass(rng.normal(0.0, 1.0, size=n).astype(np.float32), rate, 900.0, 3200.0, order=2) * np.exp(-t * 85.0)
+        sub = np.sin(2.0 * np.pi * (120.0 * t - 260.0 * t * t)) * np.exp(-t * 24.0)
+        attack = np.sin(np.pi * np.minimum(t / 0.003, 1.0) * 0.5) ** 2
+        return _normalize_peak(attack * (0.85 * sub + 0.48 * snap), 0.26)
+
+    if key == "sparkle":
+        dur = 0.46
+        n = max(64, round(rate * dur))
+        t = np.arange(n, dtype=np.float32) / rate
+        out = np.zeros(n, dtype=np.float32)
+        notes = ((0.0, 1046.5), (0.045, 1318.5), (0.09, 1568.0), (0.14, 2093.0))
+        for offset, freq in notes:
+            dt = np.maximum(0.0, t - offset)
+            gate = (t >= offset).astype(np.float32)
+            att = np.sin(np.pi * np.minimum(dt / 0.005, 1.0) * 0.5) ** 2
+            out += gate * att * np.exp(-dt * 12.0) * (
+                0.78 * np.sin(2.0 * np.pi * freq * dt)
+                + 0.22 * np.sin(2.0 * np.pi * (freq * 2.0) * dt) * np.exp(-dt * 20.0)
+            )
+        return _normalize_peak(out, 0.21)
+
+    if key == "alarm_blip":
+        dur = 0.28
+        n = max(64, round(rate * dur))
+        t = np.arange(n, dtype=np.float32) / rate
+        p1 = ((t >= 0.0) & (t < 0.09)).astype(np.float32) * np.exp(-t * 18.0)
+        t2 = np.maximum(0.0, t - 0.13)
+        p2 = ((t >= 0.13) & (t < 0.24)).astype(np.float32) * np.exp(-t2 * 18.0)
+        wave_a = np.sin(2.0 * np.pi * 880.0 * t) + 0.3 * np.sin(2.0 * np.pi * 1760.0 * t)
+        wave_b = np.sin(2.0 * np.pi * 740.0 * t) + 0.3 * np.sin(2.0 * np.pi * 1480.0 * t)
+        return _normalize_peak(p1 * wave_a + p2 * wave_b, 0.20)
 
     # key == "chime"
     dur = 0.36

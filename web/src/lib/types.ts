@@ -204,6 +204,14 @@ export interface LibraryResponse {
   targets: TargetProfile[];
 }
 
+export interface StudioCharacterOption {
+  id: string;
+  label: string;
+  description: string;
+  has_host: boolean;
+  has_chibi: boolean;
+}
+
 export interface ProgramSettings {
   opening: string;
   closing: string;
@@ -219,8 +227,12 @@ export interface ProgramSettings {
   speech_rate: number;
   dynamic_opening: boolean;
   section_cards: boolean;
-  visual_theme: "cyber" | "paper";
+  visual_theme: "cyber" | "paper" | "studio";
   opening_toc: boolean;
+  studio_character?: string;
+  studio_host_mode?: "every_3" | "bookends" | "off";
+  studio_mascot?: boolean;
+  studio_transitions?: boolean;
 }
 
 export interface EnvCard {
@@ -585,6 +597,10 @@ export interface ExplainerSeries {
   description: string;
   default_duration_sec: number;
   default_speaker: string;
+  default_visual_style?: "studio" | "classic";
+  default_studio_character?: string;
+  default_studio_mascot?: boolean;
+  default_studio_transitions?: boolean;
   builtin: boolean;
   episodes_count?: number;
   active_jobs_count?: number;
@@ -676,6 +692,7 @@ export interface ExplainerMeta {
   sfx_list: { id: string; label: string }[];
   volc_speakers: ExplainerSpeaker[];
   mlx_speakers: ExplainerSpeaker[];
+  studio_characters?: StudioCharacterOption[];
   volc_configured: boolean;
   default_tts_context: string;
   llm: {
@@ -694,11 +711,28 @@ export interface ExplainerCue {
   sfx: string | null;
 }
 
+export type ExplainerSurface =
+  | "paper"
+  | "dark_slate"
+  | "chalkboard"
+  | "scrapbook"
+  | "cinema";
+export type ExplainerChrome = "editorial" | "minimal" | "none";
+export type ExplainerTransition = "none" | "fade" | "slide" | "wipe" | "flip";
+
+export interface ExplainerMascotConfig {
+  enabled?: boolean;
+  position?: "bottom_right" | "bottom_left" | "top_right";
+  defaultPose?: "point" | "sweat" | "sparkle" | "shrug";
+  scale?: number;
+}
+
 export interface ExplainerLine {
   id: string;
   text: string;
   spoken: string | null;
   direction: string;
+  mood?: string;
   hold: number;
   sfx_at_start: string | null;
   cues: ExplainerCue[];
@@ -712,6 +746,10 @@ export interface ExplainerScene {
   subtitle: string;
   props: Record<string, unknown>;
   lines: ExplainerLine[];
+  surface?: ExplainerSurface | null;
+  chrome?: ExplainerChrome | null;
+  transition?: ExplainerTransition | null;
+  mascot?: ExplainerMascotConfig | null;
   transition_sfx: string | null;
   lead_in: number;
   tail_out: number;
@@ -749,6 +787,10 @@ export interface ExplainerScript {
   bgm_enabled: boolean;
   bgm_gain: number;
   bgm_path: string | null;
+  visual_style?: "studio" | "classic";
+  studio_character?: string;
+  studio_mascot?: boolean;
+  studio_transitions?: boolean;
   pronunciation_map: Record<string, string>;
   source_repo?: SourceRepoMeta | null;
   scenes: ExplainerScene[];

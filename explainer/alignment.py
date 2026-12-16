@@ -303,6 +303,43 @@ def check_script(script: ExplainerScript) -> dict[str, Any]:
     }
 
 
+def compute_voice_rms_envelope(
+    voice_samples: np.ndarray,
+    rate: int,
+    fps: int,
+    total_frames: int,
+) -> list[float]:
+    """Compute a normalized per-frame speech amplitude envelope [0.0..1.0] for 2D lip-sync."""
+    if total_frames <= 0 or rate <= 0 or fps <= 0 or len(voice_samples) == 0:
+        return [0.0] * max(0, total_frames)
+    arr = np.asarray(voice_samples, dtype=np.float32)
+    if arr.ndim == 2:
+        arr = arr.mean(axis=1)
+    samples_per_frame = rate / float(fps)
+    raw_rms = np.zeros(total_frames, dtype=np.float32)
+    n = len(arr)
+    for f in range(total_frames):
+        s0 = int(round(f * samples_per_frame))
+        s1 = min(n, max(s0 + 1, int(round((f + 1) * samples_per_frame))))
+        if s0 < n:
+            seg = arr[s0:s1]
+            raw_rms[f] = float(np.sqrt(np.mean(seg * seg)))
+    # Normalize against 95th percentile of active speech frames for snappy mouth motion
+    active = raw_rms[raw_rms > 0.008]
+    ref = float(np.percentile(active, 92)) if len(active) > 5 else 0.12
+    ref = max(0.03, ref)
+    norm = np.clip((raw_rms - 0.006) / ref, 0.0, 1.0)
+    # Mild temporal smoothing so mouth doesn't flicker on 1-frame noise
+    smoothed = np.zeros_like(norm)
+    prev = 0.0
+    for f in range(total_frames):
+        val = float(norm[f])
+        alpha = 0.68 if val > prev else 0.42
+        prev = alpha * val + (1.0 - alpha) * prev
+        smoothed[f] = prev
+    return [round(float(v), 2) for v in smoothed]
+
+
 def format_bilibili_chapters(timeline: dict[str, Any]) -> str:
     """Format timeline chapters as Bilibili timestamp lines (MM:SS or HH:MM:SS)."""
     fps = float(timeline.get("fps") or 30)
@@ -497,6 +534,7 @@ def align_and_assemble(
                         "id": line.id,
                         "text": line.text,
                         "spoken": spoken_text,
+                        "mood": line.mood,
                         "start_frame": line_start_frame,
                         "end_frame": line_end_frame,
                         "audio_start_frame": line_start_frame,
@@ -514,6 +552,28 @@ def align_and_assemble(
 
             scene_end_frame = max(scene_start_frame + 1, _frame_at(cursor_sample))
             cursor_frame = scene_end_frame
+            eff_props = dict(scene.props or {})
+            eff_surface = scene.surface
+            eff_chrome = scene.chrome
+            eff_transition = scene.transition
+            eff_mascot = dict(scene.mascot) if isinstance(scene.mascot, dict) else None
+            eff_char = (script.studio_character or "momo").strip() or "momo"
+
+            if script.visual_style == "classic":
+                eff_surface = None
+                eff_chrome = None
+                eff_transition = None
+                eff_mascot = None
+            else:
+                if scene.component == "TalkingHostScene":
+                    eff_props["character"] = eff_char
+                if not script.studio_transitions:
+                    eff_transition = None
+                if not script.studio_mascot:
+                    eff_mascot = None
+                elif eff_mascot is not None:
+                    eff_mascot["character"] = eff_char
+
             scenes_out.append(
                 {
                     "id": scene.id,
@@ -522,7 +582,11 @@ def align_and_assemble(
                     "chapter_index": chapter_index,
                     "title": scene.title,
                     "subtitle": scene.subtitle,
-                    "props": scene.props,
+                    "surface": eff_surface,
+                    "chrome": eff_chrome,
+                    "transition": eff_transition,
+                    "mascot": eff_mascot,
+                    "props": eff_props,
                     "start_frame": scene_start_frame,
                     "end_frame": scene_end_frame,
                     "duration_frames": scene_end_frame - scene_start_frame,
@@ -543,6 +607,12 @@ def align_and_assemble(
         voice_track = np.pad(voice_track, (0, target_samples - len(voice_track)))
     elif len(voice_track) > target_samples:
         voice_track = voice_track[:target_samples]
+
+    voice_rms_all = compute_voice_rms_envelope(voice_track, rate, fps, total_frames)
+    for sc in scenes_out:
+        s0 = int(sc["start_frame"])
+        s1 = int(sc["end_frame"])
+        sc["voice_rms"] = voice_rms_all[s0:s1]
 
     mixed = mix_audio_track(
         voice_track,
