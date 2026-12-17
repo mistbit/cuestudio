@@ -4,6 +4,7 @@ import {
   Cpu,
   Film,
   Keyboard,
+  Layers,
   Moon,
   Pencil,
   Plus,
@@ -68,10 +69,11 @@ export function Sidebar() {
     setCommandPaletteOpen,
     mobileSidebarOpen,
     setMobileSidebarOpen,
+    batchActiveCounts,
     notice,
   } = useStudio();
 
-  const isGlobalView = view === "environment" || view === "tasks";
+  const isGlobalView = view === "environment" || view === "tasks" || view === "batch";
   const activeNewsTaskCount = tasks.filter(
     (t) => t.state === "running" || t.state === "queued",
   ).length;
@@ -770,11 +772,49 @@ export function Sidebar() {
             </div>
           )}
 
-          {/* Global System Pinned Bottom (Unified Task Center + Settings & Environment) */}
+          {/* Global System Pinned Bottom (Batch Studio + Unified Task Center + Settings & Environment) */}
           <div className="mt-auto space-y-0.5 border-t border-[var(--edge)] pt-3">
             <div className="px-3 pb-1.5 text-[11px] font-semibold tracking-[0.04em] text-[var(--muted)] uppercase">
               全局系统
             </div>
+
+            <button
+              id="batch-tab"
+              type="button"
+              aria-current={view === "batch" ? "page" : undefined}
+              onClick={() => handleAction(() => navigateToView("batch"))}
+              className={cn(
+                "flex w-full items-center justify-between gap-2 rounded-[9px] px-3 py-[7px] text-left text-[13px] transition",
+                view === "batch"
+                  ? "bg-[var(--accent)] font-semibold text-white shadow-[0_1px_3px_rgba(0,0,0,0.14)]"
+                  : "font-medium text-[var(--ink-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]",
+              )}
+            >
+              <span className="flex items-center gap-2.5">
+                <Layers
+                  className={cn(
+                    "h-4 w-4 shrink-0",
+                    view === "batch" ? "text-white" : "text-[var(--bili)]",
+                  )}
+                />
+                <span>批量工作台</span>
+              </span>
+              {batchActiveCounts.total > 0 && (
+                <span
+                  className={cn(
+                    "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1.5 text-[11px] leading-none font-semibold",
+                    view === "batch"
+                      ? "bg-white/22 text-white"
+                      : batchActiveCounts.paused > 0 &&
+                          batchActiveCounts.running === 0
+                        ? "bg-[var(--amber)] text-white"
+                        : "bg-[var(--bili)] text-white",
+                  )}
+                >
+                  {batchActiveCounts.total}
+                </span>
+              )}
+            </button>
 
             <button
               id="tasks-tab"

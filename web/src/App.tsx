@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useStudio } from "./context/StudioContext";
+import { BatchWorkspaceView } from "./components/batch/BatchWorkspaceView";
 import { EnvironmentView } from "./components/environment/EnvironmentView";
 import { ExplainerCreateModal } from "./components/explainer/ExplainerCreateModal";
 import { ExplainerSeriesModal } from "./components/explainer/ExplainerSeriesModal";
@@ -49,7 +50,11 @@ export function App() {
           className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
         >
           <main className="mx-auto w-full max-w-[1440px] px-4 py-5 sm:px-6">
-            {booting && view !== "explainer" && view !== "environment" && view !== "tasks" ? (
+            {booting &&
+            view !== "explainer" &&
+            view !== "environment" &&
+            view !== "tasks" &&
+            view !== "batch" ? (
               <div className="space-y-4">
                 <div className="grid gap-3 sm:grid-cols-3">
                   <div className="apple-card h-20 animate-pulse bg-[var(--surface-sub)]" />
@@ -64,6 +69,7 @@ export function App() {
                   <NewsWorkspaceView />
                 )}
                 {view === "explainer" && <ExplainerView />}
+                {view === "batch" && <BatchWorkspaceView />}
                 {view === "tasks" && <TasksCenterView />}
                 {view === "environment" && <EnvironmentView />}
               </>

@@ -4,6 +4,7 @@ export type ViewId =
   | "film"
   | "edit"
   | "tasks"
+  | "batch"
   | "program"
   | "explainer"
   | "environment";
@@ -956,4 +957,304 @@ export interface ExplainerBilibiliPreviewResponse {
   missing_reason: string;
   preview: ExplainerBilibiliPreviewPayload | null;
   history: BilibiliPublishReceipt[];
+}
+
+// ── Batch Studio Types ───────────────────────────────────────────────────────
+
+export type BatchTaskType =
+  | "news_prepare"
+  | "news_produce"
+  | "news_publish"
+  | "leaderboard_fetch"
+  | "leaderboard_produce"
+  | "explainer_generate"
+  | "explainer_build"
+  | "explainer_publish";
+
+export type BatchPlatformId = "bilibili" | "youtube" | "douyin";
+export type BilibiliBatchPublishMode = "public" | "only_self" | "scheduled";
+export type BatchDayMode = "today" | "yesterday" | "fixed";
+export type BatchFailurePolicy =
+  | "continue_on_error"
+  | "pause_on_error"
+  | "stop_on_error";
+
+export type BatchRunState =
+  | "queued"
+  | "running"
+  | "paused"
+  | "done"
+  | "partial_failed"
+  | "failed"
+  | "cancelled";
+
+export type BatchItemState =
+  | "pending"
+  | "queued"
+  | "running"
+  | "paused"
+  | "done"
+  | "failed"
+  | "skipped"
+  | "cancelled";
+
+export interface BilibiliBatchPolicy {
+  publish_mode: BilibiliBatchPublishMode;
+  tid?: number | null;
+  tid_v2?: number | null;
+  copyright?: 1 | 2 | null;
+  source?: string;
+  section_id?: number | null;
+  include_chapters?: boolean | null;
+  no_reprint?: boolean | null;
+  desc_mode?: "long" | "short" | null;
+  dynamic?: string;
+  submit?: "web" | "app" | "b-cut-android" | null;
+  line?: string | null;
+  limit?: number | null;
+  extra_fields?: string;
+  force: boolean;
+  stagger_start: string;
+  stagger_interval_minutes: number;
+  cooldown_sec: number;
+}
+
+export interface BatchPublishPolicy {
+  bilibili: BilibiliBatchPolicy;
+  auto_generate_titles: boolean;
+  export_douyin_bundle: boolean;
+}
+
+export interface BatchRuntimePolicy {
+  execution_mode: "serial";
+  failure_policy: BatchFailurePolicy;
+  task_timeout_sec: number;
+}
+
+export interface BatchItemTemplate {
+  id: string;
+  enabled: boolean;
+  task_type: BatchTaskType;
+  label: string;
+  channel: string;
+  day_mode: BatchDayMode;
+  fixed_day?: string | null;
+  lang: "zh" | "en" | "both";
+  targets: BatchPlatformId[];
+  reuse_existing_edition: boolean;
+  edition_ref: string;
+  fetch_first: boolean;
+  refresh_titles: boolean;
+  prompt: string;
+  repo_url?: string | null;
+  series_id?: string | null;
+  series_title?: string | null;
+  episode_id?: string | null;
+  target_duration_sec: number;
+  speaker?: string | null;
+  tts_provider?: "volc" | "mlx" | null;
+  auto_source_media: boolean;
+  capture_screenshot: boolean;
+  auto_build: boolean;
+  force_render: boolean;
+  verify_frames: boolean;
+  visual_style?: "studio" | "classic" | null;
+  studio_character?: string | null;
+  publish_targets: BatchPlatformId[];
+  bilibili_overrides: Record<string, unknown>;
+}
+
+export interface BatchPlan {
+  id: string;
+  name: string;
+  description: string;
+  pinned: boolean;
+  builtin_template_id?: string | null;
+  items: BatchItemTemplate[];
+  publish_policy: BatchPublishPolicy;
+  runtime_policy: BatchRuntimePolicy;
+  created_at: string;
+  updated_at: string;
+  last_run_id?: string | null;
+  last_run_state?: string | null;
+  last_run_at?: string | null;
+}
+
+export interface BatchStepItem {
+  id: string;
+  label: string;
+  state: "pending" | "running" | "done" | "failed" | "skipped" | "cancelled" | string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  detail?: string;
+  error?: string;
+}
+
+export interface BatchRunItem {
+  id: string;
+  run_id: string;
+  seq: number;
+  template_id?: string;
+  task_type: BatchTaskType;
+  label: string;
+  state: BatchItemState;
+  resolved_day: string;
+  config: BatchItemTemplate;
+  steps: BatchStepItem[];
+  outputs: {
+    edition_id?: string;
+    channel?: string;
+    day?: string;
+    episode_id?: string;
+    title?: string;
+    video_url?: string;
+    cover_url?: string;
+    duration_sec?: number;
+    deliveries?: Record<string, { film?: string; version?: string; target?: string }>;
+    published?: {
+      bilibili?: BilibiliPublishReceipt & { skipped_duplicate?: boolean };
+      youtube?: YouTubePublishReceipt & { skipped_duplicate?: boolean };
+    };
+    douyin_export?: { bundle_dir?: string; item_dir?: string; summary_md?: string };
+    [key: string]: unknown;
+  };
+  error: string;
+  error_detail: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  updated_at: string;
+}
+
+export interface BatchRunSummary {
+  total: number;
+  done: number;
+  failed: number;
+  running: number;
+  queued: number;
+  paused: number;
+  skipped: number;
+  cancelled: number;
+  percent: number;
+  done_steps: number;
+  total_steps: number;
+  published_bilibili: number;
+  published_youtube: number;
+}
+
+export interface BatchPreflightCheck {
+  label: string;
+  status: "ok" | "warn" | "error";
+  detail: string;
+}
+
+export interface BatchPreflightIssue {
+  code: string;
+  message: string;
+  item_id?: string;
+}
+
+export interface BatchPreflightResolvedItem {
+  id: string;
+  enabled: boolean;
+  task_type: BatchTaskType;
+  label: string;
+  resolved_day: string;
+  steps: string[];
+  publish_targets: BatchPlatformId[];
+  bilibili_mode?: BilibiliBatchPublishMode | null;
+  scheduled_time_text?: string | null;
+}
+
+export interface BatchPreflightResult {
+  ok: boolean;
+  enabled_count: number;
+  public_publish_count: number;
+  blockers: BatchPreflightIssue[];
+  warnings: BatchPreflightIssue[];
+  checks: BatchPreflightCheck[];
+  resolved_items: BatchPreflightResolvedItem[];
+}
+
+export interface BatchRun {
+  id: string;
+  plan_id?: string | null;
+  name: string;
+  state: BatchRunState;
+  pause_requested: boolean;
+  active_item_id?: string | null;
+  active_step_id?: string | null;
+  status_note: string;
+  publish_policy: BatchPublishPolicy;
+  runtime_policy: BatchRuntimePolicy;
+  preflight_report?: BatchPreflightResult | null;
+  summary: BatchRunSummary;
+  error: string;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  updated_at: string;
+  items: BatchRunItem[];
+}
+
+export interface BatchActiveCounts {
+  queued: number;
+  running: number;
+  paused: number;
+  total: number;
+}
+
+export interface BatchMeta {
+  task_types: {
+    id: BatchTaskType;
+    label: string;
+    group: "news" | "leaderboard" | "explainer";
+    description: string;
+    supports_publish: boolean;
+  }[];
+  channels: {
+    id: string;
+    label: string;
+    accent: string;
+    source_label: string;
+    editions_count: number;
+    latest_edition: string | null;
+  }[];
+  explainer_series: ExplainerSeries[];
+  explainer_episodes: {
+    episode_id: string;
+    episode_number: string;
+    series_title: string;
+    title: string;
+    has_video: boolean;
+    published_bilibili: boolean;
+    latest_bvid?: string | null;
+  }[];
+  platforms: {
+    bilibili: {
+      id: "bilibili";
+      label: string;
+      primary: boolean;
+      ready: boolean;
+      biliup_installed: boolean;
+      logged_in: boolean;
+      message: string;
+      partitions: { tid: number; group: string; label: string }[];
+    };
+    youtube: {
+      id: "youtube";
+      label: string;
+      primary: boolean;
+      ready: boolean;
+      message: string;
+    };
+    douyin: {
+      id: "douyin";
+      label: string;
+      primary: boolean;
+      ready: boolean;
+      message: string;
+    };
+  };
+  builtin_templates: Omit<BatchPlan, "created_at" | "updated_at">[];
+  active_counts: BatchActiveCounts;
 }

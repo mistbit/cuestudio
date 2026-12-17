@@ -100,6 +100,17 @@ export function explainerApi<T>(
   });
 }
 
+export function batchApi<T>(
+  path: string,
+  options: { method?: string; body?: unknown; fallback?: string } = {},
+): Promise<T> {
+  const clean = path.replace(/^\/+/, "");
+  return requestJson<T>("/api/batch/" + clean, {
+    fallback: "批量工作台请求失败",
+    ...options,
+  });
+}
+
 export async function explainerUploadMedia(
   episodeId: string,
   file: File | Blob,

@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
+import { batchApi } from "../../lib/api";
 import { formatExplainerJobBadge } from "../../lib/explainer";
 import { cn, dateLabel, spaced } from "../../lib/format";
 import { formatNewsTaskBadge, shortEditionSuffix } from "../../lib/news";
@@ -61,6 +62,8 @@ export function CommandPalette() {
     setExplainerCreateOpen,
     setLogsOpen,
     setShortcutsOpen,
+    batchPinnedPlans,
+    syncBatchOverview,
     notice,
   } = useStudio();
 
@@ -119,6 +122,14 @@ export function CommandPalette() {
         run: () => navigateToView("film", { newsSubtab: "program" }),
       },
       {
+        id: "nav-batch",
+        title: "批量工作台（一键执行 & B 站直发）",
+        subtitle: "组合多频道资讯、大模型周榜与科普动画，点击一键串行执行并支持暂停",
+        cat: "全局系统",
+        icon: <Layers className="h-4 w-4" />,
+        run: () => navigateToView("batch"),
+      },
+      {
         id: "nav-tasks",
         title: "任务中心（全站流水线）",
         subtitle: "统一追踪资讯频道与科普动画的后台任务、进度与日志",
@@ -135,6 +146,22 @@ export function CommandPalette() {
         run: () => navigateToView("environment"),
       },
     ];
+
+    for (const plan of batchPinnedPlans) {
+      list.push({
+        id: `batch-run-${plan.id}`,
+        title: `一键执行批量方案 · ${plan.name}`,
+        subtitle: `${plan.items.filter((i) => i.enabled).length} 条串行任务`,
+        cat: "置顶批量方案",
+        icon: <Play className="h-4 w-4" />,
+        run: async () => {
+          await batchApi("runs", { method: "POST", body: { plan_id: plan.id } });
+          await syncBatchOverview();
+          await navigateToView("batch");
+          notice(`已一键启动「${plan.name}」`);
+        },
+      });
+    }
 
     for (const ch of channels) {
       list.push({
@@ -347,6 +374,8 @@ export function CommandPalette() {
     switchChannel,
     switchExplainerSeries,
     switchWorkspace,
+    syncBatchOverview,
+    batchPinnedPlans,
     theme,
     toggleTheme,
     triggerExplainerPrompt,

@@ -21,6 +21,8 @@ export function Topbar() {
     setCommandPaletteOpen,
     setGlobalTasksOpen,
     setMobileSidebarOpen,
+    batchActiveCounts,
+    navigateToView,
   } = useStudio();
 
   const activeExpEp = explainerSeriesItems.find(
@@ -45,6 +47,9 @@ export function Topbar() {
   if (view === "environment") {
     crumbGroup = "全局系统";
     crumbPage = "设置与环境";
+  } else if (view === "batch") {
+    crumbGroup = "全局系统";
+    crumbPage = "批量工作台";
   } else if (view === "tasks") {
     crumbGroup = "全局系统";
     crumbPage = "任务中心";
@@ -66,8 +71,17 @@ export function Topbar() {
 
   let pillTone: "ready" | "running" | "error" = "ready";
   let pillLabel = "";
+  let pillIsBatch = false;
 
-  if (liveExp && (view === "explainer" || !liveNews)) {
+  if (batchActiveCounts.running > 0 || batchActiveCounts.queued > 0) {
+    pillTone = "running";
+    pillLabel = `批量任务执行中 (${batchActiveCounts.running + batchActiveCounts.queued})`;
+    pillIsBatch = true;
+  } else if (batchActiveCounts.paused > 0) {
+    pillTone = "running";
+    pillLabel = `批量任务已暂停 (${batchActiveCounts.paused})`;
+    pillIsBatch = true;
+  } else if (liveExp && (view === "explainer" || !liveNews)) {
     pillTone = "running";
     pillLabel = formatExplainerTopbarLabel(liveExp);
   } else if (liveNews) {
@@ -138,8 +152,10 @@ export function Topbar() {
           <button
             type="button"
             id="live-status-pill"
-            onClick={() => setGlobalTasksOpen(true)}
-            title="打开全站任务中心抽屉"
+            onClick={() =>
+              pillIsBatch ? void navigateToView("batch") : setGlobalTasksOpen(true)
+            }
+            title={pillIsBatch ? "前往批量工作台查看进度" : "打开全站任务中心抽屉"}
             className={cn(
               "inline-flex h-[30px] items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold whitespace-nowrap transition",
               pillTone === "running"

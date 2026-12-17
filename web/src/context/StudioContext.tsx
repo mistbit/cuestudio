@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { explainerApi, newsApi, rootApi } from "../lib/api";
+import { batchApi, explainerApi, newsApi, rootApi } from "../lib/api";
 import {
   buildExplainerSidebarItems,
   type ExplainerSidebarItem,
@@ -35,6 +35,8 @@ import {
   writeStoredWorkspace,
 } from "../lib/storage";
 import type {
+  BatchActiveCounts,
+  BatchPlan,
   ChannelInfo,
   EditionData,
   EditionSummary,
@@ -65,6 +67,7 @@ export const VIEW_LABELS: Record<ViewId, string> = {
   film: "资讯简报",
   edit: "稿件审阅",
   tasks: "任务中心",
+  batch: "批量工作台",
   program: "节目与视听",
   explainer: "科普动画",
   environment: "设置与环境",
@@ -102,6 +105,7 @@ function parseHash(hash: string): { view: ViewId; taskId: string | null } {
     const m = clean.match(/^tasks\/([0-9a-f]{32})$/);
     return { view: "tasks", taskId: m ? m[1] : null };
   }
+  if (clean.startsWith("batch")) return { view: "batch", taskId: null };
   if (clean.startsWith("explainer")) return { view: "explainer", taskId: null };
   if (clean.startsWith("edit")) return { view: "edit", taskId: null };
   if (clean.startsWith("program")) return { view: "program", taskId: null };
@@ -304,6 +308,10 @@ interface StudioContextValue {
   registerDirtyHandler: (handler: DirtyHandler | null) => void;
   speechRate: number;
   setSpeechRate: React.Dispatch<React.SetStateAction<number>>;
+  // Batch Studio summary state
+  batchActiveCounts: BatchActiveCounts;
+  batchPinnedPlans: BatchPlan[];
+  syncBatchOverview: () => Promise<void>;
 }
 
 const StudioContext = createContext<StudioContextValue | null>(null);
@@ -317,7 +325,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     const ws: WorkspaceId =
       parsed.view === "explainer"
         ? "explainer"
-        : (parsed.view === "environment" || parsed.view === "tasks") &&
+        : (parsed.view === "environment" || parsed.view === "tasks" || parsed.view === "batch") &&
             !urlChannel &&
             savedWs === "explainer"
           ? "explainer"
@@ -603,6 +611,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       document.title = "CueStudio · 设置与环境";
     } else if (view === "tasks") {
       document.title = "CueStudio · 任务中心";
+    } else if (view === "batch") {
+      document.title = "CueStudio · 批量工作台";
     } else if (workspace === "explainer") {
       const currentItem = explainerSidebarItems.find(
         (i) => i.episode_id === explainerCurrentId,
@@ -1621,19 +1631,49 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Poll News tasks + Explainer jobs smoothly
+  // Batch Studio lightweight global status
+  const [batchActiveCounts, setBatchActiveCounts] = useState<BatchActiveCounts>({
+    queued: 0,
+    running: 0,
+    paused: 0,
+    total: 0,
+  });
+  const [batchPinnedPlans, setBatchPinnedPlans] = useState<BatchPlan[]>([]);
+
+  const syncBatchOverview = useCallback(async () => {
+    try {
+      const res = await batchApi<{
+        plans: BatchPlan[];
+        active_counts: BatchActiveCounts;
+      }>("plans");
+      setBatchActiveCounts(
+        res.active_counts || { queued: 0, running: 0, paused: 0, total: 0 },
+      );
+      setBatchPinnedPlans((res.plans || []).filter((p) => p.pinned));
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
+  // Poll News tasks + Explainer jobs + Batch overview smoothly
   const hasLiveNews = useMemo(() => tasks.some(isLiveTask), [tasks]);
+  useEffect(() => {
+    void syncBatchOverview();
+  }, [syncBatchOverview]);
   useEffect(() => {
     let timer: number | null = null;
     const poll = async () => {
       if (document.hidden) return;
       try {
-        await syncNewsTasks();
+        await Promise.all([syncNewsTasks(), syncBatchOverview()]);
       } catch {
         // ignore transient network glitches
       }
       if (!document.hidden) {
-        const delay = hasLiveNews || view === "tasks" ? 1100 : 3500;
+        const delay =
+          hasLiveNews || batchActiveCounts.total > 0 || view === "tasks" || view === "batch"
+            ? 1400
+            : 4000;
         timer = window.setTimeout(poll, delay);
       }
     };
@@ -1644,12 +1684,17 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       }
     };
     document.addEventListener("visibilitychange", onVis);
-    timer = window.setTimeout(poll, hasLiveNews || view === "tasks" ? 1100 : 3500);
+    timer = window.setTimeout(
+      poll,
+      hasLiveNews || batchActiveCounts.total > 0 || view === "tasks" || view === "batch"
+        ? 1400
+        : 4000,
+    );
     return () => {
       if (timer) window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [hasLiveNews, syncNewsTasks, view]);
+  }, [batchActiveCounts.total, hasLiveNews, syncBatchOverview, syncNewsTasks, view]);
 
   // Refresh library & auto-graduate pending editions when any news task finishes or materializes an edition
   const prevNewsTaskStatesRef = useRef<Map<string, string>>(new Map());
@@ -2106,6 +2151,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     registerDirtyHandler,
     speechRate,
     setSpeechRate,
+    batchActiveCounts,
+    batchPinnedPlans,
+    syncBatchOverview,
   };
 
   return <StudioContext.Provider value={value}>{children}</StudioContext.Provider>;

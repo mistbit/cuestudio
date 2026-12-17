@@ -39,6 +39,7 @@ import sources_config
 import tts_backends
 import xnews
 import youtube_publish
+from batch_api import build_batch_router
 from bilibili_publish import (
     QR_LOGIN_MANAGER,
     BilibiliPublishConfig,
@@ -944,6 +945,8 @@ def create_app(
     env_file: Path | None = None,
     explainer_episodes_dir: Path | None = None,
     explainer_output_dir: Path | None = None,
+    batch_dir: Path | None = None,
+    auto_spawn_batch_worker: bool = True,
 ):
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -2909,6 +2912,26 @@ def create_app(
         _, ch_root, _ = ctx(channel)
         return disk_summary(ch_root, ROOT, all_channel_roots=all_channel_roots_map())
 
+    resolved_batch_dir = (
+        Path(batch_dir).resolve()
+        if batch_dir is not None
+        else (
+            (root.parent / ".batch").resolve()
+            if root.name == default_ch.storage_subdir
+            else (root / ".batch").resolve()
+        )
+    )
+    batch_router, batch_store = build_batch_router(
+        batch_dir=resolved_batch_dir,
+        default_root=root,
+        all_channel_roots_fn=all_channel_roots_map,
+        env_file_fn=_active_env_file,
+        reload_env_fn=_reload_env_if_changed,
+        explainer_episodes_dir=explainer_episodes_dir,
+        explainer_output_dir=explainer_output_dir,
+        auto_spawn_worker=auto_spawn_batch_worker,
+    )
+
     @app.post("/api/maintenance/cleanup")
     def maintenance_cleanup(body: CleanupRequest | None = None, channel: str = DEFAULT_CHANNEL):
         ch_obj, ch_root, _ = ctx(channel)
@@ -2917,6 +2940,7 @@ def create_app(
             raise HTTPException(409, "当前频道有任务正在执行或排队中，请等待完成后再清理缓存")
         other_busy = (
             bool(active_counts)
+            or batch_store.active_counts()["total"] > 0
             or bilibili_publish.is_biliup_installing()
             or model_hub.is_model_downloading()
         )
@@ -2930,6 +2954,7 @@ def create_app(
             all_channel_roots=all_channel_roots_map(),
         )
 
+    app.include_router(batch_router)
     app.include_router(
         build_explainer_router(
             episodes_dir=explainer_episodes_dir,
