@@ -221,22 +221,32 @@ export const AlgoStepBoardScene: React.FC<{ scene: TimelineScene }> = ({ scene }
         })}
       </div>
 
-      {/* Footer note */}
+      {/* Footer note (auto-reserves right clearance when bottom-right chibi mascot is enabled) */}
       <NoteCard
         warm
         style={{
           padding: "16px 26px",
+          marginRight:
+            scene.mascot?.enabled &&
+            (!scene.mascot.position ||
+              scene.mascot.position === "bottom_right" ||
+              scene.mascot.position === "bottom-right")
+              ? 210
+              : 0,
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
+          gap: 18,
         }}
       >
-        <span style={{ fontSize: 23, fontWeight: 600, color: NOTEBOOK_THEME.colors.ink }}>
+        <span style={{ fontSize: 22, fontWeight: 600, color: NOTEBOOK_THEME.colors.ink, minWidth: 0 }}>
           <HighlighterSweep startFrame={lastTrigger} durationFrames={16}>
             {note}
           </HighlighterSweep>
         </span>
-        <StatusPill tone="blue">{scene.subtitle || "Notebook Pipeline"}</StatusPill>
+        <StatusPill tone="blue" style={{ flexShrink: 0 }}>
+          {scene.subtitle || "Notebook Pipeline"}
+        </StatusPill>
       </NoteCard>
     </div>
   );

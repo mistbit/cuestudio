@@ -70,6 +70,7 @@ export interface TimelineScene {
   transition?: SceneTransitionType | null;
   mascot?: SceneMascotConfig | null;
   voice_rms?: number[];
+  voice_viseme?: number[];
   props: Record<string, unknown>;
   start_frame: number;
   end_frame: number;
@@ -113,6 +114,8 @@ export interface ExplainerTimelineProps extends Record<string, unknown> {
   total_frames: number;
   duration_sec: number;
   speaker: string;
+  visual_style?: "studio" | "classic" | string;
+  studio_character?: string;
   source_repo?: SourceRepoMeta | null;
   chapters: TimelineChapter[];
   scenes: TimelineScene[];

@@ -340,6 +340,74 @@ def compute_voice_rms_envelope(
     return [round(float(v), 2) for v in smoothed]
 
 
+def compute_voice_visemes(
+    voice_samples: np.ndarray,
+    rate: int,
+    fps: int,
+    total_frames: int,
+    rms_envelope: list[float] | None = None,
+) -> list[int]:
+    """Compute per-frame 4-state acoustic mouth visemes (0=closed, 1=o, 2=open, 3=wide).
+
+    Uses real frame-level FFT formant band energy ratios (low rounded vs mid open vs bright wide)
+    paired with speech RMS amplitude, plus 2-frame temporal hysteresis so lip-sync feels organic
+    without 30Hz chatter.
+    """
+    if total_frames <= 0 or rate <= 0 or fps <= 0 or len(voice_samples) == 0:
+        return [0] * max(0, total_frames)
+    arr = np.asarray(voice_samples, dtype=np.float32)
+    if arr.ndim == 2:
+        arr = arr.mean(axis=1)
+    rms = (
+        rms_envelope
+        if (rms_envelope is not None and len(rms_envelope) == total_frames)
+        else compute_voice_rms_envelope(arr, rate, fps, total_frames)
+    )
+
+    samples_per_frame = rate / float(fps)
+    n = len(arr)
+    fft_n = 1024 if rate >= 20000 else 512
+    window = np.hanning(fft_n).astype(np.float32)
+    freqs = np.fft.rfftfreq(fft_n, d=1.0 / float(rate))
+    low_mask = (freqs >= 120.0) & (freqs < 760.0)
+    mid_mask = (freqs >= 760.0) & (freqs < 2300.0)
+    high_mask = (freqs >= 2300.0) & (freqs < 5500.0)
+
+    raw_visemes = [0] * total_frames
+    for f in range(total_frames):
+        amp = float(rms[f])
+        if amp < 0.08:
+            raw_visemes[f] = 0
+            continue
+        center = int(round((f + 0.5) * samples_per_frame))
+        s0 = max(0, center - fft_n // 2)
+        s1 = min(n, s0 + fft_n)
+        seg = arr[s0:s1]
+        if len(seg) < fft_n:
+            seg = np.pad(seg, (0, fft_n - len(seg)))
+        mag = np.abs(np.fft.rfft(seg * window))
+        e_low = float(np.sum(mag[low_mask])) + 1e-6
+        e_mid = float(np.sum(mag[mid_mask])) + 1e-6
+        e_high = float(np.sum(mag[high_mask])) + 1e-6
+        round_ratio = e_low / (e_mid + 0.65 * e_high)
+
+        if amp >= 0.48 and round_ratio < 1.35:
+            raw_visemes[f] = 3  # wide bright open vowel (a / ai / emphasis)
+        elif round_ratio >= 1.18 and amp < 0.68:
+            raw_visemes[f] = 1  # rounded o / u / ong vowel
+        elif amp >= 0.11:
+            raw_visemes[f] = 2  # mid open vowel (e / i / conversational)
+        else:
+            raw_visemes[f] = 1 if round_ratio >= 1.0 else 2
+
+    # 2-frame debounce: eliminate isolated 1-frame spikes between identical neighbors
+    out = list(raw_visemes)
+    for f in range(1, total_frames - 1):
+        if out[f - 1] == out[f + 1] and out[f] != out[f - 1]:
+            out[f] = out[f - 1]
+    return out
+
+
 def format_bilibili_chapters(timeline: dict[str, Any]) -> str:
     """Format timeline chapters as Bilibili timestamp lines (MM:SS or HH:MM:SS)."""
     fps = float(timeline.get("fps") or 30)
@@ -569,7 +637,7 @@ def align_and_assemble(
                     eff_props["character"] = eff_char
                 if not script.studio_transitions:
                     eff_transition = None
-                if not script.studio_mascot:
+                if not script.studio_mascot or scene.component == "TalkingHostScene":
                     eff_mascot = None
                 elif eff_mascot is not None:
                     eff_mascot["character"] = eff_char
@@ -609,10 +677,14 @@ def align_and_assemble(
         voice_track = voice_track[:target_samples]
 
     voice_rms_all = compute_voice_rms_envelope(voice_track, rate, fps, total_frames)
+    voice_viseme_all = compute_voice_visemes(
+        voice_track, rate, fps, total_frames, rms_envelope=voice_rms_all
+    )
     for sc in scenes_out:
         s0 = int(sc["start_frame"])
         s1 = int(sc["end_frame"])
         sc["voice_rms"] = voice_rms_all[s0:s1]
+        sc["voice_viseme"] = voice_viseme_all[s0:s1]
 
     mixed = mix_audio_track(
         voice_track,
@@ -644,6 +716,8 @@ def align_and_assemble(
         "total_frames": total_frames,
         "duration_sec": round(total_frames / fps, 3),
         "speaker": speaker,
+        "visual_style": script.visual_style,
+        "studio_character": (script.studio_character or "momo").strip() or "momo",
         "source_repo": script.source_repo.model_dump() if script.source_repo else None,
         "chapters": chapters_out,
         "scenes": scenes_out,

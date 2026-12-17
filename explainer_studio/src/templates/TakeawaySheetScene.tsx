@@ -178,9 +178,17 @@ export const TakeawaySheetScene: React.FC<{
           warm
           style={{
             padding: "14px 24px",
+            marginRight:
+              scene.mascot?.enabled &&
+              (!scene.mascot.position ||
+                scene.mascot.position === "bottom_right" ||
+                scene.mascot.position === "bottom-right")
+                ? 210
+                : 0,
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            gap: 18,
           }}
         >
           <span
@@ -189,11 +197,12 @@ export const TakeawaySheetScene: React.FC<{
               fontSize: 22,
               fontWeight: 600,
               color: NOTEBOOK_THEME.colors.ink,
+              minWidth: 0,
             }}
           >
             {footerText}
           </span>
-          <StatusPill tone="green">
+          <StatusPill tone="green" style={{ flexShrink: 0 }}>
             FIELD NOTES · {(seriesTitle || "").trim() || "AI 黑盒手记"}
           </StatusPill>
         </NoteCard>

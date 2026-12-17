@@ -181,7 +181,7 @@ def test_validate_scene_props_blocks_path_traversal_on_tier1_components():
     assert "TalkingHostScene" in REGISTERED_COMPONENTS
 
 
-def test_render_incremental_uses_full_transition_pass_when_transitions_enabled(tmp_path: Path):
+def test_render_incremental_uses_per_scene_cache_and_xfade_when_transitions_enabled(tmp_path: Path):
     timeline = {
         "episode_id": "ep_trans_test",
         "series_title": "AI 黑盒手记",
@@ -233,6 +233,8 @@ def test_render_incremental_uses_full_transition_pass_when_transitions_enabled(t
         ],
     }
     assert render._timeline_has_transitions(timeline) is True
+    assert render._scene_outgoing_pad_frames(timeline, 0) == 12
+    assert render._scene_outgoing_pad_frames(timeline, 1) == 0
 
     master_wav = tmp_path / "master.wav"
     master_wav.write_bytes(b"RIFF0000WAVE")
@@ -244,17 +246,22 @@ def test_render_incremental_uses_full_transition_pass_when_transitions_enabled(t
     (studio_dir / "public").mkdir(parents=True)
 
     remotion_calls: list[list[str]] = []
+    xfade_calls: list[int] = []
 
     def fake_run_remotion(args, **_kwargs):
         remotion_calls.append(list(args))
-        # Output path is always args[3] for `render`/`still`
         Path(args[3]).write_bytes(b"X" * 4096)
+
+    def fake_xfade(clips, tl, out_mp4):
+        xfade_calls.append(len(clips))
+        out_mp4.write_bytes(b"X" * 4096)
 
     def fake_mux(raw_v, wav, dst, **_kwargs):
         dst.write_bytes(b"MP4" * 1000)
 
     with (
         patch.object(render, "run_remotion", side_effect=fake_run_remotion),
+        patch.object(render, "concat_scene_mp4s_with_transitions", side_effect=fake_xfade),
         patch.object(render, "mux_video_and_audio", side_effect=fake_mux),
         patch.object(render, "probe_media_summary", return_value="ok"),
     ):
@@ -263,8 +270,13 @@ def test_render_incremental_uses_full_transition_pass_when_transitions_enabled(t
         )
         assert res1["rendered_scenes"] == ["s01", "s02"]
         assert res1["cache_hits"] == []
-        assert any(call[0] == "render" and call[2] == "ExplainerVideo" for call in remotion_calls)
+        # Renders per-scene ExplainerScene clips with 90s timeout & low concurrency
+        render_calls = [c for c in remotion_calls if c[0] == "render"]
+        assert len(render_calls) == 2
+        assert all(c[2] == "ExplainerScene" and "--timeout=90000" in c for c in render_calls)
+        assert xfade_calls == [2]
 
+        # Second pass hits per-scene cache 100% without re-rendering!
         remotion_calls.clear()
         res2 = render.render_episode_incremental(
             timeline, timeline_path, master_wav, out_dir, studio_dir=studio_dir
@@ -272,6 +284,48 @@ def test_render_incremental_uses_full_transition_pass_when_transitions_enabled(t
         assert res2["cache_hits"] == ["s01", "s02"]
         assert res2["rendered_scenes"] == []
         assert not any(call[0] == "render" for call in remotion_calls)
+
+
+def test_real_ffmpeg_xfade_preserves_exact_duration(tmp_path: Path):
+    """Real FFmpeg xfade test ensuring 3 padded clips stitch to exact target duration."""
+    import subprocess
+    from media_utils import resolve_ffmpeg, resolve_ffprobe
+
+    ff = resolve_ffmpeg()
+    ffprobe = resolve_ffprobe()
+    clips = []
+    # Scene 0: 2.0s + 0.4s pad = 2.4s; Scene 1 (slide): 2.0s + 0.4s pad = 2.4s; Scene 2 (fade): 2.0s
+    for idx, (color, dur) in enumerate([("navy", 2.4), ("darkgreen", 2.4), ("maroon", 2.0)]):
+        p = tmp_path / f"c{idx}.mp4"
+        subprocess.run(
+            [
+                ff, "-hide_banner", "-v", "error", "-y",
+                "-f", "lavfi", "-i", f"color=c={color}:s=320x180:r=30:d={dur}",
+                "-pix_fmt", "yuv420p", "-c:v", "libx264", str(p),
+            ],
+            check=True,
+        )
+        clips.append(p)
+
+    tl = {
+        "fps": 30,
+        "scenes": [
+            {"id": "s0", "start_frame": 0, "duration_frames": 60, "transition": "none"},
+            {"id": "s1", "start_frame": 60, "duration_frames": 60, "transition": "slide"},
+            {"id": "s2", "start_frame": 120, "duration_frames": 60, "transition": "fade"},
+        ],
+    }
+    out_mp4 = tmp_path / "stitched.mp4"
+    render.concat_scene_mp4s_with_transitions(clips, tl, out_mp4)
+    assert out_mp4.is_file() and out_mp4.stat().st_size > 1000
+    dur_str = subprocess.check_output(
+        [
+            ffprobe, "-v", "error", "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1", str(out_mp4),
+        ],
+        text=True,
+    ).strip()
+    assert abs(float(dur_str) - 6.0) < 0.08, f"Expected ~6.0s, got {dur_str}s"
 
 
 def test_program_settings_studio_theme_has_distinct_render_key():
@@ -523,4 +577,54 @@ def test_studio_character_scanner_and_classic_explainer_style(tmp_path: Path):
     assert c1.render_key(sample_script, issue_date=date(2026, 12, 16)) == c2.render_key(
         sample_script, issue_date=date(2026, 12, 16)
     )
+
+
+def test_voice_visemes_and_momo_25d_rig_assets() -> None:
+    """Acoustic viseme classifier distinguishes silence, rounded low vowels, and bright wide speech."""
+    from explainer.alignment import compute_voice_rms_envelope, compute_voice_visemes
+
+    rate = 24000
+    fps = 30
+    total_frames = 30  # 1.0 sec
+    t = np.arange(rate, dtype=np.float32) / float(rate)
+    audio = np.zeros(rate, dtype=np.float32)
+    # 0.0..0.33s: silence -> viseme 0
+    # 0.33..0.66s: low-frequency rounded vowel (~320 Hz) -> viseme 1 (o)
+    s1, s2 = int(0.33 * rate), int(0.66 * rate)
+    audio[s1:s2] = 0.25 * np.sin(2 * np.pi * 320.0 * t[s1:s2])
+    # 0.66..1.00s: strong bright open vowel (1400 Hz + 2800 Hz) -> viseme 3 (wide)
+    audio[s2:] = 0.55 * (
+        0.6 * np.sin(2 * np.pi * 1400.0 * t[s2:])
+        + 0.4 * np.sin(2 * np.pi * 2800.0 * t[s2:])
+    )
+
+    rms = compute_voice_rms_envelope(audio, rate, fps, total_frames)
+    visemes = compute_voice_visemes(audio, rate, fps, total_frames, rms_envelope=rms)
+    assert len(visemes) == total_frames
+    assert all(v == 0 for v in visemes[:8])
+    assert 1 in visemes[11:18]
+    assert 3 in visemes[22:29]
+
+    # Verify Momo 2.5D layered rig assets exist cleanly on disk
+    rig_dir = Path("explainer_studio/public/characters/momo/rig")
+    required = [
+        "rig.json",
+        "bg_studio.jpg",
+        "fg_laptop.png",
+        "head_base.png",
+        "head_blank_mouth.png",
+        "body_base.png",
+        "body_excited.png",
+        "body_think.png",
+        "think_hand.png",
+        "mouth_small.png",
+        "mouth_o.png",
+        "mouth_open.png",
+        "mouth_wide.png",
+        "eyes_half.png",
+        "eyes_closed.png",
+    ]
+    for fname in required:
+        assert (rig_dir / fname).is_file(), f"Missing Momo 2.5D rig asset: {fname}"
+
 

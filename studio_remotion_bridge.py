@@ -22,8 +22,16 @@ from typing import Any
 import numpy as np
 
 from channels import channel_for_brief
-from explainer.alignment import compute_voice_rms_envelope
-from explainer.render import STUDIO_DIR, run_remotion
+from explainer.alignment import compute_voice_rms_envelope, compute_voice_visemes
+from explainer.render import (
+    STUDIO_DIR,
+    _render_single_scene_mp4,
+    _scene_outgoing_pad_frames,
+    _timeline_has_transitions,
+    concat_scene_mp4s,
+    concat_scene_mp4s_with_transitions,
+    run_remotion,
+)
 from media_utils import resolve_ffmpeg
 
 _POSITIVE_RE = re.compile(
@@ -463,6 +471,9 @@ def build_studio_timeline(
     total_samples = int(clips[-1].stop)
     total_frames = max(1, round(total_samples * fps / rate))
     voice_rms_all = compute_voice_rms_envelope(voice, rate, fps, total_frames)
+    voice_viseme_all = compute_voice_visemes(
+        voice, rate, fps, total_frames, rms_envelope=voice_rms_all
+    )
 
     # Deterministic per-edition staging folder under explainer_studio/public/episode_media/
     slug_seed = f"{brief.channel}:{issue_date_str}:{len(brief.stories)}:{script.stories[0].headline if script.stories else ''}"
@@ -493,6 +504,9 @@ def build_studio_timeline(
         scene_rms = voice_rms_all[start_f:end_f]
         if len(scene_rms) < dur_f:
             scene_rms = scene_rms + [0.0] * (dur_f - len(scene_rms))
+        scene_viseme = voice_viseme_all[start_f:end_f]
+        if len(scene_viseme) < dur_f:
+            scene_viseme = scene_viseme + [0] * (dur_f - len(scene_viseme))
 
         lines_json: list[dict[str, Any]] = []
         full_text_parts: list[str] = []
@@ -917,6 +931,7 @@ def build_studio_timeline(
                 "transition": transition if run_idx > 0 else "none",
                 "mascot": mascot,
                 "voice_rms": scene_rms,
+                "voice_viseme": scene_viseme,
                 "props": props,
                 "start_frame": start_f,
                 "end_frame": end_f,
@@ -946,6 +961,8 @@ def build_studio_timeline(
         "total_frames": total_frames,
         "duration_sec": round(total_frames / fps, 3),
         "speaker": "studio_host",
+        "visual_style": "studio",
+        "studio_character": eff_char,
         "chapters": chapters,
         "scenes": scenes,
     }
@@ -1000,26 +1017,43 @@ def render_studio_broadcast(
         json.dumps(timeline, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
-    concurrency = min(8, max(2, os.cpu_count() or 4))
+    scenes = timeline.get("scenes") or []
+    total_scenes = len(scenes)
+    has_transitions = _timeline_has_transitions(timeline)
     with tempfile.TemporaryDirectory(dir=out_folder) as scratch_str:
         scratch = Path(scratch_str)
         raw_mp4 = scratch / "studio_raw.mp4"
+        scene_clips: list[Path] = []
+        for idx, _sc in enumerate(scenes):
+            if report_fn:
+                report_fn(
+                    "render",
+                    done=idx,
+                    total=total_scenes + 2,
+                    note=f"Remotion 渲染演播室镜头 {idx + 1}/{total_scenes}",
+                )
+            pad_f = _scene_outgoing_pad_frames(timeline, idx) if has_transitions else 0
+            clip_mp4 = scratch / f"scene_{idx:02d}.mp4"
+            _render_single_scene_mp4(
+                timeline,
+                idx,
+                clip_mp4,
+                studio_dir=studio_dir,
+                tail_pad_frames=pad_f,
+            )
+            scene_clips.append(clip_mp4)
+
         if report_fn:
-            report_fn("render", done=1, total=3, note="Remotion 渲染动漫演播室画面")
-        run_remotion(
-            [
+            report_fn(
                 "render",
-                "src/index.ts",
-                "ExplainerVideo",
-                str(raw_mp4),
-                f"--props={timeline_path}",
-                f"--concurrency={concurrency}",
-                "--pixel-format=yuv420p",
-                "--codec=h264",
-                "--overwrite",
-            ],
-            studio_dir=studio_dir,
-        )
+                done=total_scenes,
+                total=total_scenes + 2,
+                note="合成平滑转场与高清画面",
+            )
+        if has_transitions:
+            concat_scene_mp4s_with_transitions(scene_clips, timeline, raw_mp4)
+        else:
+            concat_scene_mp4s(scene_clips, raw_mp4)
 
         # Render crisp cover.jpg: if Scene 0 is TalkingHostScene, capture clean no-caption hero frame!
         cover_jpg = out_folder / "cover.jpg"
@@ -1074,7 +1108,7 @@ def render_studio_broadcast(
             ).save(cover_jpg, quality=95)
 
         if report_fn:
-            report_fn("render", done=2, total=3, note="合成播报母带与章节封装")
+            report_fn("render", done=total_scenes + 1, total=total_scenes + 2, note="合成播报母带与章节封装")
 
         ff = resolve_ffmpeg()
         final_tmp = scratch / "video.mp4"
@@ -1120,5 +1154,5 @@ def render_studio_broadcast(
         dest_mp4 = out_folder / "video.mp4"
         final_tmp.replace(dest_mp4)
         if report_fn:
-            report_fn("render", done=3, total=3, note="演播室成片封装完成")
+            report_fn("render", done=total_scenes + 2, total=total_scenes + 2, note="演播室成片封装完成")
         return dest_mp4

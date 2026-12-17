@@ -14,6 +14,13 @@ import {
   ImpactStamp,
   TypewriterText,
 } from "../components/MotionPrimitives";
+import {
+  CHARACTER_RIGS,
+  type HostPose,
+  type PoseKeyframe,
+  sampleVoiceRms,
+  solveHostRigMotion,
+} from "../characters/momoRig";
 import { NOTEBOOK_THEME } from "../theme";
 import type { TimelineScene } from "../types";
 
@@ -50,13 +57,73 @@ const TONE_MAP = {
   red: { accent: "#C94038", soft: "rgba(201, 64, 56, 0.14)", border: "rgba(201, 64, 56, 0.42)" },
 };
 
-function resolveMoodPose(mood?: string): "base" | "excited" | "think" | null {
+function resolveMoodPose(mood?: string): HostPose | null {
   if (!mood) return null;
   const m = mood.toLowerCase();
   if (m === "excited" || m === "sparkle" || m === "proud" || m === "eureka") return "excited";
   if (m === "think" || m === "curious" || m === "shrug" || m === "sweat") return "think";
   if (m === "explain" || m === "base" || m === "point") return "base";
   return null;
+}
+
+/** Infer subtle natural gesture poses from punctuation/keywords only when a line has no explicit mood. */
+function inferLineGesturePose(text: string, lineIdx: number, totalLines: number): HostPose | null {
+  const t = String(text || "").trim();
+  if (!t) return null;
+  if (t.includes("？") || t.includes("?") || t.startsWith("为什么") || t.startsWith("可是") || t.startsWith("但是")) {
+    return "think";
+  }
+  if (
+    t.includes("！") ||
+    t.includes("!") ||
+    t.includes("其实") ||
+    t.includes("核心") ||
+    t.includes("关键") ||
+    t.includes("真正") ||
+    (totalLines >= 3 && lineIdx === totalLines - 1)
+  ) {
+    return "excited";
+  }
+  return "base";
+}
+
+function buildPoseKeyframes(scene: TimelineScene, p: TalkingHostProps): PoseKeyframe[] {
+  const defaultPose: HostPose = p.defaultPose || "base";
+  const kfs: PoseKeyframe[] = [{ frame: 0, pose: defaultPose }];
+
+  const hasExplicitMoods = scene.lines.some((l) => resolveMoodPose(l.mood) !== null);
+  const hasExplicitPoseCues = Array.isArray(p.poseCues) && p.poseCues.length > 0;
+
+  for (let i = 0; i < scene.lines.length; i++) {
+    const line = scene.lines[i];
+    const mapped = resolveMoodPose(line.mood);
+    if (mapped) {
+      kfs.push({ frame: Math.max(0, line.start_frame), pose: mapped });
+    } else if (!hasExplicitMoods && !hasExplicitPoseCues && scene.lines.length >= 2) {
+      const inferred = inferLineGesturePose(line.text, i, scene.lines.length);
+      if (inferred) {
+        // Don't switch gestures faster than ~2.5s so arms feel calm and deliberate
+        const prev = kfs[kfs.length - 1];
+        if (inferred !== prev.pose && line.start_frame - prev.frame >= 65) {
+          kfs.push({ frame: Math.max(0, line.start_frame), pose: inferred });
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(p.poseCues)) {
+    for (const pc of p.poseCues) {
+      const f =
+        typeof pc.frame === "number"
+          ? pc.frame
+          : pc.cue && typeof scene.cues[pc.cue] === "number"
+            ? scene.cues[pc.cue]
+            : 0;
+      kfs.push({ frame: Math.max(0, f), pose: pc.pose });
+    }
+  }
+
+  return kfs;
 }
 
 export const TalkingHostScene: React.FC<{ scene: TimelineScene }> = ({ scene }) => {
@@ -81,74 +148,49 @@ export const TalkingHostScene: React.FC<{ scene: TimelineScene }> = ({ scene }) 
     (typeof scene.cues.emphasis === "number" ? scene.cues.emphasis : undefined) ??
     Math.round(scene.duration_frames * 0.62);
 
-  // 1) Determine active pose from lines' mood + explicit poseCues
-  let pose: "base" | "excited" | "think" = p.defaultPose || "base";
-  for (const line of scene.lines) {
-    if (frame >= line.start_frame) {
-      const mapped = resolveMoodPose(line.mood);
-      if (mapped) pose = mapped;
+  // 1) Build pose timeline & solve 2.5D layered rig (or fallback to legacy flat frames)
+  const rig = CHARACTER_RIGS[character];
+  const poseKeyframes = buildPoseKeyframes(scene, p);
+  const rigState = rig ? solveHostRigMotion(scene, frame, fps, poseKeyframes, rig) : null;
+
+  // Legacy flat-frame fallback for custom characters without a 2.5D rig/
+  const rms = rigState ? rigState.rms : sampleVoiceRms(scene, frame);
+  let legacyHostImage = `characters/${character}/host_base_closed.jpg`;
+  if (!rig) {
+    let pose: HostPose = poseKeyframes[0]?.pose ?? "base";
+    for (const kf of poseKeyframes) {
+      if (frame >= kf.frame) pose = kf.pose;
     }
-  }
-  if (Array.isArray(p.poseCues)) {
-    for (const pc of p.poseCues) {
-      const f =
-        typeof pc.frame === "number"
-          ? pc.frame
-          : pc.cue && typeof scene.cues[pc.cue] === "number"
-            ? scene.cues[pc.cue]
-            : 0;
-      if (frame >= f) pose = pc.pose;
-    }
-  }
-
-  // 2) Audio-driven lip-sync amplitude (from precomputed 30fps voice_rms, with cadence fallback)
-  let rms = 0;
-  if (Array.isArray(scene.voice_rms) && scene.voice_rms.length > 0) {
-    const idx = Math.min(scene.voice_rms.length - 1, Math.max(0, frame));
-    rms = scene.voice_rms[idx] ?? 0;
-  } else {
-    // Fallback if rendered without voice_rms: check if inside an active spoken line
-    const speaking = scene.lines.some(
-      (l) => frame >= l.audio_start_frame && frame < l.audio_end_frame
-    );
-    rms = speaking ? 0.35 + 0.3 * Math.sin(frame * 0.85) : 0;
-  }
-
-  // Natural periodic blinking every ~3.6 seconds (4 frames duration)
-  const blinkCycle = frame % 108;
-  const isBlinking = blinkCycle >= 94 && blinkCycle <= 97 && rms < 0.36;
-
-  let hostImage = `characters/${character}/host_base_closed.jpg`;
-  if (pose === "excited") {
-    hostImage =
-      rms >= 0.15
-        ? `characters/${character}/host_excited_open.jpg`
-        : `characters/${character}/host_excited_closed.jpg`;
-  } else if (pose === "think") {
-    hostImage =
-      rms >= 0.14
-        ? `characters/${character}/host_think_open.jpg`
-        : `characters/${character}/host_base_closed.jpg`;
-  } else {
-    if (isBlinking) {
-      hostImage = `characters/${character}/host_base_blink.jpg`;
+    const blinkCycle = frame % 108;
+    const isBlinking = blinkCycle >= 94 && blinkCycle <= 97 && rms < 0.36;
+    if (pose === "excited") {
+      legacyHostImage =
+        rms >= 0.15
+          ? `characters/${character}/host_excited_open.jpg`
+          : `characters/${character}/host_excited_closed.jpg`;
+    } else if (pose === "think") {
+      legacyHostImage =
+        rms >= 0.14
+          ? `characters/${character}/host_think_open.jpg`
+          : `characters/${character}/host_base_closed.jpg`;
+    } else if (isBlinking) {
+      legacyHostImage = `characters/${character}/host_base_blink.jpg`;
     } else if (rms >= 0.48) {
-      hostImage = `characters/${character}/host_base_wide.jpg`;
+      legacyHostImage = `characters/${character}/host_base_wide.jpg`;
     } else if (rms >= 0.14) {
-      hostImage = `characters/${character}/host_base_open.jpg`;
-    } else {
-      hostImage = `characters/${character}/host_base_closed.jpg`;
+      legacyHostImage = `characters/${character}/host_base_open.jpg`;
     }
   }
 
-  // Subtle breathing camera push-in so frame feels alive like anime sakuga
+  // Gentle cinematic camera breathing (100% locked room; body & head move independently!)
   const camScale = interpolate(
     frame,
     [0, Math.max(30, scene.duration_frames)],
-    [1.0, 1.038],
+    [1.0, 1.032],
     { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
   );
-  const camY = Math.sin(frame * 0.04) * 2.2;
+  const camX = Math.sin(frame * 0.017) * 3.0;
+  const camY = Math.sin(frame * 0.025) * 1.4;
 
   const panelEnter = spring({
     frame: Math.max(0, frame - 8),
@@ -167,22 +209,156 @@ export const TalkingHostScene: React.FC<{ scene: TimelineScene }> = ({ scene }) 
 
   return (
     <AbsoluteFill style={{ overflow: "hidden", backgroundColor: "#1F1A16" }}>
-      {/* Locked full-bleed anime desk studio with gentle breathing zoom */}
+      {/* 2.5D Layered Articulated Anime Studio (or legacy flat-still fallback) */}
       <AbsoluteFill
         style={{
-          transformOrigin: "40% 42%",
-          transform: `scale(${camScale.toFixed(4)}) translateY(${camY.toFixed(2)}px)`,
+          transformOrigin: "44% 44%",
+          transform: `scale(${camScale.toFixed(4)}) translate3d(${camX.toFixed(2)}px, ${camY.toFixed(2)}px, 0)`,
         }}
       >
-        <Img
-          src={staticFile(hostImage)}
-          style={{
-            width: "100%",
-            height: "100%",
-            objectFit: "cover",
-            display: "block",
-          }}
-        />
+        {rig && rigState ? (
+          <>
+            {/* Layer 0: 100% static sunlit studio room backdrop (zero flicker ever) */}
+            <Img
+              src={staticFile(`${rig.basePath}/${rig.bg.file}`)}
+              style={{
+                position: "absolute",
+                left: 0,
+                top: 0,
+                width: 1920,
+                height: 1080,
+                display: "block",
+              }}
+            />
+
+            {/* Layer 1: Independent breathing torso + smooth crossfaded arms/poses */}
+            <div
+              style={{
+                position: "absolute",
+                inset: 0,
+                transformOrigin: `${rig.bodyAnchor.x}px ${rig.bodyAnchor.y}px`,
+                transform: `translate3d(0, ${rigState.bodyShiftY.toFixed(2)}px, 0) rotate(${rigState.bodyRotateDeg.toFixed(3)}deg) scale(${rigState.bodyScaleX.toFixed(4)}, ${rigState.bodyScaleY.toFixed(4)})`,
+              }}
+            >
+              {rigState.bodyLayers.map((bl) => {
+                const box = rig.bodies[bl.pose];
+                if (bl.opacity <= 0.004) return null;
+                return (
+                  <Img
+                    key={bl.pose}
+                    src={staticFile(`${rig.basePath}/${box.file}`)}
+                    style={{
+                      position: "absolute",
+                      left: box.x,
+                      top: box.y,
+                      width: box.w,
+                      height: box.h,
+                      opacity: bl.opacity,
+                      transform:
+                        Math.abs(bl.translateY) > 0.05
+                          ? `translateY(${bl.translateY.toFixed(2)}px)`
+                          : undefined,
+                      display: "block",
+                    }}
+                  />
+                );
+              })}
+            </div>
+
+            {/* Layer 2: Articulated Head pivoting at neck + nested pixel-locked Eyes & Mouth */}
+            <div
+              style={{
+                position: "absolute",
+                inset: 0,
+                transformOrigin: `${rig.neckPivot.x}px ${rig.neckPivot.y}px`,
+                transform: `translate3d(${rigState.headTranslateX.toFixed(2)}px, ${rigState.headTranslateY.toFixed(2)}px, 0) rotate(${rigState.headRotateDeg.toFixed(3)}deg)`,
+              }}
+            >
+              {/* Authentic hand-painted base head (open eyes + original closed smile) */}
+              <Img
+                src={staticFile(`${rig.basePath}/${rig.head.file}`)}
+                style={{
+                  position: "absolute",
+                  left: rig.head.x,
+                  top: rig.head.y,
+                  width: rig.head.w,
+                  height: rig.head.h,
+                  display: "block",
+                }}
+              />
+
+              {/* Nested Layer 2a: Crisp 100%-opaque cel eye blink patch (zero translucent blur) */}
+              {rigState.eyeState !== "open" ? (
+                <Img
+                  src={staticFile(`${rig.basePath}/${rig.eyes[rigState.eyeState].file}`)}
+                  style={{
+                    position: "absolute",
+                    left: rig.eyes[rigState.eyeState].x,
+                    top: rig.eyes[rigState.eyeState].y,
+                    width: rig.eyes[rigState.eyeState].w,
+                    height: rig.eyes[rigState.eyeState].h,
+                    display: "block",
+                  }}
+                />
+              ) : null}
+
+              {/* Nested Layer 2b: Crisp 100%-opaque hand-painted cel mouth (On-5s calm cadence, zero ghosting!) */}
+              {rigState.mouthShape !== "closed" ? (
+                <Img
+                  src={staticFile(`${rig.basePath}/${rig.mouths[rigState.mouthShape].file}`)}
+                  style={{
+                    position: "absolute",
+                    left: rig.mouths[rigState.mouthShape].x,
+                    top: rig.mouths[rigState.mouthShape].y,
+                    width: rig.mouths[rigState.mouthShape].w,
+                    height: rig.mouths[rigState.mouthShape].h,
+                    display: "block",
+                  }}
+                />
+              ) : null}
+            </div>
+
+            {/* Layer 3: Chin-cradling thinking fingers overlay (active only in think pose) */}
+            {rigState.thinkHandOpacity > 0.005 ? (
+              <Img
+                src={staticFile(`${rig.basePath}/${rig.thinkHand.file}`)}
+                style={{
+                  position: "absolute",
+                  left: rig.thinkHand.x,
+                  top: rig.thinkHand.y,
+                  width: rig.thinkHand.w,
+                  height: rig.thinkHand.h,
+                  opacity: rigState.thinkHandOpacity,
+                  transform: `translateY(${rigState.thinkHandTranslateY.toFixed(2)}px)`,
+                  display: "block",
+                }}
+              />
+            ) : null}
+
+            {/* Layer 4: Foreground silver laptop screen lid (natural sleeve occlusion) */}
+            <Img
+              src={staticFile(`${rig.basePath}/${rig.fgLaptop.file}`)}
+              style={{
+                position: "absolute",
+                left: rig.fgLaptop.x,
+                top: rig.fgLaptop.y,
+                width: rig.fgLaptop.w,
+                height: rig.fgLaptop.h,
+                display: "block",
+              }}
+            />
+          </>
+        ) : (
+          <Img
+            src={staticFile(legacyHostImage)}
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              display: "block",
+            }}
+          />
+        )}
       </AbsoluteFill>
 
       {/* Animated warm sunlight dust particles */}
@@ -496,14 +672,14 @@ export const TalkingHostScene: React.FC<{ scene: TimelineScene }> = ({ scene }) 
           >
             {callout}
             {stampText ? (
-              <div style={{ position: "absolute", right: -12, bottom: -32 }}>
+              <div style={{ position: "absolute", right: 6, bottom: -56 }}>
                 <ImpactStamp
                   text={stampText}
                   startFrame={stampFrame}
                   color="#F2B84B"
-                  bg="rgba(24, 28, 34, 0.92)"
-                  rotateDeg={-6}
-                  fontSize={22}
+                  bg="rgba(24, 28, 34, 0.94)"
+                  rotateDeg={-5}
+                  fontSize={21}
                 />
               </div>
             ) : null}

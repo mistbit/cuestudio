@@ -403,6 +403,8 @@ def _clean_safe_rel_path(val: Any) -> str:
 
 
 def _clean_mascot_config(raw: Any, comp: str) -> dict[str, Any] | None:
+    if comp == "TalkingHostScene":
+        return None
     if raw is None:
         default_m = _DEFAULT_COMPONENT_STAGE.get(comp, {}).get("mascot")
         return dict(default_m) if isinstance(default_m, dict) else None
@@ -1168,7 +1170,7 @@ def _build_system_prompt(
    - 优先使用 `ChatBugScene`、`TitleRevealScene`、`TokenSplitScene`、`AlgoStepBoardScene`、`BarDistributionScene`、`CompareMatrixScene`、`MediaShowcaseScene`、`TakeawaySheetScene` 完成清晰硬核推导。"""
         if str(visual_style or "").strip().lower() == "classic"
         else """2. 多画布高密度视觉切换（杜绝单调 PPT）：
-   - **优先用好 6 个旗舰动态组件**：开篇第 1 幕强烈推荐使用 `TalkingHostScene`（虚拟书桌动漫主播 5 秒 Hook + 右侧动态数字卡，`surface: "cinema"`, `chrome: "none"`）；
+   - **优先用好 6 个旗舰动态组件**：开篇第 1 幕强烈推荐使用 `TalkingHostScene`（虚拟书桌动漫主播快节奏破题 + 右侧 2 张动态数字卡，`surface: "cinema"`, `chrome: "none"`；**单幕口播尽量精炼控制在 12~20 秒 / 3~4 句内**，抛出反差痛点后迅速切入高密度动态视觉分镜，避免正脸连续独白超过 25 秒）；
    - 机制对比/新旧路线对决使用 `ChalkboardDiagramScene`（绿板粉笔闪电分屏，`surface: "chalkboard"`，直接填 `leftIcon/leftPoints` 和 `rightIcon/rightPoints`，无需填图片路径）；
    - 历史脉络/多阶段档案使用 `ScrapbookDeskScene`（2.5D 摄像机推拉摇移剪报桌，`surface: "scrapbook"`，无需填 x/y 坐标，系统自动排版）；
    - 规模反差/核心榜单指标/负载均衡对比使用 `ThreeDMetricScene`（暗黑等轴测 3D 柱阵，`surface: "dark_slate"`，通用指标请用 `mode: "ranking"` + `bars` + 可选 `sideCards`）；

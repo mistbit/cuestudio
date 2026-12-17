@@ -247,12 +247,19 @@ export const CompareMatrixScene: React.FC<{ scene: TimelineScene }> = ({ scene }
         })}
       </NoteCard>
 
-      {/* Bottom Caveats Box */}
+      {/* Bottom Caveats Box (auto-reserves right clearance when bottom-right chibi mascot is enabled) */}
       <NoteCard
         warm
         tone="amber"
         style={{
           padding: "18px 26px",
+          marginRight:
+            scene.mascot?.enabled &&
+            (!scene.mascot.position ||
+              scene.mascot.position === "bottom_right" ||
+              scene.mascot.position === "bottom-right")
+              ? 210
+              : 0,
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",

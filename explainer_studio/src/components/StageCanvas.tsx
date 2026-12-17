@@ -414,8 +414,10 @@ export const StageCanvas: React.FC<{
         {children}
       </AbsoluteFill>
 
-      {/* Optional Q-version Chibi reaction sticker layer */}
-      {activeScene?.mascot && activeScene.mascot.enabled !== false ? (
+      {/* Optional Q-version Chibi reaction sticker layer (suppressed on full-screen TalkingHostScene) */}
+      {activeScene?.mascot &&
+      activeScene.mascot.enabled !== false &&
+      activeScene.component !== "TalkingHostScene" ? (
         <MascotOverlay scene={activeScene} config={activeScene.mascot} />
       ) : null}
 

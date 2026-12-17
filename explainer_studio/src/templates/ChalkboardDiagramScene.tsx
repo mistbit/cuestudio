@@ -683,34 +683,36 @@ export const ChalkboardDiagramScene: React.FC<{ scene: TimelineScene }> = ({
               </svg>
             ) : null}
 
-            {/* Floating Chalk Pill Tag */}
+            {/* Floating Chalk Pill Tag (balanced visual weight with leftTag) */}
             <div
               style={{
                 position: "absolute",
-                top: 12,
-                right: 16,
-                padding: "6px 14px",
-                borderRadius: 999,
-                border: "2px dashed rgba(158, 232, 216, 0.72)",
-                color: "#B4F4E6",
+                top: 10,
+                right: 12,
+                padding: "7px 16px",
+                borderRadius: 12,
+                border: "2.5px solid rgba(124, 232, 181, 0.88)",
+                color: "#9FF5CE",
                 fontFamily: NOTEBOOK_THEME.fonts.sans,
-                fontSize: 16,
-                fontWeight: 700,
-                background: "rgba(20, 42, 34, 0.78)",
+                fontSize: 21,
+                fontWeight: 800,
+                background: "rgba(18, 46, 36, 0.90)",
+                transform: "rotate(4deg)",
+                boxShadow: "0 8px 20px rgba(0, 0, 0, 0.28)",
               }}
             >
               {rightTag}
             </div>
 
             {/* Stamp verdict */}
-            <div style={{ position: "absolute", bottom: 10, left: 26 }}>
+            <div style={{ position: "absolute", bottom: -16, left: 26 }}>
               <ImpactStamp
                 text={stampText}
                 startFrame={stampF}
                 color="#7CE8B5"
-                bg="rgba(18, 40, 32, 0.90)"
-                rotateDeg={-6}
-                fontSize={24}
+                bg="rgba(18, 40, 32, 0.94)"
+                rotateDeg={-5}
+                fontSize={23}
               />
             </div>
           </div>

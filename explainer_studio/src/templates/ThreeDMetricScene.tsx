@@ -21,9 +21,11 @@ interface RankingBarItem {
 }
 
 interface SideMetricCard {
-  title: string;
+  title?: string;
+  label?: string;
   value: string;
   detail?: string;
+  note?: string;
 }
 
 interface BalanceBarItem {
@@ -555,6 +557,8 @@ export const ThreeDMetricScene: React.FC<{ scene: TimelineScene }> = ({
                   config: { damping: 16, stiffness: 140 },
                 });
                 const accent = i === 0 ? "#F0B95A" : i === 1 ? "#67E2AE" : "#78B9FF";
+                const cardTitle = card.title || card.label || "";
+                const cardDetail = card.detail || card.note || "";
                 return (
                   <div
                     key={i}
@@ -568,40 +572,42 @@ export const ThreeDMetricScene: React.FC<{ scene: TimelineScene }> = ({
                       transform: `translateX(${interpolate(cSpr, [0, 1], [26, 0])}px)`,
                     }}
                   >
+                    {cardTitle ? (
+                      <div
+                        style={{
+                          fontFamily: NOTEBOOK_THEME.fonts.mono,
+                          fontSize: 16,
+                          fontWeight: 700,
+                          color: "rgba(218, 226, 236, 0.86)",
+                          letterSpacing: "0.05em",
+                          marginBottom: 6,
+                        }}
+                      >
+                        {cardTitle}
+                      </div>
+                    ) : null}
                     <div
                       style={{
                         fontFamily: NOTEBOOK_THEME.fonts.mono,
-                        fontSize: 14,
-                        fontWeight: 700,
-                        color: "rgba(205, 215, 224, 0.76)",
-                        letterSpacing: "0.06em",
-                        marginBottom: 6,
-                      }}
-                    >
-                      {card.title}
-                    </div>
-                    <div
-                      style={{
-                        fontFamily: NOTEBOOK_THEME.fonts.mono,
-                        fontSize: 32,
+                        fontSize: 34,
                         fontWeight: 800,
                         color: accent,
                         lineHeight: 1.15,
-                        marginBottom: card.detail ? 6 : 0,
+                        marginBottom: cardDetail ? 8 : 0,
                       }}
                     >
                       {card.value}
                     </div>
-                    {card.detail ? (
+                    {cardDetail ? (
                       <div
                         style={{
                           fontFamily: NOTEBOOK_THEME.fonts.sans,
-                          fontSize: 16,
-                          color: "rgba(228, 234, 240, 0.80)",
-                          lineHeight: 1.4,
+                          fontSize: 17,
+                          color: "rgba(232, 238, 244, 0.86)",
+                          lineHeight: 1.42,
                         }}
                       >
-                        {card.detail}
+                        {cardDetail}
                       </div>
                     ) : null}
                   </div>

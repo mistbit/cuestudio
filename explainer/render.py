@@ -288,12 +288,40 @@ def _collect_props_media_digests(
     return media_digests
 
 
+_TRANSITION_FRAMES = 12
+_XFADE_MAP: dict[str, str] = {
+    "fade": "fade",
+    "slide": "slideleft",
+    "wipe": "wipeleft",
+    "flip": "smoothleft",
+}
+
+
+def _scene_has_incoming_transition(timeline: dict[str, Any], scene_index: int) -> bool:
+    scenes = timeline.get("scenes") or []
+    if scene_index <= 0 or scene_index >= len(scenes):
+        return False
+    tr = str(scenes[scene_index].get("transition") or "").strip().lower()
+    if tr not in _XFADE_MAP:
+        return False
+    prev_dur = int(scenes[scene_index - 1].get("duration_frames") or 0)
+    cur_dur = int(scenes[scene_index].get("duration_frames") or 0)
+    return prev_dur >= _TRANSITION_FRAMES and cur_dur >= _TRANSITION_FRAMES
+
+
+def _scene_outgoing_pad_frames(timeline: dict[str, Any], scene_index: int) -> int:
+    """Extra tail hold frames needed so FFmpeg xfade overlap stays frame-locked to audio."""
+    return _TRANSITION_FRAMES if _scene_has_incoming_transition(timeline, scene_index + 1) else 0
+
+
+def _remotion_concurrency() -> int:
+    # Cap Chromium worker tabs to 4 so long 1080p scenes never hit macOS memory/timeout pressure.
+    return min(4, max(2, (os.cpu_count() or 4) // 2))
+
+
 def _timeline_has_transitions(timeline: dict[str, Any]) -> bool:
     scenes = timeline.get("scenes") or []
-    return any(
-        str(sc.get("transition") or "").strip().lower() in ("fade", "slide", "wipe", "flip")
-        for sc in scenes[1:]
-    )
+    return any(_scene_has_incoming_transition(timeline, idx) for idx in range(1, len(scenes)))
 
 
 def build_scene_render_props(
@@ -301,6 +329,7 @@ def build_scene_render_props(
     scene_index: int,
     *,
     studio_dir: Path | None = None,
+    tail_pad_frames: int = 0,
 ) -> dict[str, Any]:
     """Build cache-invariant single-scene input props (`ExplainerSceneInputProps`).
 
@@ -313,7 +342,8 @@ def build_scene_render_props(
 
     scene = scenes[scene_index]
     s0 = int(scene["start_frame"])
-    dur = max(1, int(scene.get("duration_frames") or (int(scene["end_frame"]) - s0)))
+    base_dur = max(1, int(scene.get("duration_frames") or (int(scene["end_frame"]) - s0)))
+    dur = base_dur + max(0, int(tail_pad_frames))
 
     normalized_lines: list[dict[str, Any]] = []
     for line in scene.get("lines") or []:
@@ -357,6 +387,7 @@ def build_scene_render_props(
         "transition": scene.get("transition"),
         "mascot": scene.get("mascot"),
         "voice_rms": list(scene.get("voice_rms") or []),
+        "voice_viseme": list(scene.get("voice_viseme") or []),
         "props": scene_props,
         "start_frame": 0,
         "end_frame": dur,
@@ -386,10 +417,13 @@ def scene_cache_hash(
     *,
     studio_digest: str | None = None,
     studio_dir: Path | None = None,
+    tail_pad_frames: int = 0,
 ) -> str:
     """Compute a deterministic hash for one scene, invariant to sibling scene timings."""
     digest = studio_digest if studio_digest is not None else compute_studio_source_digest(studio_dir=studio_dir)
-    scene_props = build_scene_render_props(timeline, scene_index, studio_dir=studio_dir)
+    scene_props = build_scene_render_props(
+        timeline, scene_index, studio_dir=studio_dir, tail_pad_frames=tail_pad_frames
+    )
     props_map = (scene_props.get("scene") or {}).get("props", {})
     media_digests = _collect_props_media_digests(props_map, studio_dir=studio_dir)
     payload = {
@@ -462,6 +496,14 @@ def cover_cache_hash(
         ),
         {},
     )
+    host_props = next(
+        (
+            s.get("props")
+            for s in scenes
+            if s.get("component") == "TalkingHostScene" and isinstance(s.get("props"), dict)
+        ),
+        {},
+    )
     scene_summaries = [
         {
             "id": s.get("id"),
@@ -469,12 +511,17 @@ def cover_cache_hash(
             "chapter": s.get("chapter"),
             "title": s.get("title"),
             "subtitle": s.get("subtitle"),
+            "surface": s.get("surface"),
+            "mascot": s.get("mascot"),
         }
         for s in scenes
     ]
     payload = {
-        "version": "explainer-cover-v3",
+        "version": "explainer-cover-v4",
         "studio": digest,
+        "visual_style": timeline.get("visual_style"),
+        "studio_character": timeline.get("studio_character"),
+        "host_props": host_props,
         "series_title": timeline.get("series_title"),
         "episode_number": timeline.get("episode_number"),
         "title": timeline.get("title"),
@@ -532,6 +579,77 @@ def concat_scene_mp4s(scene_videos: list[Path], out_mp4: Path) -> None:
                 str(concat_list),
                 "-c",
                 "copy",
+                "-movflags",
+                "+faststart",
+                str(tmp_out),
+            ],
+            check=True,
+        )
+        tmp_out.replace(out_mp4)
+
+
+def concat_scene_mp4s_with_transitions(
+    scene_videos: list[Path],
+    timeline: dict[str, Any],
+    out_mp4: Path,
+) -> None:
+    """Stitch per-scene MP4 clips with frame-exact FFmpeg `xfade` smooth transitions.
+
+    Each scene `i` preceding an active transition was rendered with `+_TRANSITION_FRAMES`
+    extra tail hold frames, so overlapping by `_TRANSITION_FRAMES` keeps total duration
+    and every scene's start timestamp locked to the audio track with zero drift.
+    """
+    if not scene_videos:
+        raise ValueError("scene_videos must not be empty.")
+    if len(scene_videos) == 1 or not _timeline_has_transitions(timeline):
+        concat_scene_mp4s(scene_videos, out_mp4)
+        return
+
+    ff = resolve_ffmpeg()
+    fps = int(timeline.get("fps") or 30)
+    scenes = timeline.get("scenes") or []
+    trans_sec = _TRANSITION_FRAMES / float(fps)
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+
+    inputs: list[str] = []
+    for clip in scene_videos:
+        inputs.extend(["-i", str(clip.resolve())])
+
+    filters: list[str] = []
+    for idx in range(len(scene_videos)):
+        filters.append(f"[{idx}:v]fps={fps},settb=1/{fps * 1000},format=yuv420p[v{idx}]")
+
+    cur_label = "v0"
+    for idx in range(1, len(scene_videos)):
+        out_label = f"x{idx}" if idx < len(scene_videos) - 1 else "vout"
+        if _scene_has_incoming_transition(timeline, idx):
+            tr_key = str(scenes[idx].get("transition") or "fade").strip().lower()
+            xf_name = _XFADE_MAP.get(tr_key, "fade")
+            offset_sec = max(0.0, int(scenes[idx]["start_frame"]) / float(fps))
+            filters.append(
+                f"[{cur_label}][v{idx}]xfade=transition={xf_name}:duration={trans_sec:.6f}:offset={offset_sec:.6f}[{out_label}]"
+            )
+        else:
+            filters.append(f"[{cur_label}][v{idx}]concat=n=2:v=1:a=0[{out_label}]")
+        cur_label = out_label
+
+    v_args = video_encoder_args(ff)
+    with tempfile.TemporaryDirectory(dir=out_mp4.parent) as tmp:
+        tmp_out = Path(tmp) / "xfade_concat.mp4"
+        subprocess.run(
+            [
+                ff,
+                "-hide_banner",
+                "-v",
+                "warning",
+                "-y",
+                *inputs,
+                "-filter_complex",
+                ";".join(filters),
+                "-map",
+                f"[{cur_label}]",
+                *v_args,
+                "-an",
                 "-movflags",
                 "+faststart",
                 str(tmp_out),
@@ -766,10 +884,14 @@ def _render_single_scene_mp4(
     dest_mp4: Path,
     *,
     studio_dir: Path | None = None,
+    tail_pad_frames: int = 0,
     log_fn: Callable[[str], None] | None = None,
 ) -> None:
-    scene_props = build_scene_render_props(timeline, scene_index, studio_dir=studio_dir)
+    scene_props = build_scene_render_props(
+        timeline, scene_index, studio_dir=studio_dir, tail_pad_frames=tail_pad_frames
+    )
     dest_mp4.parent.mkdir(parents=True, exist_ok=True)
+    concurrency = _remotion_concurrency()
     with tempfile.TemporaryDirectory(dir=dest_mp4.parent) as tmp:
         tmp_dir = Path(tmp)
         props_file = tmp_dir / "scene_props.json"
@@ -784,6 +906,8 @@ def _render_single_scene_mp4(
                 "ExplainerScene",
                 str(tmp_mp4),
                 f"--props={props_file}",
+                f"--concurrency={concurrency}",
+                "--timeout=90000",
                 "--pixel-format=yuv420p",
                 "--codec=h264",
                 "--overwrite",
@@ -941,79 +1065,63 @@ def render_episode_incremental(
             "chapters_text": format_bilibili_chapters(timeline),
         }
 
-    # Full episode build: use TransitionSeries full pass when transitions are active,
-    # otherwise keep ultra-fast per-scene incremental concat caching.
+    # Full episode incremental build: ALWAYS render per-scene clips with cache so long videos
+    # never OOM Chromium or lose progress, then apply frame-exact FFmpeg xfade transitions!
+    has_transitions = _timeline_has_transitions(timeline)
+    scene_mp4s: list[Path] = []
     cache_hits: list[str] = []
     rendered_scenes: list[str] = []
     active_cache_names: set[str] = set()
     total = len(scenes)
     raw_video = target_dir / "video_raw.mp4"
 
-    if _timeline_has_transitions(timeline):
-        f_hash = full_episode_cache_hash(
-            timeline, studio_digest=studio_digest, studio_dir=studio_dir
+    for idx, scene in enumerate(scenes):
+        sid = str(scene["id"])
+        pad_f = _scene_outgoing_pad_frames(timeline, idx) if has_transitions else 0
+        s_hash = scene_cache_hash(
+            timeline,
+            idx,
+            studio_digest=studio_digest,
+            studio_dir=studio_dir,
+            tail_pad_frames=pad_f,
         )
-        cached_full = cache_dir / f"full_{f_hash}.mp4"
-        active_cache_names.add(cached_full.name)
-        hit = not force and cached_full.is_file() and cached_full.stat().st_size > 1024
+        cached_clip = cache_dir / f"{sid}_{s_hash}.mp4"
+        active_cache_names.add(cached_clip.name)
+
+        hit = not force and cached_clip.is_file() and cached_clip.stat().st_size > 1024
         if on_progress:
             on_progress(
                 {
                     "stage": "render_scenes",
-                    "scene_id": "ExplainerVideo",
-                    "current": total if hit else 1,
+                    "scene_id": sid,
+                    "current": idx + 1,
                     "total": total,
                     "cached": hit,
                 }
             )
         if hit:
-            cache_hits = [str(s["id"]) for s in scenes]
-            _emit_log(
-                f"  [Cache HIT] 整片转场缓存命中（{total} 幕 TransitionSeries）<- {cached_full.name}",
-                on_log,
-            )
+            cache_hits.append(sid)
+            _emit_log(f"  [Cache HIT] {sid} ({idx + 1}/{total}) <- {cached_clip.name}", on_log)
         else:
-            rendered_scenes = [str(s["id"]) for s in scenes]
-            _emit_log(
-                f"  [Render] 检测到动态转场，渲染整片 ExplainerVideo（{total} 幕 TransitionSeries）...",
-                on_log,
+            _emit_log(f"  [Render] {sid} ({idx + 1}/{total})...", on_log)
+            _render_single_scene_mp4(
+                timeline,
+                idx,
+                cached_clip,
+                studio_dir=studio_dir,
+                tail_pad_frames=pad_f,
+                log_fn=on_log,
             )
-            _render_full_episode_mp4(
-                timeline, cached_full, studio_dir=studio_dir, log_fn=on_log
-            )
-        shutil.copy2(cached_full, raw_video)
+            rendered_scenes.append(sid)
+        scene_mp4s.append(cached_clip)
+
+    if has_transitions:
+        _emit_log(
+            f"  [XFade] 平滑转场拼接 {len(scene_mp4s)} 段分镜（命中缓存 {len(cache_hits)}/{total}）...",
+            on_log,
+        )
+        concat_scene_mp4s_with_transitions(scene_mp4s, timeline, raw_video)
     else:
-        scene_mp4s: list[Path] = []
-        for idx, scene in enumerate(scenes):
-            sid = str(scene["id"])
-            s_hash = scene_cache_hash(
-                timeline, idx, studio_digest=studio_digest, studio_dir=studio_dir
-            )
-            cached_clip = cache_dir / f"{sid}_{s_hash}.mp4"
-            active_cache_names.add(cached_clip.name)
-
-            hit = not force and cached_clip.is_file() and cached_clip.stat().st_size > 1024
-            if on_progress:
-                on_progress(
-                    {
-                        "stage": "render_scenes",
-                        "scene_id": sid,
-                        "current": idx + 1,
-                        "total": total,
-                        "cached": hit,
-                    }
-                )
-            if hit:
-                cache_hits.append(sid)
-                _emit_log(f"  [Cache HIT] {sid} ({idx + 1}/{total}) <- {cached_clip.name}", on_log)
-            else:
-                _emit_log(f"  [Render] {sid} ({idx + 1}/{total})...", on_log)
-                _render_single_scene_mp4(
-                    timeline, idx, cached_clip, studio_dir=studio_dir, log_fn=on_log
-                )
-                rendered_scenes.append(sid)
-            scene_mp4s.append(cached_clip)
-
         _emit_log(
             f"  [Concat] 无损拼接 {len(scene_mp4s)} 段分镜（命中缓存 {len(cache_hits)}/{total}）...",
             on_log,

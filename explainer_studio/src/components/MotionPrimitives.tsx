@@ -305,6 +305,7 @@ export const TypewriterText: React.FC<{
   charsPerFrame?: number;
   showCursor?: boolean;
   cursorColor?: string;
+  keepCursorAfterDone?: boolean;
   style?: React.CSSProperties;
 }> = ({
   text,
@@ -312,30 +313,51 @@ export const TypewriterText: React.FC<{
   charsPerFrame = 0.75,
   showCursor = true,
   cursorColor = "#E8B959",
+  keepCursorAfterDone = false,
   style,
 }) => {
   const frame = useCurrentFrame();
   const elapsed = Math.max(0, frame - startFrame);
   const chars = Array.from(text);
   const visibleCount = Math.min(chars.length, Math.floor(elapsed * charsPerFrame));
+  const doneFrame = startFrame + Math.ceil(chars.length / Math.max(0.05, charsPerFrame));
   const done = visibleCount >= chars.length;
-  const cursorVisible = showCursor && (!done || Math.floor(frame / 14) % 2 === 0);
+  const framesSinceDone = Math.max(0, frame - doneFrame);
+
+  // Stop blinking calmly after ~1.2s (36 frames) once finished so editorial cards stay clean,
+  // unless caller explicitly asks to keep blinking (e.g., terminal prompt).
+  const cursorActive =
+    showCursor && (!done || keepCursorAfterDone || framesSinceDone < 36);
+  const cursorOpacity =
+    cursorActive && (!done || Math.floor(framesSinceDone / 12) % 2 === 0) ? 1 : 0;
 
   return (
     <span style={style}>
       {chars.slice(0, visibleCount).join("")}
-      {cursorVisible ? (
+      {showCursor ? (
         <span
           style={{
             display: "inline-block",
-            width: "0.48em",
-            height: "0.95em",
-            backgroundColor: cursorColor,
-            marginLeft: "0.14em",
-            verticalAlign: "-0.1em",
-            borderRadius: 2,
+            position: "relative",
+            width: 0,
+            height: "0.9em",
+            verticalAlign: "-0.08em",
+            pointerEvents: "none",
           }}
-        />
+        >
+          <span
+            style={{
+              position: "absolute",
+              left: "0.12em",
+              top: 0,
+              width: "0.38em",
+              height: "0.9em",
+              backgroundColor: cursorColor,
+              borderRadius: 2,
+              opacity: cursorOpacity,
+            }}
+          />
+        </span>
       ) : null}
     </span>
   );

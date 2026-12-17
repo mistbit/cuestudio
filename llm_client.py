@@ -146,9 +146,14 @@ def _openai_create_with_fallback(client: Any, kwargs: dict[str, Any]) -> Any:
                 req.pop("reasoning_effort", None)
                 continue
             if "extra_body" in req and any(
-                k in err_low for k in ("thinking", "extra", "unknown", "unrecognized")
+                k in err_low for k in ("thinking", "enable_thinking", "extra", "unknown", "unrecognized")
             ):
-                req.pop("extra_body", None)
+                eb = req.get("extra_body")
+                if isinstance(eb, dict) and len(eb) > 1 and "thinking" in eb and "enable_thinking" in eb:
+                    # Fallback step: try enable_thinking alone first if combined payload is rejected
+                    req["extra_body"] = {"enable_thinking": eb["enable_thinking"]}
+                else:
+                    req.pop("extra_body", None)
                 continue
             if "max_tokens" in req and "max_completion_tokens" in err_low:
                 req["max_completion_tokens"] = req.pop("max_tokens")
@@ -177,6 +182,26 @@ def _extract_openai_reply_meta(reply: Any) -> tuple[str, str, bool]:
     return content, finish_reason, has_reasoning
 
 
+def _looks_like_truncated_json(text: str, finish_reason: str) -> bool:
+    """Return True if a JSON-mode reply was cut off mid-output due to token limit."""
+    if finish_reason != "length":
+        return False
+    stripped = (text or "").strip()
+    if not stripped:
+        return True
+    # Quick structural check: valid complete JSON object must end with '}' (or fenced '```') and parse cleanly
+    try:
+        candidate = stripped
+        if candidate.startswith("```"):
+            lines = candidate.splitlines()
+            if len(lines) >= 2 and lines[-1].strip() == "```":
+                candidate = "\n".join(lines[1:-1]).strip()
+        json.loads(candidate)
+        return False
+    except Exception:
+        return True
+
+
 def _openai_complete_with_recovery(
     client: Any,
     kwargs: dict[str, Any],
@@ -185,26 +210,37 @@ def _openai_complete_with_recovery(
     max_tokens: int,
     model: str,
 ) -> str:
-    """Execute OpenAI-compatible completion and recover if thinking exhausts max_tokens."""
+    """Execute OpenAI-compatible completion and recover if thinking/length truncates JSON."""
     reply, effective_req = _openai_create_with_fallback(client, kwargs)
     content, finish_reason, has_reasoning = _extract_openai_reply_meta(reply)
-    if content.strip():
+    is_json_mode = isinstance(kwargs.get("response_format"), dict)
+    truncated = (
+        _looks_like_truncated_json(content, finish_reason)
+        if is_json_mode
+        else (not content.strip() and finish_reason == "length")
+    )
+    if content.strip() and not truncated:
         return content
 
     if finish_reason != "length" and not has_reasoning:
         return content
 
-    # Recovery 1: when reasoning_effort is off, explicitly disable thinking if not yet tried.
-    if effort == "off":
-        tried_thinking_body = isinstance(kwargs.get("extra_body"), dict) and "thinking" in kwargs["extra_body"]
-        tried_reasoning_none = kwargs.get("reasoning_effort") == "none"
+    # Recovery 1: when reasoning_effort is off (or hidden thinking ate tokens), explicitly disable thinking
+    # across all major OpenAI-compatible gateway conventions (vLLM/SGLang/OpenKodo/DeepSeek/OpenAI).
+    if effort == "off" or has_reasoning:
+        cur_eb = effective_req.get("extra_body") if isinstance(effective_req.get("extra_body"), dict) else {}
         disable_candidates: list[dict[str, Any]] = []
-        if not tried_thinking_body:
+        if "enable_thinking" not in cur_eb:
+            c0 = dict(effective_req)
+            c0.pop("reasoning_effort", None)
+            c0["extra_body"] = {"enable_thinking": False}
+            disable_candidates.append(c0)
+        if "thinking" not in cur_eb:
             c1 = dict(effective_req)
             c1.pop("reasoning_effort", None)
             c1["extra_body"] = {"thinking": {"type": "disabled"}}
             disable_candidates.append(c1)
-        if not tried_reasoning_none:
+        if effective_req.get("reasoning_effort") != "none":
             c2 = dict(effective_req)
             c2.pop("extra_body", None)
             c2["reasoning_effort"] = "none"
@@ -215,27 +251,47 @@ def _openai_complete_with_recovery(
                 reply2 = client.chat.completions.create(**cand)
             except BadRequestError:
                 continue
-            content, finish_reason, has_reasoning = _extract_openai_reply_meta(reply2)
-            if content.strip():
-                return content
+            content2, finish2, has_r2 = _extract_openai_reply_meta(reply2)
+            trunc2 = (
+                _looks_like_truncated_json(content2, finish2)
+                if is_json_mode
+                else (not content2.strip() and finish2 == "length")
+            )
+            if content2.strip() and not trunc2:
+                return content2
+            # Prefer a non-reasoning or longer reply if still truncated
+            if (not has_r2 and has_reasoning) or len(content2) > len(content):
+                content, finish_reason, has_reasoning = content2, finish2, has_r2
+                effective_req = cand
 
-    # Recovery 2: expand token budget once so thinking + JSON output both fit.
+    # Recovery 2: expand token budget once so thinking + full JSON output both fit.
     limit_key = "max_completion_tokens" if "max_completion_tokens" in effective_req else "max_tokens"
     cur_limit = int(effective_req.get(limit_key) or max_tokens)
-    boosted = min(16384, max(cur_limit * 2, cur_limit + 4096))
+    boosted = min(32768, max(cur_limit * 2, cur_limit + 6144))
     if boosted > cur_limit and finish_reason == "length":
         boost_req = dict(effective_req)
         boost_req[limit_key] = boosted
         reply3, effective_req = _openai_create_with_fallback(client, boost_req)
-        content, finish_reason, has_reasoning = _extract_openai_reply_meta(reply3)
-        if content.strip():
-            return content
+        content3, finish3, has_r3 = _extract_openai_reply_meta(reply3)
+        trunc3 = (
+            _looks_like_truncated_json(content3, finish3)
+            if is_json_mode
+            else (not content3.strip() and finish3 == "length")
+        )
+        if content3.strip() and not trunc3:
+            return content3
+        content, finish_reason, has_reasoning = content3, finish3, has_r3
         cur_limit = int(effective_req.get(limit_key) or boosted)
 
     if finish_reason == "length":
+        if not content.strip():
+            raise LLMError(
+                f"模型「{model}」思考链耗尽了输出上限（max_tokens={cur_limit}），未输出正文 JSON；"
+                "请在「设置与环境 → 模型与语音」调大单次输出上限或关闭推理深度后重试。"
+            )
         raise LLMError(
-            f"模型「{model}」思考链耗尽了输出上限（max_tokens={cur_limit}），未输出正文 JSON；"
-            "请在「设置与环境 → 模型与语音」调大单次输出上限或关闭推理深度后重试。"
+            f"模型「{model}」输出在达到上限（max_tokens={cur_limit}）时被截断（JSON 未闭合）；"
+            "请在「设置与环境 → 模型与语音」调大单次输出上限（建议 8192~16384）或缩短目标时长后重试。"
         )
     return content
 
@@ -441,16 +497,22 @@ def complete_json(
     if provider == "openai":
         cls = openai_cls or OpenAI
         req_key = api_key or "ollama"
+        eff_max_tokens = max(int(max_tokens), int(cfg.get("max_tokens") or 0))
         kwargs: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "response_format": {"type": "json_object"},
-            "max_tokens": max_tokens,
+            "max_tokens": eff_max_tokens,
         }
         if effort in ("low", "medium", "high"):
             kwargs["reasoning_effort"] = effort
         elif effort == "off" and _prefers_explicit_thinking_disabled(model):
-            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+            # Send both DeepSeek-native and vLLM/OpenKodo/Qwen3 thinking-disable flags;
+            # `_openai_create_with_fallback` degrades gracefully if a strict gateway rejects either.
+            kwargs["extra_body"] = {
+                "thinking": {"type": "disabled"},
+                "enable_thinking": False,
+            }
         with cls(
             api_key=req_key,
             base_url=base_url,
@@ -461,7 +523,7 @@ def complete_json(
                 client,
                 kwargs,
                 effort=effort,
-                max_tokens=max_tokens,
+                max_tokens=eff_max_tokens,
                 model=model,
             )
         return content, model
@@ -685,7 +747,10 @@ def complete_vision_json(
         if effort in ("low", "medium", "high"):
             kwargs["reasoning_effort"] = effort
         elif effort == "off" and _prefers_explicit_thinking_disabled(model):
-            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+            kwargs["extra_body"] = {
+                "thinking": {"type": "disabled"},
+                "enable_thinking": False,
+            }
         with cls(
             api_key=req_key,
             base_url=base_url,

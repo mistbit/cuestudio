@@ -52,8 +52,31 @@ export const EXPLAINER_STAGE_SHORT: Record<string, string> = {
   failed: "失败",
 };
 
+export const EXPLAINER_POST_SCRIPT_STAGES = new Set<string>([
+  "check",
+  "tts",
+  "align",
+  "mix",
+  "render_scenes",
+  "render_scene_preview",
+  "remotion_bundle",
+  "remotion_render",
+  "mux_audio",
+  "verify_frames",
+  "cover",
+  "done",
+]);
+
 export function isExplainerJobLive(job?: ExplainerJob | null): boolean {
   return Boolean(job && (job.state === "running" || job.state === "queued"));
+}
+
+export function isExplainerScriptReady(job?: ExplainerJob | null): boolean {
+  if (!job) return false;
+  if (typeof job.script_ready === "boolean") return job.script_ready;
+  if (job.kind !== "ai_generate") return true;
+  const stage = job.progress?.stage || "";
+  return EXPLAINER_POST_SCRIPT_STAGES.has(stage);
 }
 
 export function extractEpisodeNumber(
@@ -122,10 +145,12 @@ export function getExplainerJobPercent(job: ExplainerJob): number | null {
   }
 
   if (job.kind === "ai_generate" && job.auto_build === false) {
+    if (stage === "media_enrich") return 20;
     if (stage === "github_ingest") return 35;
     if (stage === "queued" || stage === "starting" || stage === "ai_plan" || stage === "llm") {
       return null;
     }
+    if (stage === "media_cast") return 72;
     return 92;
   }
 
@@ -135,12 +160,15 @@ export function getExplainerJobPercent(job: ExplainerJob): number | null {
       case "starting":
         return 5;
       case "github_ingest":
+      case "media_enrich":
         return 8;
       case "ai_plan":
       case "llm":
         return 14;
+      case "media_cast":
+        return 20;
       case "check":
-        return 22;
+        return 24;
       case "tts":
         return 34;
       case "align":
