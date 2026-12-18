@@ -787,6 +787,40 @@ class ExplainerBilibiliTests(unittest.TestCase):
             v_after = explainer_render_version(mp4)
             self.assertNotEqual(v_before, v_after)
 
+            # Transient TLS connect failure on explainer upload retries with backoff and succeeds.
+            class _FailOnceTlsProc:
+                def __init__(self):
+                    self.stdout = iter(["client error (Connect)\n", "tls handshake eof\n"])
+
+                def wait(self):
+                    return 1
+
+            retry_sleeps: list[float] = []
+            retry_logs: list[str] = []
+            with (
+                mock.patch(
+                    "explainer.bilibili.subprocess.Popen",
+                    side_effect=[_FailOnceTlsProc(), _FakeProc()],
+                ) as mock_exp_popen,
+                mock.patch("bilibili_publish.time.sleep", side_effect=retry_sleeps.append),
+                mock.patch(
+                    "bilibili_publish.probe_upload_flags",
+                    return_value={"--tid", "--title", "--desc", "--cover", "--tag", "--is-only-self", "--copyright", "--no-reprint", "--submit", "--limit"},
+                ),
+            ):
+                res_retry = publish_explainer_to_bilibili(
+                    script,
+                    ep_out,
+                    out_dir,
+                    binary=fake_bin,
+                    cookies_path=fake_cookies,
+                    on_log=retry_logs.append,
+                )
+            self.assertEqual(res_retry["bvid"], "BV1ok4y1c7EX")
+            self.assertEqual(mock_exp_popen.call_count, 2)
+            self.assertEqual(retry_sleeps, [2.0])
+            self.assertTrue(any("自动重试" in line for line in retry_logs))
+
     def test_explainer_bilibili_web_routes(self) -> None:
         from fastapi.testclient import TestClient
 

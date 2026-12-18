@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 import zipfile
+from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import datetime
 from functools import lru_cache
@@ -46,6 +47,10 @@ def is_biliup_installing() -> bool:
 # Bilibili requires at least 4 hours lead time and at most 15 days for scheduled publish.
 MIN_SCHEDULE_LEAD_SECONDS = 4 * 3600 + 60
 MAX_SCHEDULE_LEAD_SECONDS = 15 * 24 * 3600
+
+# Automatic exponential backoff retries for transient TCP/TLS connect failures in `biliup`.
+TRANSIENT_UPLOAD_MAX_RETRIES = 3
+TRANSIENT_UPLOAD_RETRY_BASE_DELAY_SEC = 2.0
 
 DEFAULT_CHANNEL_TID: dict[str, int] = {
     "ai": 231,
@@ -1516,6 +1521,61 @@ def build_biliup_command(
     return cmd
 
 
+_TRANSIENT_CONNECT_PATTERNS: tuple[str, ...] = (
+    "tls handshake eof",
+    "tls handshake",
+    "client error (connect)",
+    "tcp connect error",
+    "error trying to connect",
+    "connection refused",
+    "connection reset",
+    "connection aborted",
+    "broken pipe",
+    "unexpected eof",
+    "connection closed before message completed",
+    "failed to lookup address",
+    "dns error",
+    "connect timeout",
+    "timed out connecting",
+    "proxy connect",
+)
+
+_NON_TRANSIENT_CERT_PATTERNS: tuple[str, ...] = (
+    "invalid certificate",
+    "invalid peer certificate",
+    "certificate verify failed",
+    "unknown issuer",
+)
+
+
+def is_transient_connect_error(output: str) -> bool:
+    """Return True when `biliup` failed with a retryable transient TCP/TLS/DNS connect error."""
+    clean = strip_ansi(output)
+    if not clean:
+        return False
+    # Never retry if a submission ID was already returned.
+    parsed = parse_upload_output(clean)
+    if parsed["bvid"] or parsed["aid"]:
+        return False
+    lower = clean.lower()
+    # Never retry explicit Bilibili rate-limit, auth, captcha, or TLS cert validation failures.
+    if (
+        "137022" in clean
+        or "投稿过于频繁" in clean
+        or ("601" in clean and ("过快" in clean or "code" in lower))
+        or "-101" in clean
+        or "未登录" in clean
+        or "验证码" in clean
+        or "captcha" in lower
+        or "geetest" in lower
+        or "风控" in clean
+    ):
+        return False
+    if any(pat in lower for pat in _NON_TRANSIENT_CERT_PATTERNS):
+        return False
+    return any(pat in lower for pat in _TRANSIENT_CONNECT_PATTERNS)
+
+
 def diagnose_upload_error(output: str) -> str:
     clean = strip_ansi(output)
     lower = clean.lower()
@@ -1523,17 +1583,19 @@ def diagnose_upload_error(output: str) -> str:
         return "触发 B 站频控（137022：投稿过于频繁），请稍后再试。"
     if "601" in clean and ("过快" in clean or "code" in lower):
         return "触发 B 站上传频控（601），请稍作休息后重试。"
+    if "-101" in clean or "未登录" in clean:
+        return "B 站登录态已失效或 Cookie 无效，请运行 ./studio bilibili login 重新扫码登录。"
+    if "验证码" in clean or "captcha" in lower or "geetest" in lower or "风控" in clean:
+        return "触发 B 站安全验证/滑块风控，请先在网页端登录 B 站完成验证或重新登录后重试。"
+    if is_transient_connect_error(clean):
+        return "连接 B 站服务器失败（网络或代理 TLS 握手中断），请检查网络或系统代理后重试。"
     if (
-        "-101" in clean
-        or "未登录" in clean
-        or "cookies" in lower
+        "cookies" in lower
         or "cookie" in lower
         or "sessdata" in lower
         or "renew" in lower
     ):
         return "B 站登录态已失效或 Cookie 无效，请运行 ./studio bilibili login 重新扫码登录。"
-    if "验证码" in clean or "captcha" in lower or "geetest" in lower or "风控" in clean:
-        return "触发 B 站安全验证/滑块风控，请先在网页端登录 B 站完成验证或重新登录后重试。"
     if "dtime" in lower or "4小时" in clean or "定时" in clean:
         return "定时发布时间不符合 B 站要求（需晚于当前至少 4 小时，不超过 15 天）。"
     if "tid" in lower or "分区" in clean:
@@ -1541,6 +1603,79 @@ def diagnose_upload_error(output: str) -> str:
     if "title" in lower and ("长" in clean or "invalid" in lower or "标题" in clean):
         return "视频标题不符合平台规范或超过 80 字限制。"
     return "biliup 投稿失败，请检查工作日志或网络状态后重试。"
+
+
+def format_upload_error(output_lines: list[str], *, retries_done: int = 0) -> str:
+    from pipeline_tasks import sanitize_text
+
+    combined = "\n".join(output_lines)
+    reason = diagnose_upload_error(combined)
+    if retries_done > 0:
+        suffix = f"（已自动重试 {retries_done} 次仍失败）"
+        reason = f"{reason[:-1]}{suffix}。" if reason.endswith("。") else f"{reason}{suffix}"
+    tail = sanitize_text("\n".join(output_lines[-6:]), max_len=400)
+    return f"{reason}\n{tail}" if tail else reason
+
+
+def run_biliup_upload(
+    cmd: list[str],
+    *,
+    on_line: Callable[[str], None] | None = None,
+    on_retry: Callable[[int, int, float, str], None] | None = None,
+    max_retries: int = TRANSIENT_UPLOAD_MAX_RETRIES,
+    base_delay_sec: float = TRANSIENT_UPLOAD_RETRY_BASE_DELAY_SEC,
+    popen_fn: Callable[..., Any] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+) -> tuple[int, list[str], int]:
+    """Run `biliup upload` with exponential backoff retry on transient connect/TLS errors.
+
+    Returns `(returncode, last_attempt_output_lines, retries_done)`.
+    """
+    from pipeline_tasks import sanitize_text
+
+    eff_popen = popen_fn or subprocess.Popen
+    eff_sleep = sleep_fn or time.sleep
+    eff_max_retries = max(0, int(max_retries))
+    eff_base_delay = max(0.0, float(base_delay_sec))
+
+    last_lines: list[str] = []
+    returncode = 1
+    retries_done = 0
+
+    for attempt in range(eff_max_retries + 1):
+        attempt_lines: list[str] = []
+        proc = eff_popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+        )
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            clean_line = strip_ansi(raw_line).rstrip()
+            if not clean_line:
+                continue
+            safe_line = sanitize_text(clean_line, max_len=500)
+            attempt_lines.append(safe_line)
+            if on_line is not None:
+                on_line(safe_line)
+        returncode = proc.wait()
+        last_lines = attempt_lines
+        if returncode == 0:
+            return 0, last_lines, retries_done
+        combined = "\n".join(attempt_lines)
+        if attempt < eff_max_retries and is_transient_connect_error(combined):
+            retries_done = attempt + 1
+            delay = eff_base_delay * (2**attempt)
+            if on_retry is not None:
+                on_retry(retries_done, eff_max_retries, delay, combined)
+            if delay > 0:
+                eff_sleep(delay)
+            continue
+        break
+
+    return returncode, last_lines, retries_done
 
 
 def parse_upload_output(output: str) -> dict[str, str]:
@@ -1557,19 +1692,37 @@ def parse_upload_output(output: str) -> dict[str, str]:
     return {"bvid": bvid, "aid": aid, "url": url}
 
 
-def _add_to_season(binary: Path, cookies_path: Path, section_id: int, vid: str) -> tuple[bool, str]:
+def _add_to_season(
+    binary: Path,
+    cookies_path: Path,
+    section_id: int,
+    vid: str,
+    *,
+    max_retries: int = 2,
+    base_delay_sec: float = TRANSIENT_UPLOAD_RETRY_BASE_DELAY_SEC,
+) -> tuple[bool, str]:
     from pipeline_tasks import sanitize_text
 
-    proc = subprocess.run(
-        [str(binary), "-u", str(cookies_path), "season", "add", "--vid", vid, str(section_id)],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    if proc.returncode == 0:
-        return True, ""
-    raw = strip_ansi("\n".join(part for part in (proc.stdout, proc.stderr) if part)).strip()
+    eff_max_retries = max(0, int(max_retries))
+    eff_base_delay = max(0.0, float(base_delay_sec))
+    raw = ""
+    for attempt in range(eff_max_retries + 1):
+        proc = subprocess.run(
+            [str(binary), "-u", str(cookies_path), "season", "add", "--vid", vid, str(section_id)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return True, ""
+        raw = strip_ansi("\n".join(part for part in (proc.stdout, proc.stderr) if part)).strip()
+        if attempt < eff_max_retries and is_transient_connect_error(raw):
+            delay = eff_base_delay * (2**attempt)
+            if delay > 0:
+                time.sleep(delay)
+            continue
+        break
     return False, sanitize_text(raw, max_len=240) or "加入合集小节失败"
 
 
@@ -1584,7 +1737,6 @@ def publish_to_bilibili(
     use_job_progress: bool = False,
 ) -> dict[str, Any]:
     import job_progress
-    from pipeline_tasks import sanitize_text
 
     parsed_req = (
         req
@@ -1625,37 +1777,44 @@ def publish_to_bilibili(
             "command": cmd,
         }
 
-    output_lines: list[str] = []
     with stage_ctx("upload"):
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            errors="replace",
-        )
-        assert proc.stdout is not None
         last_pct = -1
-        for raw_line in proc.stdout:
-            clean_line = strip_ansi(raw_line).rstrip()
-            if clean_line:
-                safe_line = sanitize_text(clean_line, max_len=500)
-                output_lines.append(safe_line)
-                print(safe_line, flush=True)
-                if use_job_progress:
-                    pct_match = re.search(r"(\d{1,3})%", safe_line)
-                    if pct_match:
-                        pct = min(100, int(pct_match.group(1)))
-                        if pct >= last_pct + 10 or pct == 100:
-                            last_pct = pct
-                            job_progress.report("upload", note=f"上传进度 {pct}%")
-        returncode = proc.wait()
+
+        def _handle_line(safe_line: str) -> None:
+            nonlocal last_pct
+            print(safe_line, flush=True)
+            if use_job_progress:
+                pct_match = re.search(r"(\d{1,3})%", safe_line)
+                if pct_match:
+                    pct = min(100, int(pct_match.group(1)))
+                    if pct >= last_pct + 10 or pct == 100:
+                        last_pct = pct
+                        job_progress.report("upload", note=f"上传进度 {pct}%")
+
+        def _handle_retry(retry_num: int, total_retries: int, delay: float, _out: str) -> None:
+            nonlocal last_pct
+            last_pct = -1
+            delay_label = f"{delay:.0f}s" if delay >= 1 and float(delay).is_integer() else f"{delay:.1f}s"
+            msg = f"[biliup] 检测到瞬时网络/TLS 建连错误，{delay_label} 后自动重试（第 {retry_num}/{total_retries} 次）..."
+            print(msg, flush=True)
+            if use_job_progress:
+                job_progress.report(
+                    "upload",
+                    note=f"网络/TLS 建连中断，{delay_label} 后重试 ({retry_num}/{total_retries})",
+                )
+
+        returncode, output_lines, retries_done = run_biliup_upload(
+            cmd,
+            on_line=_handle_line,
+            on_retry=_handle_retry,
+            popen_fn=subprocess.Popen,
+            sleep_fn=time.sleep,
+        )
         combined = "\n".join(output_lines)
         if returncode != 0:
-            reason = diagnose_upload_error(combined)
-            tail = sanitize_text("\n".join(output_lines[-6:]), max_len=400)
-            detail = f"{reason}\n{tail}" if tail else reason
-            raise BilibiliPublishError(detail)
+            raise BilibiliPublishError(
+                format_upload_error(output_lines, retries_done=retries_done)
+            )
 
     with stage_ctx("finalize"):
         parsed_ids = parse_upload_output(combined)

@@ -27,6 +27,7 @@ from bilibili_publish import (
     diagnose_upload_error,
     inspect_cookies,
     install_biliup,
+    is_transient_connect_error,
     list_biliup_seasons_structured,
     load_bilibili_config,
     load_publish_history,
@@ -325,6 +326,96 @@ class BilibiliPublishTests(unittest.TestCase):
         self.assertIn("601", diagnose_upload_error("code: 601 您上传视频过快"))
         self.assertIn("登录", diagnose_upload_error("code: -101 账号未登录"))
         self.assertIn("验证", diagnose_upload_error("geetest captcha required"))
+        tls_err = (
+            "Error: Unknown Error\n"
+            "├─▶ error sending request\n"
+            "├─▶ client error (Connect)\n"
+            "╰─▶ tls handshake eof\n"
+            "    ╰╴at crates/biliup-cli/src/uploader.rs:454:18"
+        )
+        self.assertTrue(is_transient_connect_error(tls_err))
+        self.assertIn("TLS", diagnose_upload_error(tls_err))
+        # Even if a log line mentions cookies before hitting tls handshake eof, diagnose as TLS/network.
+        self.assertIn("TLS", diagnose_upload_error("通过cookie登录\nclient error (Connect)\ntls handshake eof"))
+        # Non-transient / already-submitted outputs must NOT be treated as retryable connect errors.
+        self.assertFalse(is_transient_connect_error("Error code: 137022 投稿过于频繁"))
+        self.assertFalse(is_transient_connect_error("code: -101 账号未登录\ntls handshake eof"))
+        self.assertFalse(is_transient_connect_error("tls handshake: invalid peer certificate"))
+        self.assertFalse(
+            is_transient_connect_error('{"bvid": "BV1xx411c7mD"}\ntls handshake eof')
+        )
+
+    def test_publish_to_bilibili_retries_transient_tls_connect_errors_with_backoff(self):
+        tls_lines = [
+            "Error: Unknown Error\n",
+            "├─▶ client error (Connect)\n",
+            "╰─▶ tls handshake eof\n",
+        ]
+        # Fail twice with transient TLS EOF, succeed on 3rd attempt (2s + 4s backoff).
+        procs = [
+            _DummyProc(tls_lines, returncode=1),
+            _DummyProc(["tcp connect error: connection reset by peer\n"], returncode=1),
+            _DummyProc(['100% done\n', '{"aid": 445566, "bvid": "BV1rt4y1c7OK"}\n'], returncode=0),
+        ]
+        sleeps: list[float] = []
+        with (
+            patch("bilibili_publish.probe_upload_flags", return_value={"--submit", "--tid", "--title", "--desc", "--tag", "--copyright", "--cover", "--is-only-self", "--no-reprint"}),
+            patch("subprocess.Popen", side_effect=procs) as mock_popen,
+            patch("bilibili_publish.time.sleep", side_effect=sleeps.append),
+        ):
+            res = publish_to_bilibili(
+                self.folder,
+                self.root,
+                channel="ai",
+                cookies_path=self.cookies_path,
+                binary=self.fake_bin,
+            )
+        self.assertEqual(res["bvid"], "BV1rt4y1c7OK")
+        self.assertEqual(mock_popen.call_count, 3)
+        self.assertEqual(sleeps, [2.0, 4.0])
+
+        # Exhaust all 3 retries (4 total attempts) -> raises clear error mentioning retry count.
+        sleeps.clear()
+        exhausted_procs = [_DummyProc(tls_lines, returncode=1) for _ in range(4)]
+        with (
+            patch("bilibili_publish.probe_upload_flags", return_value={"--submit", "--tid", "--title", "--desc", "--tag", "--copyright", "--cover", "--is-only-self", "--no-reprint"}),
+            patch("subprocess.Popen", side_effect=exhausted_procs) as mock_popen2,
+            patch("bilibili_publish.time.sleep", side_effect=sleeps.append),
+            self.assertRaises(BilibiliPublishError) as ctx,
+        ):
+            publish_to_bilibili(
+                self.folder,
+                self.root,
+                channel="ai",
+                req={"force": True},
+                cookies_path=self.cookies_path,
+                binary=self.fake_bin,
+            )
+        self.assertEqual(mock_popen2.call_count, 4)
+        self.assertEqual(sleeps, [2.0, 4.0, 8.0])
+        self.assertIn("已自动重试 3 次", str(ctx.exception))
+        self.assertIn("tls handshake eof", str(ctx.exception))
+
+        # Non-transient error (rate limit 137022) must NOT retry.
+        sleeps.clear()
+        with (
+            patch("bilibili_publish.probe_upload_flags", return_value={"--submit", "--tid", "--title", "--desc", "--tag", "--copyright", "--cover", "--is-only-self", "--no-reprint"}),
+            patch("subprocess.Popen", return_value=_DummyProc(["Error code: 137022 投稿过于频繁\n"], returncode=1)) as mock_popen3,
+            patch("bilibili_publish.time.sleep", side_effect=sleeps.append),
+            self.assertRaises(BilibiliPublishError) as ctx2,
+        ):
+            publish_to_bilibili(
+                self.folder,
+                self.root,
+                channel="ai",
+                req={"force": True},
+                cookies_path=self.cookies_path,
+                binary=self.fake_bin,
+            )
+        self.assertEqual(mock_popen3.call_count, 1)
+        self.assertEqual(sleeps, [])
+        self.assertIn("137022", str(ctx2.exception))
+        self.assertNotIn("已自动重试", str(ctx2.exception))
 
     def test_publish_to_bilibili_dry_run_receipt_season_and_duplicate_guard(self):
         # Dry-run succeeds even without cookies/binary.

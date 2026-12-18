@@ -12,6 +12,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -116,18 +117,24 @@ def _resolve_news_folder(
 ) -> tuple[Path, str, Path]:
     """Resolve (ch_root, eid, edition_folder) from outputs or item config."""
     from local_editor import editions as list_editions
-    from local_editor import folder_for
+    from local_editor import resolve_edition_folder
 
     ch_root = ctx.root_for_channel(channel)
     outputs = item.get("outputs") or {}
     eid = str(outputs.get("edition_id") or "").strip()
     if eid:
-        return ch_root, eid, folder_for(ch_root, eid)
+        try:
+            return ch_root, eid, resolve_edition_folder(ch_root, eid)
+        except FileNotFoundError as exc:
+            raise ValueError(f"期号 '{eid}' 不存在或素材尚未就绪：{exc}") from exc
 
     cfg = item.get("config") or {}
     ref = str(cfg.get("edition_ref") or "latest").strip()
     if ref and ref != "latest":
-        return ch_root, ref, folder_for(ch_root, ref)
+        try:
+            return ch_root, ref, resolve_edition_folder(ch_root, ref)
+        except FileNotFoundError as exc:
+            raise ValueError(f"期号 '{ref}' 不存在或素材尚未就绪：{exc}") from exc
 
     found = list_editions(ch_root)
     if not found:
@@ -135,6 +142,158 @@ def _resolve_news_folder(
     latest_folder = found[0]
     latest_eid = f"{latest_folder.parent.name}_{latest_folder.name}"
     return ch_root, latest_eid, latest_folder
+
+
+_STAGE_LABELS_ZH: dict[str, str] = {
+    "collect": "采集日报信源",
+    "evidence": "抓取原文证据截图",
+    "write": "撰写口播稿",
+    "voice": "合成口播配音",
+    "render": "合成画面与字幕",
+    "verify": "校验成片质量",
+    "titles": "生成发布标题与简介",
+    "check": "校验凭据与素材",
+    "upload": "上传视频并提交",
+    "finalize": "处理附加素材与记录",
+}
+
+_TARGET_LABELS_ZH: dict[str, str] = {
+    "bilibili": "B站",
+    "youtube": "YouTube",
+    "douyin": "抖音",
+}
+
+
+def _format_job_progress_text(
+    stage_name: str,
+    state: str,
+    values: dict[str, Any] | None,
+) -> str | None:
+    """Format a job_progress event into a concise, human-readable Chinese status line."""
+    vals = values or {}
+    phase = str(vals.get("phase") or "").strip()
+    note = str(vals.get("note") or "").strip()
+    try:
+        done = int(vals.get("done") or 0)
+    except (TypeError, ValueError):
+        done = 0
+    try:
+        total = int(vals.get("total") or 0)
+    except (TypeError, ValueError):
+        total = 0
+
+    # Skip bare stage-done notifications that carry no progress info
+    if state == "done" and not note and total <= 0:
+        return None
+
+    prefix = ""
+    effective_stage = stage_name
+    if phase:
+        target_label = _TARGET_LABELS_ZH.get(stage_name, stage_name)
+        prefix = f"[{target_label}] "
+        effective_stage = phase
+
+    stage_label = _STAGE_LABELS_ZH.get(effective_stage, effective_stage)
+    if note:
+        # Avoid repeating `done/total` if the note already includes a counter or percentage
+        if total > 0 and "/" not in note and "%" not in note:
+            return f"{prefix}{note} {done}/{total}"
+        if effective_stage in ("upload", "check", "finalize") and stage_label not in note:
+            return f"{prefix}{stage_label} · {note}"
+        return f"{prefix}{note}"
+    if total > 0:
+        return f"{prefix}{stage_label} {done}/{total}"
+    if state == "running":
+        return f"{prefix}{stage_label}"
+    return None
+
+
+@contextmanager
+def _observe_batch_progress(
+    store: BatchStore,
+    run_id: str,
+    item_id: str,
+    step_id: str,
+    seq: int,
+    item_label: str,
+    log_fn: Callable[[str], None],
+):
+    """Bridge pipeline job_progress events into BatchStore live step details and run logs."""
+    import job_progress
+
+    prev_observer = job_progress.observer
+    state_box: dict[str, Any] = {
+        "last_text": "",
+        "last_stage_key": "",
+        "last_note": "",
+        "last_db_ts": 0.0,
+        "last_log_ts": 0.0,
+    }
+
+    def _observer(stage_name: str, state: str, values: dict[str, Any]) -> None:
+        text = _format_job_progress_text(stage_name, state, values)
+        if not text or text == state_box["last_text"]:
+            return
+        now = time.monotonic()
+        vals = values or {}
+        phase = str(vals.get("phase") or "")
+        note = str(vals.get("note") or "").strip()
+        try:
+            done = int(vals.get("done") or 0)
+            total = int(vals.get("total") or 0)
+        except (TypeError, ValueError):
+            done, total = 0, 0
+
+        stage_key = f"{stage_name}:{phase}"
+        is_stage_change = stage_key != state_box["last_stage_key"]
+        is_note_change = bool(note) and note != state_box["last_note"]
+        is_complete_tick = total > 0 and done >= total
+
+        should_update_db = (
+            is_stage_change
+            or is_note_change
+            or is_complete_tick
+            or (now - state_box["last_db_ts"]) >= 1.0
+        )
+        should_log = (
+            is_stage_change
+            or is_note_change
+            or is_complete_tick
+            or (now - state_box["last_log_ts"]) >= 3.0
+        )
+
+        if should_update_db or should_log:
+            state_box["last_text"] = text
+            state_box["last_stage_key"] = stage_key
+            if note:
+                state_box["last_note"] = note
+
+        if should_update_db:
+            state_box["last_db_ts"] = now
+            try:
+                store.update_step(
+                    run_id,
+                    item_id,
+                    step_id,
+                    "running",
+                    detail=text,
+                    status_note=f"#{seq} {item_label} · {text}",
+                )
+            except Exception:
+                pass
+
+        if should_log:
+            state_box["last_log_ts"] = now
+            try:
+                log_fn(text)
+            except Exception:
+                pass
+
+    job_progress.observer = _observer
+    try:
+        yield
+    finally:
+        job_progress.observer = prev_observer
 
 
 def _find_existing_day_edition(ch_root: Path, day_str: str) -> tuple[str, Path] | None:
@@ -371,6 +530,7 @@ def execute_step(
             lang=target_lang,
             refresh=bool(cfg.get("refresh_titles")),
             best_effort=(target_lang == "zh"),
+            report_progress=True,
         )
         chosen = ""
         if isinstance(pack, dict):
@@ -659,6 +819,15 @@ def execute_step(
             raise ValueError(f"剧集 {episode_id} 缺少 timeline.json 或 master_audio.wav")
         timeline = json.loads(timeline_path.read_text(encoding="utf-8"))
         log_fn(f"开始 Remotion 增量渲染：{episode_id}...")
+        import job_progress
+
+        def _on_render_progress(info: dict[str, Any]) -> None:
+            stage_k = str(info.get("stage") or "render")
+            cur = info.get("current") or 0
+            tot = info.get("total") or 0
+            msg = str(info.get("message") or "").strip()
+            job_progress.report(stage_k, done=cur, total=tot, note=msg)
+
         render_res = render_episode_incremental(
             timeline,
             timeline_path,
@@ -666,6 +835,7 @@ def execute_step(
             ep_out,
             force=bool(cfg.get("force_render", False)),
             verify_frames=bool(cfg.get("verify_frames", True)),
+            on_progress=_on_render_progress,
             on_log=log_fn,
         )
         video_url = f"/media/explainer/{episode_id}/{episode_id}.mp4"
@@ -781,7 +951,16 @@ def run_single_item(
                 signal.signal(signal.SIGALRM, _on_alarm)
                 signal.alarm(max(1, timeout_sec))
             try:
-                res = step_executor(ctx, run, current_item, step_id, log_fn)
+                with _observe_batch_progress(
+                    store,
+                    run_id,
+                    item_id,
+                    step_id,
+                    seq,
+                    str(item.get("label") or ""),
+                    log_fn,
+                ):
+                    res = step_executor(ctx, run, current_item, step_id, log_fn)
             finally:
                 if use_alarm:
                     signal.alarm(0)

@@ -20,7 +20,7 @@ from bilibili_publish import (
     _add_to_season,
     bilibili_status,
     build_biliup_command,
-    diagnose_upload_error,
+    format_upload_error,
     load_bilibili_config,
     load_publish_history,
     normalize_tags,
@@ -29,13 +29,12 @@ from bilibili_publish import (
     record_publish_receipt,
     resolve_biliup_bin,
     resolve_cookies_path,
+    run_biliup_upload,
     save_bilibili_config,
-    strip_ansi,
 )
 from explainer.alignment import format_bilibili_chapters
 from explainer.github_ingest import format_star_count
 from explainer.schema import ExplainerScript
-from pipeline_tasks import sanitize_text
 
 
 def explainer_render_version(video_path: Path) -> str:
@@ -323,22 +322,10 @@ def publish_explainer_to_bilibili(
         on_progress({"stage": "bili_upload", "current": 0, "total": 100})
     _emit(f"[Bilibili] 开始上传 {script.episode_id}.mp4 -> tid={payload['tid']} ({payload['publish_mode']})")
 
-    output_lines: list[str] = []
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
-    )
-    assert proc.stdout is not None
     last_pct = -1
-    for raw_line in proc.stdout:
-        clean_line = strip_ansi(raw_line).rstrip()
-        if not clean_line:
-            continue
-        safe_line = sanitize_text(clean_line, max_len=500)
-        output_lines.append(safe_line)
+
+    def _handle_line(safe_line: str) -> None:
+        nonlocal last_pct
         _emit(f"  {safe_line}")
         pct_match = re.search(r"(\d{1,3})%", safe_line)
         if pct_match and on_progress is not None:
@@ -347,13 +334,27 @@ def publish_explainer_to_bilibili(
                 last_pct = pct
                 on_progress({"stage": "bili_upload", "current": pct, "total": 100})
 
-    returncode = proc.wait()
+    def _handle_retry(retry_num: int, total_retries: int, delay: float, _out: str) -> None:
+        nonlocal last_pct
+        last_pct = -1
+        delay_label = f"{delay:.0f}s" if delay >= 1 and float(delay).is_integer() else f"{delay:.1f}s"
+        _emit(
+            f"[Bilibili] 检测到瞬时网络/TLS 建连错误，{delay_label} 后自动重试（第 {retry_num}/{total_retries} 次）..."
+        )
+        if on_progress is not None:
+            on_progress({"stage": "bili_upload", "current": 0, "total": 100})
+
+    returncode, output_lines, retries_done = run_biliup_upload(
+        cmd,
+        on_line=_handle_line,
+        on_retry=_handle_retry,
+        popen_fn=subprocess.Popen,
+    )
     combined = "\n".join(output_lines)
     if returncode != 0:
-        reason = diagnose_upload_error(combined)
-        tail = sanitize_text("\n".join(output_lines[-6:]), max_len=400)
-        detail = f"{reason}\n{tail}" if tail else reason
-        raise BilibiliPublishError(detail)
+        raise BilibiliPublishError(
+            format_upload_error(output_lines, retries_done=retries_done)
+        )
 
     parsed_ids = parse_upload_output(combined)
     season_added = False

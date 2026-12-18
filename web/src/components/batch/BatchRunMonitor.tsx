@@ -13,6 +13,7 @@ import {
   ScrollText,
   SkipForward,
   StopCircle,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import { batchApi } from "../../lib/api";
@@ -48,6 +49,7 @@ export function BatchRunMonitor({
   onPause,
   onResume,
   onCancel,
+  onDelete,
   onRetryFailed,
   onSkipItem,
   onOpenNewsEdition,
@@ -58,6 +60,7 @@ export function BatchRunMonitor({
   onPause: (runId: string) => Promise<void>;
   onResume: (runId: string) => Promise<void>;
   onCancel: (runId: string) => Promise<void>;
+  onDelete?: (run: BatchRun) => Promise<void>;
   onRetryFailed: (runId: string, itemIds?: string[]) => Promise<void>;
   onSkipItem: (runId: string, itemId: string) => Promise<void>;
   onOpenNewsEdition: (channel: string, editionId: string) => void;
@@ -97,7 +100,7 @@ export function BatchRunMonitor({
     <div
       key={st.id}
       className={cn(
-        "flex items-center justify-between gap-2 rounded-[9px] border px-2.5 py-1.5 text-[12px]",
+        "flex min-w-0 flex-col gap-0.5 overflow-hidden rounded-[9px] border px-2.5 py-1.5 text-[12px]",
         st.state === "running"
           ? "border-[var(--accent)]/40 bg-[var(--accent-soft)]"
           : st.state === "failed"
@@ -105,13 +108,32 @@ export function BatchRunMonitor({
             : "border-[var(--edge)] bg-[var(--surface-sub)]",
       )}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <StepIcon state={st.state} />
-        <span className="truncate font-medium text-[var(--ink)]">{st.label}</span>
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <StepIcon state={st.state} />
+          <span className="min-w-0 flex-1 truncate font-medium text-[var(--ink)]">
+            {st.label}
+          </span>
+        </div>
+        {!st.detail && (st.state === "done" || st.state === "running") && (
+          <span className="shrink-0 text-[11px] text-[var(--muted)]">
+            {st.state === "done" ? "完成" : "进行中…"}
+          </span>
+        )}
       </div>
-      <div className="shrink-0 text-[11px] text-[var(--muted)]">
-        {st.detail || (st.state === "done" ? "完成" : st.state === "running" ? "进行中…" : "")}
-      </div>
+      {st.detail && (
+        <div
+          title={st.detail}
+          className={cn(
+            "truncate pl-[22px] text-[11px] leading-snug",
+            st.state === "running"
+              ? "font-medium text-[var(--accent-text)]"
+              : "text-[var(--muted)]",
+          )}
+        >
+          {st.detail}
+        </div>
+      )}
     </div>
   );
 
@@ -277,6 +299,19 @@ export function BatchRunMonitor({
               <ScrollText className="h-3.5 w-3.5" />
               <span>{logsOpen ? "收起日志" : "执行日志"}</span>
             </Button>
+            {!live && onDelete && (
+              <Button
+                size="sm"
+                variant="ghost"
+                pill
+                disabled={busyAction !== null}
+                onClick={() => void onDelete(run)}
+                className="text-[var(--muted)] hover:bg-[var(--red-soft)] hover:text-[var(--red)]"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{busyAction === "delete" ? "删除中…" : "删除记录"}</span>
+              </Button>
+            )}
           </div>
         </div>
 

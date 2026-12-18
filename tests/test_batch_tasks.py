@@ -435,3 +435,217 @@ def test_batch_fastapi_endpoints_end_to_end(tmp_path: Path):
     # Delete duplicate plan
     del_resp = client.delete(f"/api/batch/plans/{dup_id}", headers=headers)
     assert del_resp.status_code == 200
+
+
+def test_batch_resolve_news_folder_titles_and_publish_steps(tmp_path: Path):
+    """Regression test: titles_zh and publish_bilibili resolve edition folders cleanly without ImportError."""
+    from batch_runner import BatchExecutionContext, _resolve_news_folder, execute_step
+    from editorial import save_json
+    from local_editor import folder_for, resolve_edition_folder
+
+    ch_root = tmp_path / "hardtech"
+    eid = "2026-12-18_bc57da3f41c5"
+    folder = ch_root / "2026-12-18" / "bc57da3f41c5"
+    save_json(
+        folder / "brief.json",
+        {
+            "date": "2026-12-18",
+            "channel": "hardtech",
+            "digest_url": "https://example.org/hardtech/",
+            "stories": [
+                {
+                    "id": "news-001",
+                    "topic": "国产光刻机关键进展",
+                    "source": "科技日报",
+                    "url": "https://example.org/story1",
+                    "facts": ["完成关键模块验证"],
+                }
+            ],
+        },
+    )
+    save_json(
+        folder / "script.json",
+        {
+            "stories": [
+                {
+                    "id": "news-001",
+                    "headline": "国产光刻机关键进展",
+                    "deck": "摘要",
+                    "highlights": ["关键验证"],
+                    "narration": ["国产光刻机完成关键模块验证。"],
+                }
+            ]
+        },
+    )
+    save_json(
+        folder / ".editor" / "titles.json",
+        {
+            "titles": [{"style": "主推", "title": "硬核科技速递：国产光刻机关键模块验证"}],
+            "selected": "硬核科技速递：国产光刻机关键模块验证",
+            "description_long": "本期硬核科技精选。",
+            "description_short": "本期硬核科技精选。",
+            "tags": ["硬核科技"],
+        },
+    )
+
+    assert resolve_edition_folder(ch_root, eid) == folder.resolve()
+    assert folder_for(ch_root, eid) == folder.resolve()
+
+    ctx = BatchExecutionContext(
+        {
+            "default_root": str(tmp_path / "ai"),
+            "channel_roots": {"hardtech": str(ch_root)},
+            "env_file": str(tmp_path / ".env"),
+        }
+    )
+    item = {
+        "id": "it_1",
+        "seq": 1,
+        "task_type": "news_produce",
+        "label": "硬核科技 · 今日出片并发布 B 站",
+        "resolved_day": "2026-12-18",
+        "config": {"channel": "hardtech", "publish_targets": ["bilibili"]},
+        "outputs": {"edition_id": eid, "channel": "hardtech"},
+    }
+    run = {
+        "id": "run_test",
+        "publish_policy": PublishPolicy().model_dump(),
+        "items": [item],
+    }
+
+    r_root, r_eid, r_folder = _resolve_news_folder(ctx, "hardtech", item)
+    assert r_root == ch_root.resolve()
+    assert r_eid == eid
+    assert r_folder == folder.resolve()
+
+    logs: list[str] = []
+    titles_res = execute_step(ctx, run, item, "titles_zh", logs.append)
+    assert titles_res["outputs"]["edition_id"] == eid
+    assert "光刻机" in titles_res["outputs"]["title_zh"]
+
+    # publish_bilibili step invokes batch publisher with resolved folder
+    fake_receipt = {"bvid": "BV1xx411c7mD", "url": "https://www.bilibili.com/video/BV1xx411c7mD"}
+    with patch("batch_runner.publish_news_to_bilibili_batch", return_value=fake_receipt) as mock_pub:
+        pub_res = execute_step(ctx, run, item, "publish_bilibili", logs.append)
+    assert pub_res["outputs"]["published"]["bilibili"]["bvid"] == "BV1xx411c7mD"
+    assert mock_pub.call_args[0][0] == folder.resolve()
+
+
+def test_batch_live_progress_observer_streams_to_store_and_logs(tmp_path: Path):
+    """Pipeline job_progress events stream into live step details and run logs."""
+    import job_progress
+    from batch_runner import BatchExecutionContext, run_single_item
+    from pipeline_tasks import delivery_stage
+
+    store = BatchStore(tmp_path / ".batch", seed_defaults=False, auto_spawn_worker=False)
+    run = store.create_run(
+        name="进度流测试",
+        items=[_make_news_item("hardtech", publish=False)],
+        publish_policy=PublishPolicy(),
+        runtime_policy=RuntimePolicy(),
+    )
+    claimed_run = store.claim_next_run()
+    assert claimed_run is not None
+    item = store.claim_next_item(run["id"])
+    assert item is not None
+
+    seen_running_details: list[str] = []
+
+    def fake_executor(_ctx, _run, _item, step_id, _log_fn):
+        if step_id == "prepare_and_render":
+            job_progress.report("collect", done=10, total=10)
+            with delivery_stage("bilibili"):
+                job_progress.report("voice", done=3, total=10)
+                job_progress.report("render", done=1, total=5, note="Remotion 渲染演播室镜头 2/5")
+                snap = store.get_run(run["id"])
+                seen_running_details.append(snap["items"][0]["steps"][0]["detail"])
+            return {"detail": "期号 2026-12-18_abcdef123456 · 1 平台成片", "outputs": {}}
+        return {"detail": "ok", "outputs": {}}
+
+    ctx = BatchExecutionContext({"default_root": str(tmp_path / "ai")})
+    run_single_item(store, ctx, claimed_run, item, step_executor=fake_executor)
+
+    assert any("Remotion 渲染演播室镜头 2/5" in d for d in seen_running_details)
+    logs = store.read_logs(run["id"])
+    assert "采集日报信源 10/10" in logs
+    assert "[B站] 合成口播配音 3/10" in logs
+    assert "[B站] Remotion 渲染演播室镜头 2/5" in logs
+
+
+def test_batch_delete_run_and_clear_finished_api_and_store(tmp_path: Path):
+    """Deleting batch runs removes SQLite records + log files, refreshes plan last_run, and guards live runs."""
+    app = create_app(
+        tmp_path / "ai",
+        env_file=tmp_path / ".env",
+        explainer_episodes_dir=tmp_path / "episodes",
+        explainer_output_dir=tmp_path / "explainer_out",
+        batch_dir=tmp_path / ".batch",
+        auto_spawn_batch_worker=False,
+    )
+    client = TestClient(app)
+    headers = {"X-Editor": "studio"}
+
+    plan_body = BatchPlanCreate(
+        name="删除测试方案",
+        items=[BatchItemTemplate(task_type="leaderboard_fetch", label="抓榜单")],
+    ).model_dump()
+    plan_id = client.post("/api/batch/plans", json=plan_body, headers=headers).json()["plan"]["id"]
+
+    # Create r1 (cancelled) and r2 (cancelled), verify deleting latest refreshes plan last_run_id -> r1
+    r1 = client.post("/api/batch/runs", json={"plan_id": plan_id}, headers=headers).json()["run"]["id"]
+    assert client.post(f"/api/batch/runs/{r1}/cancel", headers=headers).status_code == 200
+    r2 = client.post("/api/batch/runs", json={"plan_id": plan_id}, headers=headers).json()["run"]["id"]
+    assert client.post(f"/api/batch/runs/{r2}/cancel", headers=headers).status_code == 200
+
+    # Create dummy per-run log files to verify cleanup on delete
+    logs_dir = tmp_path / ".batch" / "runs"
+    (logs_dir / f"{r1}.log").write_text("log r1\n", encoding="utf-8")
+    (logs_dir / f"{r2}.log").write_text("log r2\n", encoding="utf-8")
+
+    # Deleting without X-Editor header must be rejected
+    assert client.delete(f"/api/batch/runs/{r2}").status_code == 403
+    assert client.delete("/api/batch/runs").status_code == 403
+
+    # Deleting missing run returns 404
+    assert client.delete("/api/batch/runs/run_missing", headers=headers).status_code == 404
+
+    # Deleting latest terminal run (r2) removes its log file and falls plan last_run_id back to r1
+    del_r2 = client.delete(f"/api/batch/runs/{r2}", headers=headers)
+    assert del_r2.status_code == 200
+    body2 = del_r2.json()
+    assert body2["deleted"] == r2
+    assert [r["id"] for r in body2["runs"]] == [r1]
+    assert not (logs_dir / f"{r2}.log").exists()
+    assert client.get(f"/api/batch/runs/{r2}").status_code == 404
+    plan_after_r2 = next(p for p in body2["plans"] if p["id"] == plan_id)
+    assert plan_after_r2["last_run_id"] == r1
+
+    # Now add a live (queued) run r3
+    r3 = client.post("/api/batch/runs", json={"plan_id": plan_id}, headers=headers).json()["run"]["id"]
+    (logs_dir / f"{r3}.log").write_text("log r3\n", encoding="utf-8")
+
+    # Deleting a live (queued) run must be rejected with 409
+    live_del = client.delete(f"/api/batch/runs/{r3}", headers=headers)
+    assert live_del.status_code == 409
+    assert (logs_dir / f"{r3}.log").is_file()
+
+    # Clear finished runs removes r1 (cancelled) while preserving r3 (queued)
+    clr = client.delete("/api/batch/runs", headers=headers)
+    assert clr.status_code == 200
+    clr_body = clr.json()
+    assert clr_body["deleted_ids"] == [r1]
+    assert clr_body["deleted_count"] == 1
+    assert [r["id"] for r in clr_body["runs"]] == [r3]
+    assert not (logs_dir / f"{r1}.log").exists()
+    assert (logs_dir / f"{r3}.log").is_file()
+
+    # Cancel r3 and delete it -> plan's last_run_id should clear to None
+    assert client.post(f"/api/batch/runs/{r3}/cancel", headers=headers).status_code == 200
+    del_r3 = client.delete(f"/api/batch/runs/{r3}", headers=headers)
+    assert del_r3.status_code == 200
+    assert del_r3.json()["runs"] == []
+    updated_plan = next(p for p in del_r3.json()["plans"] if p["id"] == plan_id)
+    assert updated_plan["last_run_id"] is None
+    assert updated_plan["last_run_state"] is None
+    assert updated_plan["last_run_at"] is None
+    assert not (logs_dir / f"{r3}.log").exists()

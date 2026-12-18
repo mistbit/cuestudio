@@ -346,12 +346,38 @@ def build_batch_router(
             "active_counts": store.active_counts(),
         }
 
+    @router.delete("/api/batch/runs")
+    def delete_finished_batch_runs(limit: int = 30) -> dict[str, Any]:
+        removed_ids = store.delete_finished_runs()
+        return {
+            "deleted_ids": removed_ids,
+            "deleted_count": len(removed_ids),
+            "runs": store.list_runs(limit=limit),
+            "plans": store.list_plans(),
+            "active_counts": store.active_counts(),
+        }
+
     @router.get("/api/batch/runs/{run_id}")
     def get_batch_run(run_id: str) -> dict[str, Any]:
         try:
             return {"run": store.get_run(run_id)}
         except KeyError as exc:
             raise HTTPException(404, f"找不到批次运行记录 '{run_id}'") from exc
+
+    @router.delete("/api/batch/runs/{run_id}")
+    def delete_batch_run(run_id: str, limit: int = 30) -> dict[str, Any]:
+        try:
+            store.delete_run(run_id)
+        except KeyError as exc:
+            raise HTTPException(404, f"找不到批次运行记录 '{run_id}'") from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {
+            "deleted": run_id,
+            "runs": store.list_runs(limit=limit),
+            "plans": store.list_plans(),
+            "active_counts": store.active_counts(),
+        }
 
     @router.get("/api/batch/runs/{run_id}/logs")
     def get_batch_run_logs(run_id: str, lines: int = 160) -> dict[str, Any]:

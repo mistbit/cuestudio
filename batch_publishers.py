@@ -196,7 +196,7 @@ def publish_news_to_bilibili_batch(
         ch_root,
         channel=channel,
         req=req,
-        use_job_progress=False,
+        use_job_progress=True,
     )
     if log_fn:
         log_fn(f"B 站投稿完成：{receipt.get('bvid') or receipt.get('url') or '成功'}")

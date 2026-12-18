@@ -244,6 +244,26 @@ def editions(root):
     )
 
 
+def resolve_edition_folder(ch_root: Path, eid: str) -> Path:
+    """Validate an edition ID and return its on-disk directory, raising FileNotFoundError if invalid/missing."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}_[a-f0-9]{12}", str(eid or "")):
+        raise FileNotFoundError("找不到这一期")
+    day, key = eid.split("_", 1)
+    root_resolved = Path(ch_root).resolve()
+    folder = (root_resolved / day / key).resolve()
+    if not folder.is_relative_to(root_resolved) or not (folder / "brief.json").is_file():
+        raise FileNotFoundError("本期素材尚未就绪")
+    return folder
+
+
+def folder_for(ch_root: Path, eid: str) -> Path:
+    """FastAPI-friendly wrapper over resolve_edition_folder that raises HTTP 404."""
+    try:
+        return resolve_edition_folder(ch_root, eid)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
 def load_plan(folder, default_order, lang: str = "zh"):
     plan_path = plan_path_for(folder, lang)
     raw = read(plan_path) if plan_path.is_file() else {}
@@ -1090,15 +1110,6 @@ def create_app(
         elif request.url.path.startswith("/assets/"):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         return response
-
-    def folder_for(ch_root: Path, eid: str):
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}_[a-f0-9]{12}", eid):
-            raise HTTPException(404, "找不到这一期")
-        day, key = eid.split("_")
-        folder = ch_root / day / key
-        if not (folder / "brief.json").is_file():
-            raise HTTPException(404, "本期素材尚未就绪")
-        return folder
 
     @app.get("/api/library")
     def library(channel: str | None = None):

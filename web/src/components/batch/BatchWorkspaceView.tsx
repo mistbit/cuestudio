@@ -407,6 +407,85 @@ export function BatchWorkspaceView() {
   const handleSkipItem = (runId: string, itemId: string) =>
     mutateRun("skip", `runs/${runId}/items/${itemId}/skip`, "已跳过该子任务");
 
+  const handleDeleteRun = async (run: BatchRun) => {
+    if (isBatchRunLive(run.state)) {
+      notice("运行中、排队中或已暂停的批次无法删除，请先中止整批");
+      return;
+    }
+    const ok = await confirm({
+      title: `删除批次记录「${run.name}」？`,
+      description:
+        "仅删除该次批次运行记录与执行日志，不会删除已生成的视频成片与已发布的 B 站稿件。",
+      confirmLabel: "删除记录",
+      destructive: true,
+    });
+    if (!ok) return;
+    setBusyAction("delete");
+    try {
+      const idx = runs.findIndex((r) => r.id === run.id);
+      const res = await batchApi<{
+        deleted: string;
+        runs: BatchRun[];
+        plans?: BatchPlan[];
+      }>(`runs/${run.id}`, { method: "DELETE" });
+      const nextRuns = res.runs || [];
+      setRuns(nextRuns);
+      if (res.plans) setPlans(res.plans);
+      setSelectedRunId((prev) => {
+        if (prev && prev !== run.id && nextRuns.some((r) => r.id === prev)) {
+          return prev;
+        }
+        if (nextRuns.length === 0) return null;
+        const fallbackIdx = Math.min(Math.max(idx, 0), nextRuns.length - 1);
+        return nextRuns[fallbackIdx]?.id || nextRuns[0]?.id || null;
+      });
+      await syncBatchOverview();
+      notice("已删除批次记录");
+    } catch (err) {
+      if (err instanceof Error) notice(err.message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleClearFinishedRuns = async () => {
+    const deletableCount = runs.filter((r) => !isBatchRunLive(r.state)).length;
+    if (deletableCount === 0) return;
+    const ok = await confirm({
+      title: `清理 ${deletableCount} 条已结束的批次记录？`,
+      description:
+        "仅删除已完成、失败或已中止的历史记录与日志；进行中、排队中与已暂停的批次会保留，已生成的成片与已发稿件不受影响。",
+      confirmLabel: "确认清理",
+      destructive: true,
+    });
+    if (!ok) return;
+    setBusyAction("delete");
+    try {
+      const res = await batchApi<{
+        deleted_count: number;
+        runs: BatchRun[];
+        plans?: BatchPlan[];
+      }>("runs", { method: "DELETE" });
+      const nextRuns = res.runs || [];
+      setRuns(nextRuns);
+      if (res.plans) setPlans(res.plans);
+      setSelectedRunId((prev) => {
+        if (prev && nextRuns.some((r) => r.id === prev)) return prev;
+        return nextRuns[0]?.id || null;
+      });
+      await syncBatchOverview();
+      notice(
+        res.deleted_count > 0
+          ? `已清理 ${res.deleted_count} 条历史批次记录`
+          : "没有可清理的历史批次记录",
+      );
+    } catch (err) {
+      if (err instanceof Error) notice(err.message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const openNewsEdition = (channel: string, _editionId: string) => {
     void switchChannel(channel).then(() => navigateToView("film"));
   };
@@ -416,6 +495,7 @@ export function BatchWorkspaceView() {
   };
 
   const liveCount = runs.filter((r) => isBatchRunLive(r.state)).length;
+  const deletableCount = runs.length - liveCount;
 
   return (
     <div className="space-y-5">
@@ -818,8 +898,20 @@ export function BatchWorkspaceView() {
         <div className="grid gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
           {/* Left History List */}
           <Card className="h-fit overflow-hidden">
-            <div className="border-b border-[var(--edge)] px-3.5 py-2.5 text-[12px] font-bold text-[var(--muted)]">
-              批次记录 ({runs.length})
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--edge)] px-3.5 py-2.5 text-[12px] font-bold text-[var(--muted)]">
+              <span>批次记录 ({runs.length})</span>
+              {deletableCount > 0 && (
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => void handleClearFinishedRuns()}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--muted)] transition hover:bg-[var(--red-soft)] hover:text-[var(--red)] disabled:opacity-40"
+                  title="清理所有已完成、失败或已中止的批次记录"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>清理已结束</span>
+                </button>
+              )}
             </div>
             {runs.length === 0 ? (
               <div className="px-4 py-8 text-center text-[12.5px] text-[var(--muted)]">
@@ -829,35 +921,55 @@ export function BatchWorkspaceView() {
               <div className="max-h-[620px] divide-y divide-[var(--edge)] overflow-y-auto">
                 {runs.map((r) => {
                   const active = selectedRun?.id === r.id;
+                  const canDelete = !isBatchRunLive(r.state);
                   return (
-                    <button
+                    <div
                       key={r.id}
-                      type="button"
-                      onClick={() => setSelectedRunId(r.id)}
                       className={cn(
-                        "flex w-full flex-col gap-1 px-3.5 py-3 text-left transition",
+                        "group flex items-stretch transition",
                         active
                           ? "bg-[var(--accent-soft)]/70"
                           : "hover:bg-[var(--surface-hover)]",
                       )}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-[13px] font-semibold text-[var(--ink)]">
-                          {r.name}
-                        </span>
-                        <StatusPill tone={batchStateTone(r.state)}>
-                          {BATCH_RUN_STATE_LABELS[r.state] || r.state}
-                        </StatusPill>
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] text-[var(--muted)]">
-                        <span className="font-[var(--mono)]">
-                          {formatShortTimestamp(r.created_at)}
-                        </span>
-                        <span className="font-[var(--mono)]">
-                          {r.summary.done}/{r.summary.total} ({r.summary.percent}%)
-                        </span>
-                      </div>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRunId(r.id)}
+                        className={cn(
+                          "flex min-w-0 flex-1 flex-col gap-1 text-left",
+                          canDelete ? "py-3 pl-3.5 pr-1.5" : "px-3.5 py-3",
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[13px] font-semibold text-[var(--ink)]">
+                            {r.name}
+                          </span>
+                          <StatusPill tone={batchStateTone(r.state)}>
+                            {BATCH_RUN_STATE_LABELS[r.state] || r.state}
+                          </StatusPill>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-[var(--muted)]">
+                          <span className="font-[var(--mono)]">
+                            {formatShortTimestamp(r.created_at)}
+                          </span>
+                          <span className="font-[var(--mono)]">
+                            {r.summary.done}/{r.summary.total} ({r.summary.percent}%)
+                          </span>
+                        </div>
+                      </button>
+                      {canDelete && (
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() => void handleDeleteRun(r)}
+                          title="删除批次记录"
+                          aria-label={`删除批次记录 ${r.name}`}
+                          className="mr-2 inline-flex h-7 w-7 shrink-0 self-center items-center justify-center rounded-lg text-[var(--muted)] opacity-60 transition hover:bg-[var(--red-soft)] hover:text-[var(--red)] hover:opacity-100 group-hover:opacity-100 disabled:opacity-30"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -873,6 +985,7 @@ export function BatchWorkspaceView() {
                 onPause={handlePauseRun}
                 onResume={handleResumeRun}
                 onCancel={handleCancelRun}
+                onDelete={handleDeleteRun}
                 onRetryFailed={handleRetryFailed}
                 onSkipItem={handleSkipItem}
                 onOpenNewsEdition={openNewsEdition}

@@ -348,6 +348,33 @@ class BatchStore:
             (json.dumps(doc, ensure_ascii=False), plan_id),
         )
 
+    def _refresh_plan_last_run(self, db: sqlite3.Connection, plan_id: str | None) -> None:
+        if not plan_id:
+            return
+        prow = db.execute(
+            "SELECT document FROM batch_plans WHERE id=?", (plan_id,)
+        ).fetchone()
+        if not prow:
+            return
+        doc = json.loads(prow[0])
+        latest = db.execute(
+            "SELECT id, state, updated_at, created_at FROM batch_runs "
+            "WHERE plan_id=? ORDER BY created_at DESC LIMIT 1",
+            (plan_id,),
+        ).fetchone()
+        if latest:
+            doc["last_run_id"] = latest[0]
+            doc["last_run_state"] = latest[1]
+            doc["last_run_at"] = latest[2] or latest[3]
+        else:
+            doc["last_run_id"] = None
+            doc["last_run_state"] = None
+            doc["last_run_at"] = None
+        db.execute(
+            "UPDATE batch_plans SET document=? WHERE id=?",
+            (json.dumps(doc, ensure_ascii=False), plan_id),
+        )
+
     # ── Runs & Items ────────────────────────────────────────────────────────
 
     def create_run(
@@ -956,6 +983,49 @@ class BatchStore:
         if was_running:
             self._terminate_worker()
         return res
+
+    def delete_run(self, run_id: str) -> dict[str, Any]:
+        with self.connection(write=True) as db:
+            rrow = db.execute(
+                "SELECT document FROM batch_runs WHERE id=?", (run_id,)
+            ).fetchone()
+            if not rrow:
+                raise KeyError(run_id)
+            run_doc = json.loads(rrow[0])
+            if run_doc.get("state") in LIVE_RUN_STATES:
+                raise ValueError("运行中、排队中或已暂停的批次无法删除，请先中止整批")
+            db.execute("DELETE FROM batch_items WHERE run_id=?", (run_id,))
+            db.execute("DELETE FROM batch_runs WHERE id=?", (run_id,))
+            self._refresh_plan_last_run(db, run_doc.get("plan_id"))
+        try:
+            self.run_log_path(run_id).unlink(missing_ok=True)
+        except OSError:
+            pass
+        return run_doc
+
+    def delete_finished_runs(self) -> list[str]:
+        removed_ids: list[str] = []
+        affected_plan_ids: set[str] = set()
+        with self.connection(write=True) as db:
+            rows = db.execute(
+                "SELECT id, plan_id, state FROM batch_runs ORDER BY created_at DESC"
+            ).fetchall()
+            for rid, plan_id, state in rows:
+                if state in LIVE_RUN_STATES:
+                    continue
+                db.execute("DELETE FROM batch_items WHERE run_id=?", (rid,))
+                db.execute("DELETE FROM batch_runs WHERE id=?", (rid,))
+                removed_ids.append(str(rid))
+                if plan_id:
+                    affected_plan_ids.add(str(plan_id))
+            for pid in affected_plan_ids:
+                self._refresh_plan_last_run(db, pid)
+        for rid in removed_ids:
+            try:
+                self.run_log_path(rid).unlink(missing_ok=True)
+            except OSError:
+                pass
+        return removed_ids
 
     def skip_item(self, run_id: str, item_id: str) -> dict[str, Any]:
         now = shanghai_now_iso()
