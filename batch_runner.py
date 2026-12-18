@@ -636,7 +636,11 @@ def execute_step(
             generate_script_from_prompt,
             next_episode_slot,
         )
-        from explainer.series import find_series, load_series_catalog
+        from explainer.series import (
+            find_series,
+            load_series_catalog,
+            resolve_editorial_preset,
+        )
 
         ep_dir = ctx.explainer_episodes_dir
         out_dir = ctx.explainer_output_dir
@@ -681,6 +685,9 @@ def execute_step(
 
         if gh_repo is not None:
             eff_series = req_series or DEFAULT_GITHUB_SERIES_TITLE
+            eff_preset = cfg.get("editorial_preset") or resolve_editorial_preset(
+                target_series, series_title=eff_series
+            )
             ep_num, target_id = next_episode_slot(
                 ep_dir,
                 f"{gh_repo[0]} {gh_repo[1]}",
@@ -704,6 +711,7 @@ def execute_step(
                 episode_id=target_id,
                 episode_number=ep_num,
                 series_title=eff_series,
+                editorial_preset=eff_preset,
                 target_duration_sec=duration_sec,
                 speaker=cfg.get("speaker"),
                 tts_provider=cfg.get("tts_provider") or "volc",
@@ -714,6 +722,9 @@ def execute_step(
             )
         else:
             eff_series = req_series or "AI 黑盒手记"
+            eff_preset = cfg.get("editorial_preset") or resolve_editorial_preset(
+                target_series, series_title=eff_series
+            )
             scoped_series = None if eff_series == "AI 黑盒手记" else eff_series
             ep_num, target_id = next_episode_slot(
                 ep_dir, prompt_text, series_title=scoped_series
@@ -726,6 +737,7 @@ def execute_step(
                 episode_id=target_id,
                 episode_number=ep_num,
                 series_title=eff_series,
+                editorial_preset=eff_preset,
                 target_duration_sec=duration_sec,
                 speaker=cfg.get("speaker"),
                 tts_provider=cfg.get("tts_provider") or "volc",

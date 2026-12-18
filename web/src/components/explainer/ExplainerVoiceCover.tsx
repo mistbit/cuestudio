@@ -6,7 +6,11 @@ import { cn } from "../../lib/format";
 import type { ExplainerJob } from "../../lib/types";
 import { Button, Card, Field, Subcard, Switch } from "../ui/Primitives";
 
-function renderHighlightedHeadline(headline: string, highlight: string): React.ReactNode {
+function renderHighlightedHeadline(
+  headline: string,
+  highlight: string,
+  darkStudio = false,
+): React.ReactNode {
   const h = headline || "";
   const hi = (highlight || "").trim();
   if (!hi) return h;
@@ -15,10 +19,42 @@ function renderHighlightedHeadline(headline: string, highlight: string): React.R
   return (
     <>
       {h.slice(0, idx)}
-      <span className="rounded bg-[#ff6b35]/15 px-1.5 py-0.5 text-[#ff6b35]">{hi}</span>
+      <span
+        className={
+          darkStudio
+            ? "rounded bg-[#f59e0b]/25 px-1.5 py-0.5 text-[#fbbf24]"
+            : "rounded bg-[#ff6b35]/15 px-1.5 py-0.5 text-[#ff6b35]"
+        }
+      >
+        {hi}
+      </span>
       {h.slice(idx + hi.length)}
     </>
   );
+}
+
+function previewBilibiliTitle(
+  seriesTitle: string,
+  episodeNumber: string,
+  title: string,
+  preset?: string,
+): string {
+  const cleanTitle = (title || "").trim();
+  const cleanSeries = (seriesTitle || "").trim();
+  const isGrowth =
+    preset === "counterintuitive" ||
+    preset === "oss_alt" ||
+    cleanSeries.includes("反直觉") ||
+    cleanSeries.includes("反常识") ||
+    cleanSeries.includes("开源平替");
+  if (isGrowth) {
+    if (cleanSeries && !cleanTitle.includes(cleanSeries)) {
+      const withSuffix = `${cleanTitle}｜${cleanSeries}`;
+      if (withSuffix.length <= 80) return withSuffix;
+    }
+    return cleanTitle.slice(0, 80);
+  }
+  return `【${cleanSeries} EP${episodeNumber}】${cleanTitle}`.slice(0, 80);
 }
 
 function formatSpeechMultiplier(rate: number): string {
@@ -83,9 +119,25 @@ export function ExplainerVoiceCover() {
   const glossaryEntries = Object.entries(explainerScript.pronunciation_map || {});
   const headline = explainerScript.cover_headline || explainerScript.title;
   const badge = explainerScript.cover_badge || explainerScript.series_title;
+  const isStudioVisual = (explainerScript.visual_style || "studio") !== "classic";
   const matchedSeries = explainerSeries.find(
     (s) => s.title.trim() === (explainerScript.series_title || "").trim(),
   );
+  const biliTitlePreview = previewBilibiliTitle(
+    explainerScript.series_title,
+    explainerScript.episode_number,
+    explainerScript.title,
+    matchedSeries?.editorial_preset,
+  );
+  const hookStats = Array.isArray(explainerScript.scenes?.[0]?.props?.stats)
+    ? (explainerScript.scenes[0].props.stats as Array<{
+        label?: string;
+        countTo?: number;
+        countSuffix?: string;
+        tone?: string;
+      }>).slice(0, 2)
+    : [];
+  const headlineLen = (explainerScript.cover_headline || "").trim().length;
   const seriesOptions = matchedSeries
     ? explainerSeries
     : [
@@ -136,26 +188,81 @@ export function ExplainerVoiceCover() {
       <Card className="space-y-4 p-4">
         <div className="text-[14.5px] font-bold text-[var(--ink)]">封面设计预览与标题</div>
 
-        <div className="rounded-[14px] border border-black/10 bg-gradient-to-br from-[#faf8f4] to-[#f1ece1] p-4 text-[#1c1b18] shadow-sm">
+        <div
+          className={cn(
+            "rounded-[14px] border p-4 shadow-sm transition-colors",
+            isStudioVisual
+              ? "border-white/10 bg-gradient-to-br from-[#121723] via-[#171d2c] to-[#231d19] text-[#f8fafc]"
+              : "border-black/10 bg-gradient-to-br from-[#faf8f4] to-[#f1ece1] text-[#1c1b18]",
+          )}
+        >
           <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
-            <div className="flex items-center gap-2">
-              <span className="rounded-full border border-black/10 bg-white/80 px-2.5 py-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={cn(
+                  "rounded-full px-2.5 py-0.5",
+                  isStudioVisual
+                    ? "bg-[#f59e0b] text-[#111521]"
+                    : "border border-black/10 bg-white/80",
+                )}
+              >
                 {explainerScript.series_title} · EP{explainerScript.episode_number}
               </span>
               {badge && (
-                <span className="rounded-full bg-[#007aff]/12 px-2.5 py-0.5 text-[#007aff]">
+                <span
+                  className={cn(
+                    "rounded-full px-2.5 py-0.5",
+                    isStudioVisual
+                      ? "border border-white/12 bg-white/8 text-white/80"
+                      : "bg-[#007aff]/12 text-[#007aff]",
+                  )}
+                >
                   {badge}
                 </span>
               )}
             </div>
-            <span className="font-mono text-[10px] text-black/45">16:9</span>
+            <span
+              className={cn(
+                "font-mono text-[10px]",
+                isStudioVisual ? "text-white/45" : "text-black/45",
+              )}
+            >
+              {isStudioVisual ? `STUDIO · ${explainerScript.studio_character || "momo"}` : "CLASSIC · 16:9"}
+            </span>
           </div>
 
-          <div className="my-4 text-[20px] font-extrabold leading-tight tracking-tight">
-            {renderHighlightedHeadline(headline, explainerScript.cover_highlight)}
+          <div className="my-4 text-[22px] font-extrabold leading-tight tracking-tight">
+            {renderHighlightedHeadline(headline, explainerScript.cover_highlight, isStudioVisual)}
           </div>
 
-          <div className="flex items-center justify-between text-[11px] text-black/55">
+          {isStudioVisual && hookStats.length > 0 && (
+            <div className="mb-3 flex flex-wrap gap-2">
+              {hookStats.map((st, idx) => (
+                <span
+                  key={`${st.label}-${idx}`}
+                  className="inline-flex items-baseline gap-1.5 rounded-[9px] border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px]"
+                >
+                  <span
+                    className={cn(
+                      "font-mono text-[13px] font-bold tabular-nums",
+                      st.tone === "green" ? "text-[#34d399]" : "text-[#fbbf24]",
+                    )}
+                  >
+                    {st.countTo ?? ""}
+                    {st.countSuffix ?? ""}
+                  </span>
+                  <span className="text-white/65">{st.label || ""}</span>
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div
+            className={cn(
+              "flex items-center justify-between gap-2 text-[11px]",
+              isStudioVisual ? "text-white/55" : "text-black/55",
+            )}
+          >
             <span className="truncate">{explainerScript.title}</span>
             <span className="shrink-0 font-mono tabular-nums">
               {explainerScript.width}×{explainerScript.height}
@@ -163,7 +270,10 @@ export function ExplainerVoiceCover() {
           </div>
         </div>
 
-        <Field label="完整剧集标题">
+        <Field
+          label="完整剧集标题"
+          hint={`B 站默认投稿标题：${biliTitlePreview}`}
+        >
           <input
             value={explainerScript.title}
             onChange={(e) =>
@@ -174,7 +284,14 @@ export function ExplainerVoiceCover() {
         </Field>
 
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="封面主标语">
+          <Field
+            label="封面主标语"
+            hint={
+              headlineLen > 12
+                ? `当前 ${headlineLen} 字（偏长，建议精简至 6–12 字防止手机端折行）`
+                : `当前 ${headlineLen} 字（推荐 6–12 字单行展示）`
+            }
+          >
             <input
               value={explainerScript.cover_headline || ""}
               onChange={(e) =>

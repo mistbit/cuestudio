@@ -183,6 +183,7 @@ class BatchItemTemplate(BaseModel):
     repo_url: str | None = Field(default=None, max_length=500)
     series_id: str | None = Field(default=None, max_length=64)
     series_title: str | None = Field(default=None, max_length=64)
+    editorial_preset: Literal["default", "counterintuitive", "oss_alt"] | None = None
     episode_id: str | None = Field(default=None, max_length=64)
     target_duration_sec: int = Field(default=180, ge=20, le=600)
     speaker: str | None = Field(default=None, max_length=120)
@@ -536,6 +537,40 @@ def builtin_plan_templates() -> list[dict[str, Any]]:
                     auto_source_media=True,
                     auto_build=True,
                     publish_targets=["bilibili"],
+                ).model_dump(),
+            ],
+        },
+        {
+            "id": "tpl_bili_growth_explainers",
+            "name": "B 站破圈双连 · 反直觉科普 + 开源平替",
+            "description": "面向泛科技大众受众的高点击组合：先出一期反直觉破案科普，再出一期开源平替省钱神器拆解。",
+            "pinned": False,
+            "publish_policy": PublishPolicy(
+                bilibili=BilibiliBatchPolicy(publish_mode="only_self", cooldown_sec=25)
+            ).model_dump(),
+            "runtime_policy": RuntimePolicy().model_dump(),
+            "items": [
+                BatchItemTemplate(
+                    id="tpl_growth_ci",
+                    task_type="explainer_generate",
+                    label="反直觉科普 · 为什么 AI 越聊越傻",
+                    prompt="为什么 AI 越聊越傻？从日常长对话翻车现象切入，拆解上下文腐烂与注意力稀释，最后给出 3 条实用避坑直觉",
+                    series_id="counterintuitive-lab",
+                    target_duration_sec=180,
+                    auto_source_media=True,
+                    auto_build=False,
+                    publish_targets=[],
+                ).model_dump(),
+                BatchItemTemplate(
+                    id="tpl_growth_oss",
+                    task_type="explainer_generate",
+                    label="开源平替 · 告别收费 PDF 与传文件会员",
+                    prompt="告别高价 PDF 会员与局域网传文件限速！盘点 3 款真正免费无广告的 GitHub 开源平替神器与抄作业对比",
+                    series_id="oss-alternatives",
+                    target_duration_sec=180,
+                    auto_source_media=True,
+                    auto_build=False,
+                    publish_targets=[],
                 ).model_dump(),
             ],
         },

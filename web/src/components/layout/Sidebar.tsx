@@ -547,12 +547,22 @@ export function Sidebar() {
                                 : "font-medium text-[var(--ink-2)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]",
                           )}
                         >
-                          <span className="flex min-w-0 items-center gap-2.5">
+                          <span className="flex min-w-0 items-center gap-2">
                             <span
                               className="h-2 w-2 shrink-0 rounded-full ring-2 ring-black/5 dark:ring-white/10"
                               style={{ background: series.accent || "#007aff" }}
                             />
                             <span className="truncate">{series.title}</span>
+                            {series.editorial_preset === "counterintuitive" && (
+                              <span className="shrink-0 rounded bg-[#ff3b30]/12 px-1 py-0.2 text-[9.5px] font-semibold text-[#ff3b30]">
+                                破案
+                              </span>
+                            )}
+                            {series.editorial_preset === "oss_alt" && (
+                              <span className="shrink-0 rounded bg-[#34c759]/14 px-1 py-0.2 text-[9.5px] font-semibold text-[#1f9d45] dark:text-[#4ade80]">
+                                平替
+                              </span>
+                            )}
                           </span>
 
                           <span className="flex shrink-0 items-center gap-1 group-hover:pr-5">
@@ -626,7 +636,11 @@ export function Sidebar() {
                     <div className="mx-1 rounded-[10px] border border-dashed border-[var(--edge-strong)] p-3 text-center text-[12px] leading-relaxed text-[var(--muted)]">
                       {activeExplainerSeries.kind === "github_repo"
                         ? "该栏目暂无剧集，在下方粘贴 GitHub 仓库链接即可生成"
-                        : "该栏目暂无剧集，点击右上角「+ 新建」或使用 AI 导演生成"}
+                        : activeExplainerSeries.editorial_preset === "oss_alt"
+                          ? "该栏目暂无剧集，可粘贴 GitHub 项目或输入平替主题生成"
+                          : activeExplainerSeries.editorial_preset === "counterintuitive"
+                            ? "该栏目暂无剧集，在下方输入反常识痛点即可生成破案科普"
+                            : "该栏目暂无剧集，点击右上角「+ 新建」或使用 AI 导演生成"}
                     </div>
                   ) : (
                     explainerSeriesItems.map((item) => {

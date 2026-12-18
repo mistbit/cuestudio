@@ -3,7 +3,11 @@ import { GitBranch, Sparkles, Trash2 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
 import { explainerApi } from "../../lib/api";
 import { cn } from "../../lib/format";
-import type { ExplainerSeries, ExplainerSeriesKind } from "../../lib/types";
+import type {
+  ExplainerEditorialPreset,
+  ExplainerSeries,
+  ExplainerSeriesKind,
+} from "../../lib/types";
 import { Button, Field, Modal } from "../ui/Primitives";
 
 const ACCENT_SWATCHES = [
@@ -30,6 +34,7 @@ export function ExplainerSeriesModal() {
   const isEdit = Boolean(editingExplainerSeries);
   const [title, setTitle] = useState("");
   const [kind, setKind] = useState<ExplainerSeriesKind>("general");
+  const [editorialPreset, setEditorialPreset] = useState<ExplainerEditorialPreset>("default");
   const [accent, setAccent] = useState("#007aff");
   const [defaultDurationSec, setDefaultDurationSec] = useState(180);
   const [defaultVisualStyle, setDefaultVisualStyle] = useState<"studio" | "classic">("studio");
@@ -54,6 +59,7 @@ export function ExplainerSeriesModal() {
     if (editingExplainerSeries) {
       setTitle(editingExplainerSeries.title);
       setKind(editingExplainerSeries.kind);
+      setEditorialPreset(editingExplainerSeries.editorial_preset || "default");
       setAccent(editingExplainerSeries.accent || "#007aff");
       setDefaultDurationSec(editingExplainerSeries.default_duration_sec || 180);
       setDefaultVisualStyle(editingExplainerSeries.default_visual_style || "studio");
@@ -62,6 +68,7 @@ export function ExplainerSeriesModal() {
     } else {
       setTitle("");
       setKind("general");
+      setEditorialPreset("default");
       setAccent("#007aff");
       setDefaultDurationSec(180);
       setDefaultVisualStyle("studio");
@@ -92,6 +99,7 @@ export function ExplainerSeriesModal() {
           body: {
             title: cleanTitle,
             kind,
+            editorial_preset: editorialPreset,
             accent,
             default_duration_sec: defaultDurationSec,
             default_visual_style: defaultVisualStyle,
@@ -114,6 +122,7 @@ export function ExplainerSeriesModal() {
           body: {
             title: cleanTitle,
             kind,
+            editorial_preset: editorialPreset,
             accent,
             default_duration_sec: defaultDurationSec,
             default_visual_style: defaultVisualStyle,
@@ -223,6 +232,18 @@ export function ExplainerSeriesModal() {
               </span>
             </button>
           </div>
+        </Field>
+
+        <Field label="B 站叙事与爆款策略">
+          <select
+            value={editorialPreset}
+            onChange={(e) => setEditorialPreset(e.target.value as ExplainerEditorialPreset)}
+            className="apple-input w-full"
+          >
+            <option value="default">标准深度科普 / 工程拆解</option>
+            <option value="counterintuitive">反直觉破案科普（日常痛点开篇 + 去学术词条 + 评论互动）</option>
+            <option value="oss_alt">开源平替省钱向（戳收费痛点 + 商业版 PK + 抄作业清单）</option>
+          </select>
         </Field>
 
         <div className="grid gap-3 sm:grid-cols-2">

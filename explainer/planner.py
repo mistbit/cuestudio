@@ -23,6 +23,7 @@ from explainer.schema import (
     load_script,
     validate_scene_props,
 )
+from explainer.series import VALID_EDITORIAL_PRESETS, resolve_editorial_preset
 from explainer.sfx import SUPPORTED_SFX
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -73,6 +74,10 @@ _NEXT_EPISODE_TEASER_RE = re.compile(
 
 _NEXT_EPISODE_INLINE_RE = re.compile(
     r"(?:下[一]?[集期]预告|下[一]?[集期回](?:我们|我|带你|带大家|来|再来|继续|接着|讲|聊|拆|看|见|分享)|下[一个条]视频(?:我们|带你|讲|聊|拆|见))"
+)
+
+_WEAK_HOOK_PREFIX_RE = re.compile(
+    r"^\s*(?:大家好|嗨大家好|哈喽大家好|你有没有想过|你有没有遇到过|你是否想过|今天我们来聊聊|今天我们聊聊|今天带你了解|本期我们来聊聊)"
 )
 
 
@@ -185,15 +190,39 @@ def _find_next_episode_issues(script: ExplainerScript) -> list[str]:
     return issues
 
 
+def _find_editorial_preset_issues(
+    script: ExplainerScript,
+    editorial_preset: str | None,
+) -> list[str]:
+    clean = str(editorial_preset or "default").strip().lower()
+    if clean not in ("counterintuitive", "oss_alt"):
+        return []
+    issues: list[str] = []
+    if script.scenes and script.scenes[0].lines:
+        first_line = (script.scenes[0].lines[0].text or "").strip()
+        if _WEAK_HOOK_PREFIX_RE.search(first_line):
+            issues.append(
+                f"第 1 幕首句「{first_line[:24]}」使用了平淡铺垫开场，请直接用反常识结论或具体痛点冷启动（禁止「你有没有想过/遇到过」「今天我们来聊聊」「大家好」）。"
+            )
+    headline = (script.cover_headline or "").strip()
+    if len(headline) > 14:
+        issues.append(
+            f"封面主标题 cover_headline「{headline}」偏长（{len(headline)} 字），请精简至 6~12 字以内以免手机端折行截断。"
+        )
+    return issues
+
+
 def _check_narrative_constraints(
     script: ExplainerScript,
     *,
     target_duration_sec: int | None,
+    editorial_preset: str | None = None,
 ) -> list[str]:
     issues: list[str] = []
     if target_duration_sec is not None:
         issues.extend(_find_duration_mismatch_issues(script, target_duration_sec))
     issues.extend(_find_next_episode_issues(script))
+    issues.extend(_find_editorial_preset_issues(script, editorial_preset))
     return issues
 
 
@@ -1114,6 +1143,33 @@ def _component_catalog_guide() -> str:
     return "\n".join(parts)
 
 
+def _editorial_preset_guidance(editorial_preset: str, *, is_github: bool = False) -> str:
+    clean = str(editorial_preset or "default").strip().lower()
+    if clean == "counterintuitive":
+        return (
+            "\n\n【栏目专属爆款编导策略 · 反直觉科普（高点击高完播）】\n"
+            "- 黄金前 5 秒铁律：严禁以「你有没有想过…」「你有没有遇到过…」「今天我们来聊聊…」「大家好…」等平淡播音腔开场！第 1 句必须直接甩出大众日常遇到的诡异体感、翻车现场或强反常识结论（如「花钱充的顶级 AI，聊到三十轮为什么突然失忆？」），先钩住好奇心。\n"
+            "- 去学术词条化破案结构：禁止从枯燥论文名词或公式直接讲起；请按「反常识现象 → 人们常见错误直觉 → 底层破案真相（配对比/数据反差/流程图）→ 普通人立刻能用的 2~3 条避坑直觉」推进，让非专业观众也能一口气听爽。\n"
+            "- 爆款标题与短封面：`title` 必须突出日常痛点或反常识冲突（避免论文式标题）；`cover_headline` 严格控制在 6~12 个汉字，短促有力、避免手机端折行截断。\n"
+            "- 互动收尾：结尾总结直觉后，自然抛出 1 句低门槛评论区共鸣提问（如「你在用 AI 或数码产品时还遇到过哪种离谱现象？打在评论区聊聊」），严禁出现「下集/下期预告」。"
+        )
+    if clean == "oss_alt":
+        if is_github:
+            return (
+                "\n\n【栏目专属爆款编导策略 · 开源平替单品拆解（高收藏高转发）】\n"
+                "- 黄金前 5 秒痛点直击：第 1 幕开篇第一句先戳破它所平替的收费商业软件/高价订阅/广告弹窗痛点，再亮出本仓库的免费、开源协议与 Star 信任背书。\n"
+                "- 大众实用抄作业视角：不止面向程序员，要让大学生、打工人和数码玩家都能立刻看懂「它平替了谁、能省多少钱、实操界面长什么样、装上就能用的上手方式」；第 5 幕重点用 `CompareMatrixScene` 或 `ChalkboardDiagramScene` 呈现「商业收费软件 vs 这款开源平替」在价格、隐私、广告、速度与真实局限上的客观 PK。\n"
+                "- 爆款标题、短封面与互动收尾：`title` 突出「告别收费会员 / 免费开源平替 / 平替 XX 神器」；`cover_headline` 严格控制在 6~12 个汉字；第 6 幕结尾明确给出「适合谁 / 注意事项」，提醒观众「仓库地址放在简介区，建议先点赞收藏防走丢」，并自然问一句「你电脑里最想找开源平替的收费软件是哪款？打在评论区聊聊」，严禁出现「下集/下期预告」。"
+            )
+        return (
+            "\n\n【栏目专属爆款编导策略 · 开源平替专题/合集（高收藏高转发）】\n"
+            "- 黄金前 5 秒痛点直击：严禁平淡铺垫！第 1 句直接戳破商业软件高价订阅、广告弹窗、功能阉割等真实痛点，迅速甩出免费开源平替方案。\n"
+            "- 大众实用抄作业结构：面向大学生、打工人与数码玩家，讲清「平替了哪款收费软件 → 核心能省什么钱/解决什么痛点 → 真实对比与底层亮点 → 上手门槛与客观局限（绝不无脑吹）」；优先用 `CompareMatrixScene` / `ChalkboardDiagramScene` 展示「收费商业版 vs 开源平替（价格/广告/隐私/跨平台/速度）」直观 PK。\n"
+            "- 爆款标题、短封面与互动收尾：`title` 突出「告别收费会员 / 免费开源平替 / 宝藏神器」；`cover_headline` 严格控制在 6~12 个汉字，避免手机端折行；结尾用 `TakeawaySheetScene` 给出可直接截图的「抄作业清单」，提醒「项目名与地址放在简介区，建议点赞收藏防走丢」，并自然问一句「你电脑里最想找开源平替的收费软件是哪款？打在评论区聊聊」，严禁出现「下集/下期预告」。"
+        )
+    return ""
+
+
 def _build_system_prompt(
     target_duration_sec: int,
     speech_rate: int = 12,
@@ -1121,6 +1177,7 @@ def _build_system_prompt(
     media_assets: list[dict[str, Any]] | None = None,
     allow_auto_media: bool = False,
     visual_style: str = "studio",
+    editorial_preset: str = "default",
 ) -> str:
     budget = _plan_duration_budget(target_duration_sec, speech_rate)
     dur_label = _format_duration_label(target_duration_sec)
@@ -1187,7 +1244,7 @@ def _build_system_prompt(
 3. 时长与字数预算（重要）：目标成片约 {dur_label}（{target_duration_sec} 秒）。全片所有分镜 `lines[].text` 的总字数必须达到 {min_chars}~{max_chars} 字！请规划 {scene_count} 个分镜，每幕安排 {min_lines}~{max_lines} 句口播，每句 20~42 字、干脆有停顿感（hold 0.18~0.32s）。切忌偷懒只写几句短话导致视频不到目标时长！同时注意：尽量不要在口播或标题中硬写「今天用 X 分钟 / X 秒带你…」；如果确实提到视频时长，必须严格与本次目标时长「{dur_label}」一致，绝不可写成其他时长。
 4. 发音保真：展示字幕 text 里可以自然保留 `9.11`、`3.14`、`105.3%`；严禁在 `pronunciation_map` 或 `spoken` 中输出任何国际音标（IPA，如 `vaɪb`、`ˈkoʊdɪŋ`）！常见英文专有名词（如 `Vibe Coding`、`Copilot`、`Cursor`、`Agent`、`Claude`、`ChatGPT` 等）请直接保留在原句中交由双语 TTS 引擎自然朗读，仅需为易错缩写或特殊数字填简单读法（如 `"GPT-3": "G P T 三"`、`"BPE": "B P E"`）。
 5. 节点精确对齐：每条 cue 的 `match` 必须是该句实际读音文字中连续出现的子串！若无把握命中可少放节点。
-6. 组件 Props 贴合主题：使用 `ChatBugScene` 时，请同时填写贴合本集主题的 `codeFooterLeft`、`codeFooterRight`、`chatBadge`，非纠错对比时将 `q1Tag`、`q2Tag` 留空 `""` 并设 `q2Strike: false`；使用 `TakeawaySheetScene` 时，可用 `footerNote` 填写一句收束金句，严禁输出 `nextEpisode` 字段或任何「下集/下期预告」内容。{media_guidance}
+6. 组件 Props 贴合主题：使用 `ChatBugScene` 时，请同时填写贴合本集主题的 `codeFooterLeft`、`codeFooterRight`、`chatBadge`，非纠错对比时将 `q1Tag`、`q2Tag` 留空 `""` 并设 `q2Strike: false`；使用 `TakeawaySheetScene` 时，可用 `footerNote` 填写一句收束金句，严禁输出 `nextEpisode` 字段或任何「下集/下期预告」内容。{media_guidance}{_editorial_preset_guidance(editorial_preset, is_github=False)}
 
 可用的视觉组件（`component` 必须严格使用以下 {len(REGISTERED_COMPONENTS)} 个之一，可多幕复用）与 Props 格式：
 {_component_catalog_guide()}
@@ -1250,6 +1307,7 @@ def _run_generation_loop(
     studio_character: str = "momo",
     studio_mascot: bool = True,
     studio_transitions: bool = True,
+    editorial_preset: str = "default",
     source_repo: SourceRepoMeta | None = None,
     post_sanitize_fn: Callable[[ExplainerScript], ExplainerScript] | None = None,
     media_intents_out: dict[str, dict[str, Any]] | None = None,
@@ -1290,7 +1348,9 @@ def _run_generation_loop(
             if report["ok"]:
                 est_sec = estimate_script_duration_sec(script)
                 narrative_issues = _check_narrative_constraints(
-                    script, target_duration_sec=target_duration_sec
+                    script,
+                    target_duration_sec=target_duration_sec,
+                    editorial_preset=editorial_preset,
                 )
                 score = (not narrative_issues, est_sec >= min_acceptable_sec, est_sec)
                 if best_valid is None or score > best_valid[2]:
@@ -1351,6 +1411,7 @@ def generate_script_from_prompt(
     episode_id: str | None = None,
     episode_number: str = "02",
     series_title: str = "AI 黑盒手记",
+    editorial_preset: str | None = None,
     target_duration_sec: int = 60,
     speaker: str | None = None,
     tts_provider: str = "volc",
@@ -1379,6 +1440,11 @@ def generate_script_from_prompt(
     ep_id = episode_id or _slugify_episode_id(clean_prompt, episode_number)
     budget = _plan_duration_budget(target_duration_sec, speech_rate)
     dur_label = _format_duration_label(target_duration_sec)
+    eff_preset = (
+        editorial_preset
+        if editorial_preset in VALID_EDITORIAL_PRESETS
+        else resolve_editorial_preset(series_title=series_title)
+    )
 
     def _invoke_llm(msgs: list[dict[str, str]]) -> tuple[str, str]:
         if llm_fn is not None:
@@ -1396,6 +1462,7 @@ def generate_script_from_prompt(
                 media_assets=media_assets,
                 allow_auto_media=allow_auto_media,
                 visual_style=visual_style,
+                editorial_preset=eff_preset,
             ),
         },
         {
@@ -1425,6 +1492,7 @@ def generate_script_from_prompt(
         studio_character=studio_character,
         studio_mascot=studio_mascot,
         studio_transitions=studio_transitions,
+        editorial_preset=eff_preset,
         post_sanitize_fn=(
             lambda sc: _ground_episode_media_script(sc, media_assets)
             if media_assets is not None
@@ -1464,6 +1532,8 @@ def _build_github_system_prompt(
     target_duration_sec: int,
     speech_rate: int,
     available_media: list[dict[str, str]],
+    *,
+    editorial_preset: str = "default",
 ) -> str:
     budget = _plan_duration_budget(target_duration_sec, speech_rate)
     dur_label = _format_duration_label(target_duration_sec)
@@ -1504,7 +1574,7 @@ def _build_github_system_prompt(
 
 发音保真与节点对齐规则：
 - 严禁在 `pronunciation_map` 或 `spoken` 中输出任何 IPA 国际音标！英文项目名与常用开发术语（如 `GitHub`、`Docker`、`CLI`、`API`、`FastAPI`、`TypeScript`、`Rust`）直接保留在原句由双语 TTS 朗读，仅在 `pronunciation_map` 中为易读错缩写或版本号提供自然中文/字母读法（如 `"README": "read me"`、`"CLI": "C L I"`）。
-- 每条 cue 的 `match` 必须是该句实际读音中连续出现的子串！
+- 每条 cue 的 `match` 必须是该句实际读音中连续出现的子串！{_editorial_preset_guidance(editorial_preset, is_github=True)}
 
 {media_rule}
 
@@ -1627,6 +1697,7 @@ def generate_github_repo_script(
     episode_id: str | None = None,
     episode_number: str = "01",
     series_title: str = DEFAULT_GITHUB_SERIES_TITLE,
+    editorial_preset: str | None = None,
     target_duration_sec: int = DEFAULT_GITHUB_DURATION_SEC,
     speaker: str | None = None,
     tts_provider: str = "volc",
@@ -1653,6 +1724,11 @@ def generate_github_repo_script(
     ep_id = episode_id or _slugify_episode_id(full_name, episode_number, id_prefix="gh")
     budget = _plan_duration_budget(target_duration_sec, speech_rate)
     dur_label = _format_duration_label(target_duration_sec)
+    eff_preset = (
+        editorial_preset
+        if editorial_preset in VALID_EDITORIAL_PRESETS
+        else resolve_editorial_preset(series_title=series_title)
+    )
     media_assets = [m for m in (dossier.get("media_assets") or []) if isinstance(m, dict)]
 
     def _invoke_llm(msgs: list[dict[str, str]]) -> tuple[str, str]:
@@ -1689,7 +1765,10 @@ def generate_github_repo_script(
         {
             "role": "system",
             "content": _build_github_system_prompt(
-                target_duration_sec, speech_rate, media_assets
+                target_duration_sec,
+                speech_rate,
+                media_assets,
+                editorial_preset=eff_preset,
             ),
         },
         {
@@ -1720,6 +1799,7 @@ def generate_github_repo_script(
         studio_character=studio_character,
         studio_mascot=studio_mascot,
         studio_transitions=studio_transitions,
+        editorial_preset=eff_preset,
         source_repo=repo_meta,
         post_sanitize_fn=lambda sc: _ground_github_script(sc, dossier),
     )

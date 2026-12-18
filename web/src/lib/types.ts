@@ -599,11 +599,13 @@ export interface ExplainerComponentMeta {
 }
 
 export type ExplainerSeriesKind = "general" | "github_repo";
+export type ExplainerEditorialPreset = "default" | "counterintuitive" | "oss_alt";
 
 export interface ExplainerSeries {
   id: string;
   title: string;
   kind: ExplainerSeriesKind;
+  editorial_preset?: ExplainerEditorialPreset;
   accent: string;
   description: string;
   default_duration_sec: number;
@@ -1059,6 +1061,7 @@ export interface BatchItemTemplate {
   repo_url?: string | null;
   series_id?: string | null;
   series_title?: string | null;
+  editorial_preset?: ExplainerEditorialPreset | null;
   episode_id?: string | null;
   target_duration_sec: number;
   speaker?: string | null;

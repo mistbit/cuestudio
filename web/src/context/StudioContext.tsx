@@ -93,6 +93,7 @@ const SERIES_FALLBACK: ExplainerSeries = {
   id: "ai-blackbox",
   title: "AI 黑盒手记",
   kind: "general",
+  editorial_preset: "default",
   accent: "#007aff",
   description: "一句话生成 3–7 分钟硬核计算机与 AI 原理动画",
   default_duration_sec: 180,
@@ -138,6 +139,7 @@ function isLiveTask(t: TaskItem): boolean {
 export interface ExplainerPromptIntent {
   mode: "new" | "revise";
   text?: string;
+  repoUrl?: string;
   nonce: number;
 }
 
@@ -264,7 +266,11 @@ interface StudioContextValue {
   explainerSidebarItems: ExplainerSidebarItem[];
   dismissExplainerJob: (jobId: string) => void;
   explainerPromptIntent: ExplainerPromptIntent | null;
-  triggerExplainerPrompt: (opts: { mode: "new" | "revise"; text?: string }) => void;
+  triggerExplainerPrompt: (opts: {
+    mode: "new" | "revise";
+    text?: string;
+    repoUrl?: string;
+  }) => void;
   explainerAdvancedOpen: boolean;
   setExplainerAdvancedOpen: React.Dispatch<React.SetStateAction<boolean>>;
   explainerCreateOpen: boolean;
@@ -1466,10 +1472,11 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   );
 
   const triggerExplainerPrompt = useCallback(
-    (opts: { mode: "new" | "revise"; text?: string }) => {
+    (opts: { mode: "new" | "revise"; text?: string; repoUrl?: string }) => {
       setExplainerPromptIntent({
         mode: opts.mode,
         text: opts.text,
+        repoUrl: opts.repoUrl,
         nonce: Date.now() + Math.random(),
       });
     },

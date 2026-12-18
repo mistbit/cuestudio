@@ -8,7 +8,11 @@ import {
   isExplainerJobLive,
 } from "../../lib/explainer";
 import { cn } from "../../lib/format";
-import type { ExplainerDetail, ExplainerJob } from "../../lib/types";
+import type {
+  ExplainerDetail,
+  ExplainerEditorialPreset,
+  ExplainerJob,
+} from "../../lib/types";
 import { Button, Switch } from "../ui/Primitives";
 
 const AUTO_BUILD_STORAGE_KEY = "cuestudio_explainer_auto_build";
@@ -100,6 +104,46 @@ const QUICK_CHIPS = {
       prompt: "大模型为什么会一本正经地胡说八道？从自回归概率采样原理解释幻觉",
     },
   ],
+  counterintuitive: [
+    {
+      label: "为什么 AI 越聊越傻",
+      prompt: "为什么 AI 越聊越傻？从日常长对话翻车体感破案，拆解上下文腐烂与注意力稀释，给出 3 条实用避坑直觉",
+    },
+    {
+      label: "微信占 80G 存储黑洞",
+      prompt: "为什么微信轻轻松松占掉手机 80G 空间？拆解聊天软件的重复文件缓存与本地存储黑洞",
+    },
+    {
+      label: "B站 1080P 为何发糊",
+      prompt: "为什么同样是 1080P，有的视频糊成马赛克，电影原盘却清晰到离谱？拆解码率与视频压缩真相",
+    },
+    {
+      label: "AI 为何一本正经胡说",
+      prompt: "大模型为什么总喜欢一本正经胡说八道？不是它爱撒谎，是自回归预测和训练奖励逼着它编",
+    },
+  ],
+  oss_alt: [
+    {
+      label: "LocalSend 平替传文件",
+      repoUrl: "https://github.com/localsend/localsend",
+      prompt: "重点对比微信压缩画质与网盘限速充会员痛点，讲清全平台免费无广告局域网秒传体验",
+    },
+    {
+      label: "Stirling-PDF 平替付费 PDF",
+      repoUrl: "https://github.com/Stirling-Tools/Stirling-PDF",
+      prompt: "重点对比收费 PDF 软件年费会员痛点，展示本地免费隐私安全的全能 PDF 平替方案",
+    },
+    {
+      label: "RustDesk 平替商业远控",
+      repoUrl: "https://github.com/rustdesk/rustdesk",
+      prompt: "重点对比商业远程桌面限速与广告弹窗痛点，讲清免费开源、隐私安全与自建中继优势",
+    },
+    {
+      label: "5 个平替收费软件合集",
+      repoUrl: "",
+      prompt: "告别高价会员和流氓弹窗！盘点 5 款真正免费无广告的 GitHub 开源平替神器（覆盖 PDF、传文件、远控、录屏、下载），给出一张可直接抄作业的对比清单",
+    },
+  ],
   github: [
     {
       label: "astral-sh/uv",
@@ -167,6 +211,9 @@ export function ExplainerDirector() {
   const [studioTransitions, setStudioTransitions] = useState(
     () => activeExplainerSeries.default_studio_transitions !== false,
   );
+  const [editorialPreset, setEditorialPreset] = useState<ExplainerEditorialPreset>(
+    () => activeExplainerSeries.editorial_preset || "default",
+  );
   const [autoBuild, setAutoBuildState] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(AUTO_BUILD_STORAGE_KEY) === "1";
@@ -218,13 +265,16 @@ export function ExplainerDirector() {
   }, [explainerScript]);
 
   useEffect(() => {
+    setRepoInput("");
     setDurationSec(activeExplainerSeries.default_duration_sec || 180);
     setVisualStyle(activeExplainerSeries.default_visual_style || "studio");
     setStudioCharacter(activeExplainerSeries.default_studio_character || "momo");
     setStudioMascot(activeExplainerSeries.default_studio_mascot !== false);
     setStudioTransitions(activeExplainerSeries.default_studio_transitions !== false);
+    setEditorialPreset(activeExplainerSeries.editorial_preset || "default");
   }, [
     activeExplainerSeries.id,
+    activeExplainerSeries.editorial_preset,
     activeExplainerSeries.default_duration_sec,
     activeExplainerSeries.default_visual_style,
     activeExplainerSeries.default_studio_character,
@@ -280,6 +330,9 @@ export function ExplainerDirector() {
     if (explainerPromptIntent.text !== undefined) {
       setPromptText(explainerPromptIntent.text);
     }
+    if (explainerPromptIntent.repoUrl !== undefined) {
+      setRepoInput(explainerPromptIntent.repoUrl);
+    }
     setFocused(true);
     window.requestAnimationFrame(() => {
       if (nextMode === "new" && activeExplainerSeries.kind === "github_repo") {
@@ -308,9 +361,12 @@ export function ExplainerDirector() {
   const demoteSubmit =
     isRevise && !isDraftStub && !hasVideo && !promptText.trim() && !focused;
   const isGithubMode = !isRevise && activeExplainerSeries.kind === "github_repo";
+  const activePreset: ExplainerEditorialPreset = editorialPreset || "default";
+  const isOptionalGithubMode = !isRevise && !isGithubMode && activePreset === "oss_alt";
+  const showRepoBar = isGithubMode || isOptionalGithubMode;
   const parsedRepo = useMemo(
-    () => (isGithubMode ? parseGithubRepoInput(repoInput) : null),
-    [isGithubMode, repoInput],
+    () => (showRepoBar ? parseGithubRepoInput(repoInput) : null),
+    [showRepoBar, repoInput],
   );
 
   const handleAppendPendingFiles = useCallback(
@@ -337,6 +393,7 @@ export function ExplainerDirector() {
 
   const handleGenerate = async () => {
     const cleanPrompt = promptText.trim();
+    const cleanRepoInput = repoInput.trim();
     if (isGithubMode) {
       if (!parsedRepo) {
         notice("请先粘贴有效的 GitHub 仓库链接（如 https://github.com/astral-sh/uv）");
@@ -344,7 +401,12 @@ export function ExplainerDirector() {
         repoInputRef.current?.focus();
         return;
       }
-    } else if (cleanPrompt.length < 2) {
+    } else if (isOptionalGithubMode && cleanRepoInput && !parsedRepo) {
+      notice("GitHub 仓库链接格式有误（如 https://github.com/localsend/localsend），或留空改用主题合集");
+      setFocused(true);
+      repoInputRef.current?.focus();
+      return;
+    } else if (!parsedRepo && cleanPrompt.length < 2) {
       notice(isRevise ? "请输入修改指令" : "请先输入描述视频主题的提示词");
       setFocused(true);
       textareaRef.current?.focus();
@@ -400,15 +462,17 @@ export function ExplainerDirector() {
       }
 
       const effectiveNewFlow = !isRevise || isDraftStub;
+      const hasBoundRepo = Boolean(showRepoBar && parsedRepo);
       const job = await explainerApi<ExplainerJob>("generate", {
         method: "POST",
         body: {
-          prompt: isGithubMode ? cleanPrompt || parsedRepo!.url : cleanPrompt,
+          prompt: hasBoundRepo ? cleanPrompt || parsedRepo!.url : cleanPrompt,
           mode: effectiveNewFlow ? "new" : "revise",
           episode_id: targetEpisodeId,
-          repo_url: isGithubMode ? parsedRepo!.url : null,
+          repo_url: hasBoundRepo ? parsedRepo!.url : null,
           series_id: effectiveNewFlow ? activeExplainerSeries.id : undefined,
           series_title: effectiveNewFlow ? activeExplainerSeries.title : undefined,
+          editorial_preset: effectiveNewFlow ? activePreset : undefined,
           target_duration_sec: durationSec,
           speaker: speaker || null,
           visual_style: effectiveNewFlow ? visualStyle : undefined,
@@ -421,7 +485,7 @@ export function ExplainerDirector() {
         },
       });
       setPromptText("");
-      if (isGithubMode) setRepoInput("");
+      if (showRepoBar) setRepoInput("");
       setFocused(false);
       trackExplainerJob(job, { focusEpisode: effectiveNewFlow });
       const epNum = extractEpisodeNumber(job.episode_id, job.episode_number);
@@ -448,7 +512,7 @@ export function ExplainerDirector() {
   };
 
   const showQuickChips =
-    focused && (isGithubMode ? !repoInput.trim() : !promptText.trim());
+    focused && (showRepoBar ? !repoInput.trim() && !promptText.trim() : !promptText.trim());
 
   return (
     <div
@@ -500,6 +564,22 @@ export function ExplainerDirector() {
 
           {!isRevise && (
             <>
+              <div className="flex items-center justify-between gap-2 text-[12px]">
+                <span className="text-[var(--muted)]">叙事策略</span>
+                <select
+                  value={editorialPreset}
+                  onChange={(e) =>
+                    setEditorialPreset(e.target.value as ExplainerEditorialPreset)
+                  }
+                  aria-label="叙事策略"
+                  className="apple-input w-36 py-1 text-[12px]"
+                >
+                  <option value="default">标准深度科普</option>
+                  <option value="counterintuitive">反直觉破案向</option>
+                  <option value="oss_alt">开源平替省钱向</option>
+                </select>
+              </div>
+
               <div className="flex items-center justify-between gap-2 text-[12px]">
                 <span className="text-[var(--muted)]">画面风格</span>
                 <select
@@ -663,10 +743,15 @@ export function ExplainerDirector() {
           </div>
         )}
 
-        {/* Explicit GitHub URL bar when active series is github_repo */}
-        {isGithubMode && (
+        {/* Explicit or optional GitHub URL bar when active series is github_repo or oss_alt */}
+        {showRepoBar && (
           <div className="flex items-center gap-2 border-b border-[var(--edge)] bg-[var(--surface-sub)]/60 px-3.5 py-2">
-            <GitBranch className="h-3.5 w-3.5 shrink-0 text-[#ff9500]" />
+            <GitBranch
+              className={cn(
+                "h-3.5 w-3.5 shrink-0",
+                isOptionalGithubMode ? "text-[#34c759]" : "text-[#ff9500]",
+              )}
+            />
             <input
               ref={repoInputRef}
               type="text"
@@ -680,7 +765,11 @@ export function ExplainerDirector() {
                   void handleGenerate();
                 }
               }}
-              placeholder="粘贴 GitHub 仓库链接（如 https://github.com/astral-sh/uv）"
+              placeholder={
+                isOptionalGithubMode
+                  ? "可选：粘贴单个 GitHub 仓库做单品平替拆解，留空则按下方主题生成平替合集"
+                  : "粘贴 GitHub 仓库链接（如 https://github.com/astral-sh/uv）"
+              }
               aria-label="GitHub 仓库链接"
               className="min-w-0 flex-1 bg-transparent font-mono text-[12.5px] text-[var(--ink)] placeholder:font-sans placeholder:text-[var(--muted)] focus:outline-none"
             />
@@ -690,7 +779,7 @@ export function ExplainerDirector() {
               </span>
             ) : (
               <span className="shrink-0 text-[10.5px] font-medium text-[var(--muted)]">
-                {activeExplainerSeries.title}
+                {isOptionalGithubMode ? "单品链接可选" : activeExplainerSeries.title}
               </span>
             )}
           </div>
@@ -714,7 +803,27 @@ export function ExplainerDirector() {
                     {c.label}
                   </button>
                 ))
-              : (isRevise ? QUICK_CHIPS.revise : QUICK_CHIPS.general).map((c) => (
+              : !isRevise && activePreset === "oss_alt"
+                ? QUICK_CHIPS.oss_alt.map((c) => (
+                    <button
+                      key={c.label}
+                      type="button"
+                      onClick={() => {
+                        setRepoInput(c.repoUrl);
+                        setPromptText(c.prompt);
+                        textareaRef.current?.focus();
+                      }}
+                      className="rounded-full border border-[var(--edge)] bg-[var(--surface)]/80 px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-2)] transition hover:border-[var(--accent)] hover:text-[var(--accent-text)]"
+                    >
+                      {c.label}
+                    </button>
+                  ))
+                : (isRevise
+                    ? QUICK_CHIPS.revise
+                    : activePreset === "counterintuitive"
+                      ? QUICK_CHIPS.counterintuitive
+                      : QUICK_CHIPS.general
+                  ).map((c) => (
                   <button
                     key={c.label}
                     type="button"
@@ -791,7 +900,11 @@ export function ExplainerDirector() {
                     ? "告诉 AI 怎么微调这一集剧本…（支持 ⌘V 贴图，Enter 发送）"
                     : isGithubMode
                       ? "补充讲解侧重点（可选，如：重点讲架构原理与选型对比）…"
-                      : `在「${activeExplainerSeries.title}」新建一集：输入主题或 ⌘V 贴图（Enter 发送）…`
+                      : activePreset === "oss_alt"
+                        ? "输入要平替的收费软件/痛点主题，或上方粘贴单个 GitHub 仓库链接（Enter 发送）…"
+                        : activePreset === "counterintuitive"
+                          ? "输入反常识现象或日常科技痛点（如：为什么 AI 越聊越傻？Enter 发送）…"
+                          : `在「${activeExplainerSeries.title}」新建一集：输入主题或 ⌘V 贴图（Enter 发送）…`
               }
               className="w-full resize-none overflow-hidden border-0 bg-transparent text-[13px] leading-relaxed text-[var(--ink)] placeholder:text-[var(--muted)] focus:outline-none"
             />
@@ -899,6 +1012,31 @@ export function ExplainerDirector() {
                   直接出片
                 </button>
               </div>
+
+              {!isRevise && activePreset !== "default" && (
+                <button
+                  type="button"
+                  onClick={() => setOptsOpen(true)}
+                  title="点击切换本集 B 站叙事策略"
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold transition",
+                    activePreset === "counterintuitive"
+                      ? "bg-[#ff3b30]/12 text-[#ff3b30] hover:bg-[#ff3b30]/18"
+                      : "bg-[#34c759]/14 text-[#1f9d45] hover:bg-[#34c759]/22 dark:text-[#4ade80]",
+                  )}
+                >
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{
+                      background:
+                        activePreset === "counterintuitive" ? "#ff3b30" : "#34c759",
+                    }}
+                  />
+                  <span>
+                    {activePreset === "counterintuitive" ? "反直觉破案" : "开源平替"}
+                  </span>
+                </button>
+              )}
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">

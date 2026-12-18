@@ -248,7 +248,15 @@ export function CommandPalette() {
       list.push({
         id: `series-${series.id}`,
         title: `切换科普栏目 · ${series.title}`,
-        subtitle: series.description || (series.kind === "github_repo" ? "GitHub 开源拆解" : "通用科普动画"),
+        subtitle:
+          series.description ||
+          (series.kind === "github_repo"
+            ? "GitHub 开源拆解"
+            : series.editorial_preset === "counterintuitive"
+              ? "反直觉破案科普"
+              : series.editorial_preset === "oss_alt"
+                ? "开源平替神器拆解"
+                : "通用科普动画"),
         cat: "科普栏目",
         icon: <Sparkles className="h-4 w-4" />,
         run: () => switchExplainerSeries(series.id),

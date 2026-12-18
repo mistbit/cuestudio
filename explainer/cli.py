@@ -189,7 +189,8 @@ def cmd_publish_bilibili(args: argparse.Namespace) -> int:
 def cmd_plan(args: argparse.Namespace) -> int:
     ep_dir = (args.episodes_dir or ROOT / "explainer" / "episodes").resolve()
     ep_dir.mkdir(parents=True, exist_ok=True)
-    ep_num, auto_id = next_episode_slot(ep_dir, args.prompt)
+    scoped_series = None if args.series_title == "AI 黑盒手记" else args.series_title
+    ep_num, auto_id = next_episode_slot(ep_dir, args.prompt, series_title=scoped_series)
     ep_id = args.episode_id or auto_id
     print(f"[AI] 根据提示词生成剧本 ({ep_id}, 目标 {args.duration}s)...", flush=True)
     script, report = generate_script_from_prompt(
@@ -197,6 +198,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         episode_id=ep_id,
         episode_number=args.episode_number or ep_num,
         series_title=args.series_title,
+        editorial_preset=getattr(args, "preset", None),
         target_duration_sec=args.duration,
         speaker=args.speaker,
         tts_provider=args.provider,
@@ -276,6 +278,7 @@ def cmd_plan_github(args: argparse.Namespace) -> int:
         episode_id=ep_id,
         episode_number=eff_num,
         series_title=args.series_title,
+        editorial_preset=getattr(args, "preset", None),
         target_duration_sec=args.duration,
         speaker=args.speaker,
         tts_provider=args.provider,
@@ -409,6 +412,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--episode-id", type=str, default=None, help="自定义剧集 ID")
     p_plan.add_argument("--episode-number", type=str, default=None, help="自定义期号")
     p_plan.add_argument("--series-title", type=str, default="AI 黑盒手记", help="系列名")
+    p_plan.add_argument(
+        "--preset",
+        choices=("default", "counterintuitive", "oss_alt"),
+        default=None,
+        help="栏目叙事预设（默认按系列名自动识别：counterintuitive 反直觉科普 / oss_alt 开源平替）",
+    )
     p_plan.add_argument("--duration", type=int, default=60, help="目标时长（秒）")
     p_plan.add_argument("--provider", choices=("volc", "mlx"), default="volc", help="配音后端")
     p_plan.add_argument("--speaker", type=str, default=None, help="默认音色 ID")
@@ -426,6 +435,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=str,
         default=DEFAULT_GITHUB_SERIES_TITLE,
         help="栏目系列名称",
+    )
+    p_gh.add_argument(
+        "--preset",
+        choices=("default", "counterintuitive", "oss_alt"),
+        default=None,
+        help="栏目叙事预设（默认按系列名自动识别：oss_alt 开源平替）",
     )
     p_gh.add_argument(
         "--duration",

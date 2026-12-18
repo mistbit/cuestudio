@@ -247,15 +247,29 @@ export function BatchBuilderDrawer({
         .map((s) => s.trim())
         .filter(Boolean);
       if (!lines.length) return;
+      const selectedExpSeries = (meta?.explainer_series || []).find(
+        (s) => s.id === expSeriesId,
+      );
       const created = lines.map((line) => {
         const isRepo = /github\.com\/[^/\s]+\/[^/\s]+/i.test(line);
         const short = line.length > 26 ? `${line.slice(0, 25)}…` : line;
+        const prefixLabel =
+          selectedExpSeries?.editorial_preset === "counterintuitive"
+            ? "反直觉科普"
+            : selectedExpSeries?.editorial_preset === "oss_alt"
+              ? isRepo
+                ? "开源平替单品"
+                : "开源平替合集"
+              : isRepo
+                ? "GitHub 拆解"
+                : "科普动画";
         return makeBatchItem({
           task_type: "explainer_generate",
-          label: isRepo ? `GitHub 拆解 · ${short}` : `科普动画 · ${short}`,
+          label: `${prefixLabel} · ${short}`,
           prompt: isRepo ? "" : line,
           repo_url: isRepo ? line : null,
           series_id: expSeriesId || null,
+          editorial_preset: selectedExpSeries?.editorial_preset || null,
           target_duration_sec: expDuration,
           auto_source_media: expAutoMedia,
           auto_build: expAutoBuild,
@@ -648,7 +662,11 @@ export function BatchBuilderDrawer({
                       value={expPromptsText}
                       onChange={(e) => setExpPromptsText(e.target.value)}
                       placeholder={
-                        "为什么大模型数不对 strawberry 里有几个 r？\nhttps://github.com/astral-sh/uv"
+                        expSeriesId === "counterintuitive-lab"
+                          ? "为什么 AI 越聊越傻？拆解长对话里的上下文腐烂\n为什么微信轻轻松松占掉手机 80G 空间？"
+                          : expSeriesId === "oss-alternatives"
+                            ? "https://github.com/localsend/localsend\n告别高价 PDF 与传文件会员！盘点 5 个免费开源平替神器"
+                            : "为什么 AI 越聊越傻？\nhttps://github.com/localsend/localsend"
                       }
                       className="apple-input w-full resize-y py-2 font-normal"
                     />
@@ -664,6 +682,13 @@ export function BatchBuilderDrawer({
                         {(meta?.explainer_series || []).map((s) => (
                           <option key={s.id} value={s.id}>
                             {s.title}
+                            {s.editorial_preset === "counterintuitive"
+                              ? "（反直觉破案）"
+                              : s.editorial_preset === "oss_alt"
+                                ? "（单品 / 合集平替）"
+                                : s.kind === "github_repo"
+                                  ? "（GitHub 拆解）"
+                                  : ""}
                           </option>
                         ))}
                       </select>

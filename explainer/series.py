@@ -15,6 +15,10 @@ from explainer.schema import ExplainerScript, load_script
 
 SERIES_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+EditorialPreset = Literal["default", "counterintuitive", "oss_alt"]
+VALID_EDITORIAL_PRESETS: frozenset[str] = frozenset(
+    {"default", "counterintuitive", "oss_alt"}
+)
 
 DEFAULT_ACCENTS = (
     "#007aff",
@@ -34,6 +38,7 @@ class ExplainerSeries(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,47}$")
     title: str = Field(min_length=1, max_length=64)
     kind: Literal["general", "github_repo"] = "general"
+    editorial_preset: EditorialPreset = "default"
     accent: str = Field(default="#007aff", pattern=r"^#[0-9a-fA-F]{6}$")
     description: str = Field(default="", max_length=240)
     default_duration_sec: int = Field(default=180, ge=20, le=600)
@@ -50,8 +55,29 @@ BUILTIN_SERIES: tuple[ExplainerSeries, ...] = (
         id="ai-blackbox",
         title="AI 黑盒手记",
         kind="general",
+        editorial_preset="default",
         accent="#007aff",
         description="一句话生成 3–7 分钟硬核计算机与 AI 原理动画",
+        default_duration_sec=180,
+        builtin=True,
+    ),
+    ExplainerSeries(
+        id="counterintuitive-lab",
+        title="反直觉科普",
+        kind="general",
+        editorial_preset="counterintuitive",
+        accent="#ff3b30",
+        description="从日常诡异体感与反常识痛点破案切入，用高密度动画讲透 AI 与科技真相",
+        default_duration_sec=180,
+        builtin=True,
+    ),
+    ExplainerSeries(
+        id="oss-alternatives",
+        title="开源平替",
+        kind="general",
+        editorial_preset="oss_alt",
+        accent="#34c759",
+        description="告别高价订阅与流氓软件！拆解免费开源平替神器（支持贴 GitHub 仓库或合集横评）",
         default_duration_sec=180,
         builtin=True,
     ),
@@ -59,6 +85,7 @@ BUILTIN_SERIES: tuple[ExplainerSeries, ...] = (
         id="github-3min",
         title="3分钟开源拆解",
         kind="github_repo",
+        editorial_preset="default",
         accent="#ff9500",
         description="粘贴 GitHub 仓库链接，自动采编实拍生成 3 分钟开源拆解",
         default_duration_sec=180,
@@ -67,6 +94,32 @@ BUILTIN_SERIES: tuple[ExplainerSeries, ...] = (
 )
 
 _BUILTIN_IDS = frozenset(s.id for s in BUILTIN_SERIES)
+
+
+def resolve_editorial_preset(
+    series: ExplainerSeries | None = None,
+    *,
+    series_id: str | None = None,
+    series_title: str | None = None,
+) -> EditorialPreset:
+    """Resolve the active Bilibili editorial preset from series config, ID, or title."""
+    if series is not None and series.editorial_preset != "default":
+        return series.editorial_preset
+
+    eff_id = (series.id if series is not None else (series_id or "")).strip().lower()
+    if eff_id == "counterintuitive-lab":
+        return "counterintuitive"
+    if eff_id == "oss-alternatives":
+        return "oss_alt"
+
+    eff_title = (
+        series.title if series is not None else (series_title or "")
+    ).strip()
+    if "反直觉" in eff_title or "反常识" in eff_title:
+        return "counterintuitive"
+    if "开源平替" in eff_title or ("平替" in eff_title and "开源" in eff_title):
+        return "oss_alt"
+    return "default"
 
 
 def _registry_path(output_dir: Path) -> Path:
@@ -199,6 +252,7 @@ def load_series_catalog(
             id=sid,
             title=title,
             kind="github_repo" if has_github else "general",
+            editorial_preset=resolve_editorial_preset(series_id=sid, series_title=title),
             accent=accent,
             description="",
             default_duration_sec=180,
@@ -279,14 +333,38 @@ def create_series(
     if not HEX_COLOR_RE.fullmatch(accent):
         accent = "#007aff"
 
+    raw_preset = str(payload.get("editorial_preset") or "default").strip().lower()
+    if raw_preset not in VALID_EDITORIAL_PRESETS:
+        raise ValueError("不支持的栏目叙事预设。")
+    editorial_preset: EditorialPreset = raw_preset  # type: ignore[assignment]
+
+    raw_vstyle = str(payload.get("default_visual_style") or "studio").strip().lower()
+    visual_style: Literal["studio", "classic"] = "classic" if raw_vstyle == "classic" else "studio"
+    studio_character = str(payload.get("default_studio_character") or "momo").strip() or "momo"
+    studio_mascot = (
+        bool(payload["default_studio_mascot"])
+        if payload.get("default_studio_mascot") is not None
+        else (visual_style == "studio")
+    )
+    studio_transitions = (
+        bool(payload["default_studio_transitions"])
+        if payload.get("default_studio_transitions") is not None
+        else (visual_style == "studio")
+    )
+
     series = ExplainerSeries(
         id=sid,
         title=title,
         kind=payload.get("kind") or "general",
+        editorial_preset=editorial_preset,
         accent=accent,
         description=str(payload.get("description") or "").strip(),
         default_duration_sec=int(payload.get("default_duration_sec") or 180),
         default_speaker=str(payload.get("default_speaker") or "").strip(),
+        default_visual_style=visual_style,
+        default_studio_character=studio_character,
+        default_studio_mascot=studio_mascot,
+        default_studio_transitions=studio_transitions,
         builtin=False,
     )
     updated_catalog = [*catalog, series]
@@ -325,10 +403,25 @@ def update_series(
     if not HEX_COLOR_RE.fullmatch(accent):
         raise ValueError("栏目主题色必须是 #RRGGBB 十六进制颜色。")
 
+    if patch.get("editorial_preset") is not None:
+        raw_preset = str(patch["editorial_preset"]).strip().lower()
+        if raw_preset not in VALID_EDITORIAL_PRESETS:
+            raise ValueError("不支持的栏目叙事预设。")
+        next_preset: EditorialPreset = raw_preset  # type: ignore[assignment]
+    else:
+        next_preset = target.editorial_preset
+
+    next_vstyle: Literal["studio", "classic"] = (
+        "classic"
+        if str(patch["default_visual_style"]).strip().lower() == "classic"
+        else "studio"
+    ) if patch.get("default_visual_style") is not None else target.default_visual_style
+
     updated = ExplainerSeries(
         id=target.id,
         title=new_title,
         kind=patch.get("kind") if patch.get("kind") is not None else target.kind,
+        editorial_preset=next_preset,
         accent=accent,
         description=(
             str(patch["description"]).strip()
@@ -344,6 +437,22 @@ def update_series(
             str(patch["default_speaker"]).strip()
             if patch.get("default_speaker") is not None
             else target.default_speaker
+        ),
+        default_visual_style=next_vstyle,
+        default_studio_character=(
+            str(patch["default_studio_character"]).strip() or "momo"
+            if patch.get("default_studio_character") is not None
+            else target.default_studio_character
+        ),
+        default_studio_mascot=(
+            bool(patch["default_studio_mascot"])
+            if patch.get("default_studio_mascot") is not None
+            else target.default_studio_mascot
+        ),
+        default_studio_transitions=(
+            bool(patch["default_studio_transitions"])
+            if patch.get("default_studio_transitions") is not None
+            else target.default_studio_transitions
         ),
         builtin=target.builtin,
     )

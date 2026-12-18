@@ -29,6 +29,104 @@ import { ExplainerPendingWorkspace } from "./ExplainerPendingWorkspace";
 import { ExplainerStage } from "./ExplainerStage";
 import { ExplainerVoiceCover } from "./ExplainerVoiceCover";
 
+const EMPTY_SERIES_STARTERS: Record<
+  "counterintuitive" | "oss_alt" | "github_repo" | "general",
+  Array<{ tag: string; title: string; subtitle: string; prompt: string; repoUrl?: string }>
+> = {
+  counterintuitive: [
+    {
+      tag: "AI 体感破案",
+      title: "为什么 AI 越聊越傻？",
+      subtitle: "拆解长对话上下文腐烂与 U 型注意力盲区",
+      prompt:
+        "为什么 AI 越聊越傻？从日常长对话翻车体感破案，拆解上下文腐烂与注意力稀释，给出 3 条实用避坑直觉",
+    },
+    {
+      tag: "国民手机痛点",
+      title: "微信为何轻松占掉 80G 空间？",
+      subtitle: "拆解聊天软件重复文件缓存与本地存储黑洞",
+      prompt:
+        "为什么微信轻轻松松占掉手机 80G 空间？拆解聊天软件的重复文件缓存与本地存储黑洞",
+    },
+    {
+      tag: "B站原生共鸣",
+      title: "同样 1080P 为何有的糊成马赛克？",
+      subtitle: "拆解码率、动态压缩与电影原盘的画质真相",
+      prompt:
+        "为什么同样是 1080P，有的视频糊成马赛克，电影原盘却清晰到离谱？拆解码率与视频压缩真相",
+    },
+  ],
+  oss_alt: [
+    {
+      tag: "单品平替 · 局域网秒传",
+      title: "LocalSend 平替网盘与隔空投送",
+      subtitle: "全平台免费无广告，大文件局域网直传不压缩",
+      repoUrl: "https://github.com/localsend/localsend",
+      prompt:
+        "重点对比微信压缩画质与网盘限速充会员痛点，讲清全平台免费无广告局域网秒传体验",
+    },
+    {
+      tag: "单品平替 · PDF 会员终结者",
+      title: "Stirling-PDF 平替收费 PDF 软件",
+      subtitle: "本地免费部署全能 PDF 工具箱，告别年费会员",
+      repoUrl: "https://github.com/Stirling-Tools/Stirling-PDF",
+      prompt:
+        "重点对比收费 PDF 软件年费会员痛点，展示本地免费隐私安全的全能 PDF 平替方案",
+    },
+    {
+      tag: "高收藏合集",
+      title: "5 个平替收费软件的开源神器",
+      subtitle: "覆盖 PDF、传文件、远控、录屏与下载的抄作业清单",
+      repoUrl: "",
+      prompt:
+        "告别高价会员和流氓弹窗！盘点 5 款真正免费无广告的 GitHub 开源平替神器（覆盖 PDF、传文件、远控、录屏、下载），给出一张可直接抄作业的对比清单",
+    },
+  ],
+  github_repo: [
+    {
+      tag: "Rust 提速百倍",
+      title: "3 分钟拆解 astral-sh/uv",
+      subtitle: "Rust 重写 Python 包管理器的性能真相",
+      repoUrl: "https://github.com/astral-sh/uv",
+      prompt: "重点讲清 Rust 实现为何比 pip 快 10-100 倍以及与 poetry/conda 的取舍",
+    },
+    {
+      tag: "AI 浏览器代理",
+      title: "3 分钟拆解 browser-use",
+      subtitle: "DOM 抽取与视觉驱动自动操控浏览器",
+      repoUrl: "https://github.com/browser-use/browser-use",
+      prompt: "拆解 AI Agent 如何通过 DOM 抽取与视觉驱动自动化操作浏览器",
+    },
+    {
+      tag: "AI 视频工坊",
+      title: "3 分钟拆解 mistbit/cuestudio",
+      subtitle: "词级音画强制对齐与 Remotion 分镜增量缓存",
+      repoUrl: "https://github.com/mistbit/cuestudio",
+      prompt: "重点讲清音画强制对齐与 Remotion 分镜增量缓存流水线",
+    },
+  ],
+  general: [
+    {
+      tag: "大模型原理",
+      title: "KV Cache 为何提速 10 倍？",
+      subtitle: "结合显存开销与重复计算直观讲清缓存机制",
+      prompt: "KV Cache 为什么能让大模型推理速度提升 10 倍？结合显存与重复计算讲清楚",
+    },
+    {
+      tag: "Transformer 核心",
+      title: "注意力计算为何除以 √d_k？",
+      subtitle: "从梯度消失反直觉现象推导缩放点积原理",
+      prompt: "为什么 Transformer 注意力计算要除以 √d_k？用反直觉现象切入再拆解原理",
+    },
+    {
+      tag: "大模型现象",
+      title: "大模型为何一本正经胡说八道？",
+      subtitle: "从自回归概率采样原理解释幻觉来源",
+      prompt: "大模型为什么会一本正经地胡说八道？从自回归概率采样原理解释幻觉",
+    },
+  ],
+};
+
 export function ExplainerView() {
   const {
     explainerMeta,
@@ -46,6 +144,7 @@ export function ExplainerView() {
     toggleStageVisible,
     setExplainerAdvancedOpen,
     setExplainerCreateOpen,
+    triggerExplainerPrompt,
     setExplainerBiliOpen,
     updateExplainerScript,
     switchExplainerSeries,
@@ -356,6 +455,16 @@ export function ExplainerView() {
                 <span className="shrink-0 text-[12px] text-[var(--muted)] tabular-nums">
                   {durStr} · {speakerDisplayName(explainerScript.default_speaker)}
                 </span>
+                {activeExplainerSeries.editorial_preset === "counterintuitive" && (
+                  <span className="inline-flex shrink-0 items-center rounded-full bg-[#ff3b30]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#ff3b30]">
+                    反直觉破案
+                  </span>
+                )}
+                {activeExplainerSeries.editorial_preset === "oss_alt" && (
+                  <span className="inline-flex shrink-0 items-center rounded-full bg-[#34c759]/14 px-2 py-0.5 text-[10.5px] font-semibold text-[#1f9d45] dark:text-[#4ade80]">
+                    开源平替
+                  </span>
+                )}
                 {explainerScript.source_repo?.url && (
                   <a
                     href={explainerScript.source_repo.url}
@@ -569,8 +678,53 @@ export function ExplainerView() {
             <p className="mt-1.5 text-[13px] text-[var(--muted)]">
               {activeExplainerSeries.kind === "github_repo"
                 ? "在下方粘贴 GitHub 仓库链接，AI 导演将自动采编并渲染 3 分钟开源拆解成片。"
-                : "在下方输入科普主题，AI 导演将自动生成分镜剧本并渲染成片。"}
+                : activeExplainerSeries.editorial_preset === "oss_alt"
+                  ? "在下方粘贴单个开源项目链接，或输入要平替的收费软件合集主题，AI 导演将生成高收藏开源平替成片。"
+                  : activeExplainerSeries.editorial_preset === "counterintuitive"
+                    ? "在下方输入日常科技痛点或反常识现象，AI 导演将以「黄金前 5 秒破案」节奏生成高点击科普成片。"
+                    : "在下方输入科普主题，AI 导演将自动生成分镜剧本并渲染成片。"}
             </p>
+            <div className="mt-5 grid gap-2.5 text-left sm:grid-cols-3">
+              {(
+                EMPTY_SERIES_STARTERS[
+                  activeExplainerSeries.kind === "github_repo"
+                    ? "github_repo"
+                    : activeExplainerSeries.editorial_preset === "oss_alt"
+                      ? "oss_alt"
+                      : activeExplainerSeries.editorial_preset === "counterintuitive"
+                        ? "counterintuitive"
+                        : "general"
+                ]
+              ).map((starter) => (
+                <button
+                  key={starter.title}
+                  type="button"
+                  onClick={() =>
+                    triggerExplainerPrompt({
+                      mode: "new",
+                      text: starter.prompt,
+                      repoUrl: starter.repoUrl,
+                    })
+                  }
+                  className="group flex flex-col justify-between gap-1.5 rounded-[12px] border border-[var(--edge)] bg-[var(--surface-sub)]/70 p-3 transition hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]/35"
+                >
+                  <div className="space-y-1">
+                    <span className="inline-block rounded-full bg-[var(--surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--muted)] group-hover:text-[var(--accent-text)]">
+                      {starter.tag}
+                    </span>
+                    <div className="text-[13px] font-bold text-[var(--ink)]">
+                      {starter.title}
+                    </div>
+                    <p className="line-clamp-2 text-[11.5px] leading-snug text-[var(--muted)]">
+                      {starter.subtitle}
+                    </p>
+                  </div>
+                  <span className="pt-1 text-[11px] font-semibold text-[var(--accent-text)]">
+                    一键填入导演条 →
+                  </span>
+                </button>
+              ))}
+            </div>
             <div className="mt-4 flex justify-center gap-2">
               <Button
                 variant="secondary"

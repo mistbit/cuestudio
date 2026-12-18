@@ -135,7 +135,13 @@ export function ExplainerCreateModal() {
           <input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="例如：1 分钟看懂 Self-Attention（留空将生成备料草稿）"
+            placeholder={
+              seriesTitle.includes("反直觉")
+                ? "例如：为什么 AI 越聊越傻？（留空将生成备料草稿）"
+                : seriesTitle.includes("平替")
+                  ? "例如：告别付费 PDF 会员！3 款免费开源平替（留空将生成备料草稿）"
+                  : "例如：1 分钟看懂 Self-Attention（留空将生成备料草稿）"
+            }
             className="apple-input w-full"
           />
         </Field>

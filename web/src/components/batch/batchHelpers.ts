@@ -123,6 +123,7 @@ export function makeBatchItem(
     repo_url: null,
     series_id: null,
     series_title: null,
+    editorial_preset: null,
     episode_id: null,
     target_duration_sec: 180,
     speaker: null,

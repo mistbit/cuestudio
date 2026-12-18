@@ -663,6 +663,12 @@ def cast_media_for_scene(
     return patch, entry
 
 
+_STALE_VISUAL_JARGON_RE = re.compile(
+    r"(?:3D\s*柱阵|3D\s*柱状|柱状图|等轴测|绿板|粉笔|剪报桌|粒子流|路由器)"
+)
+_CHART_AXIS_NARRATION_RE = re.compile(r"(?:横轴|纵轴|3D\s*柱阵|柱状图|条形图)")
+
+
 def upgrade_scene_to_media_showcase(sc: SceneSpec, patch: dict[str, Any]) -> SceneSpec:
     """Merge a media patch into `sc`, cleanly upgrading non-MediaShowcase scenes."""
     if sc.component == "MediaShowcaseScene":
@@ -671,12 +677,23 @@ def upgrade_scene_to_media_showcase(sc: SceneSpec, patch: dict[str, Any]) -> Sce
         return sc.model_copy(update={"props": next_props})
 
     is_vid = bool(str(patch.get("videoFile") or "").strip())
+    raw_subtitle = str(sc.subtitle or "").strip()
+    subtitle_is_stale = bool(raw_subtitle and _STALE_VISUAL_JARGON_RE.search(raw_subtitle))
+    clean_caption = str(patch.get("caption") or "").strip()
+    clean_subtitle = (
+        clean_caption[:64]
+        if subtitle_is_stale and clean_caption
+        else ("" if subtitle_is_stale else raw_subtitle)
+    )
+
     bullets: list[str] = []
-    if str(sc.subtitle or "").strip():
-        bullets.append(str(sc.subtitle).strip()[:64])
-    for line in sc.lines[:3]:
+    if clean_subtitle:
+        bullets.append(clean_subtitle[:64])
+    for line in sc.lines[:4]:
         txt = str(line.text or "").strip()
-        if txt and txt not in bullets:
+        if not txt or _STALE_VISUAL_JARGON_RE.search(txt) or _CHART_AXIS_NARRATION_RE.search(txt):
+            continue
+        if txt not in bullets:
             bullets.append(txt[:58])
         if len(bullets) >= 3:
             break
@@ -688,7 +705,7 @@ def upgrade_scene_to_media_showcase(sc: SceneSpec, patch: dict[str, Any]) -> Sce
         "imageFile": "",
         "videoFile": "",
         "browserUrl": str(patch.get("browserUrl") or "local://studio-media"),
-        "caption": str(patch.get("caption") or sc.title or "真实画面拆解"),
+        "caption": clean_caption or sc.title or "真实画面拆解",
         "sourceLabel": "",
         "layout": "full" if is_vid else "split",
         "kenBurns": not is_vid,
@@ -697,15 +714,18 @@ def upgrade_scene_to_media_showcase(sc: SceneSpec, patch: dict[str, Any]) -> Sce
         "videoDurationSec": 0,
         "calloutTitle": sc.title or "核心画面拆解",
         "calloutBody": (
-            str(sc.subtitle or "").strip()
-            or str(patch.get("caption") or "").strip()
+            clean_subtitle
+            or clean_caption
             or "结合真实论文页面与外部资料直观对照讲解。"
         )[:110],
         "focusRegion": {"x": 50, "y": 42, "scale": 1.15},
         "fallbackBullets": bullets,
     }
     base_props.update(patch)
-    return sc.model_copy(update={"component": "MediaShowcaseScene", "props": base_props})
+    updates: dict[str, Any] = {"component": "MediaShowcaseScene", "props": base_props}
+    if subtitle_is_stale:
+        updates["subtitle"] = clean_subtitle
+    return sc.model_copy(update=updates)
 
 
 _PAPER_TOKEN_RE = re.compile(
@@ -771,6 +791,20 @@ def plan_fallback_media_intents(
         non_hook = [sc for sc in candidates if sc.id != hook_id]
         if non_hook:
             candidates = non_hook
+
+    # Prefer scenes whose narration doesn't hard-code chart axes or 3D bar metaphors
+    non_axis_chart = [
+        sc
+        for sc in candidates
+        if not (
+            sc.component in ("ThreeDMetricScene", "BarDistributionScene")
+            and _CHART_AXIS_NARRATION_RE.search(
+                f"{sc.subtitle or ''} {' '.join(line.text for line in sc.lines[:2])}"
+            )
+        )
+    ]
+    if non_axis_chart:
+        candidates = non_axis_chart
 
     cand_ids = {sc.id for sc in candidates}
 

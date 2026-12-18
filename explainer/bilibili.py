@@ -35,6 +35,7 @@ from bilibili_publish import (
 from explainer.alignment import format_bilibili_chapters
 from explainer.github_ingest import format_star_count
 from explainer.schema import ExplainerScript
+from explainer.series import resolve_editorial_preset
 
 
 def explainer_render_version(video_path: Path) -> str:
@@ -52,7 +53,16 @@ def explainer_render_version(video_path: Path) -> str:
 
 
 def _default_explainer_title(script: ExplainerScript) -> str:
-    raw = f"【{script.series_title} EP{script.episode_number}】{script.title}".strip()
+    preset = resolve_editorial_preset(series_title=script.series_title)
+    clean_title = script.title.strip()
+    clean_series = script.series_title.strip()
+    if preset in ("counterintuitive", "oss_alt"):
+        if clean_series and clean_series not in clean_title:
+            with_suffix = f"{clean_title}｜{clean_series}"
+            if len(with_suffix) <= 80:
+                return with_suffix
+        return clean_title[:80].strip()
+    raw = f"【{clean_series} EP{script.episode_number}】{clean_title}".strip()
     return raw[:80].strip()
 
 
@@ -154,7 +164,21 @@ def build_explainer_bilibili_payload(
     if len(desc) > 2000:
         raise BilibiliPublishError(f"视频简介不能超过 2000 字（当前 {len(desc)} 字）")
 
-    if script.source_repo is not None:
+    preset = resolve_editorial_preset(series_title=script.series_title)
+    if preset == "oss_alt":
+        if script.source_repo is not None:
+            fallback_tags = (
+                "开源平替",
+                "GitHub",
+                "免费软件",
+                "效率工具",
+                script.source_repo.language or "宝藏软件",
+            )
+        else:
+            fallback_tags = ("开源平替", "免费软件", "GitHub", "效率工具", "宝藏软件")
+    elif preset == "counterintuitive":
+        fallback_tags = ("反直觉科普", "科学科普", "科技科普", "人工智能", "涨知识")
+    elif script.source_repo is not None:
         fallback_tags = (
             "GitHub",
             "开源项目",

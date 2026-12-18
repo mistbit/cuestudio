@@ -849,12 +849,26 @@ export function EnvSourcesSection({
                       {series.title}
                     </span>
                   </div>
-                  <StatusPill tone={series.kind === "github_repo" ? "dirty" : "neutral"}>
+                  <StatusPill
+                    tone={
+                      series.kind === "github_repo"
+                        ? "dirty"
+                        : series.editorial_preset === "counterintuitive"
+                          ? "indigo"
+                          : series.editorial_preset === "oss_alt"
+                            ? "working"
+                            : "neutral"
+                    }
+                  >
                     {series.kind === "github_repo" ? (
                       <span className="inline-flex items-center gap-1">
                         <GitBranch className="h-3 w-3" />
                         GitHub
                       </span>
+                    ) : series.editorial_preset === "counterintuitive" ? (
+                      "反直觉科普"
+                    ) : series.editorial_preset === "oss_alt" ? (
+                      "开源平替"
                     ) : (
                       "通用科普"
                     )}

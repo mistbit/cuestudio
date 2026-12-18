@@ -367,7 +367,7 @@ export function TasksCenterView() {
     }
   }, [currentChannel]);
 
-  const activeEntryId = activeEntry?.id ?? null;
+  const activeEntryId = activeEntry?.uid ?? null;
   const activeEntrySource = activeEntry?.source ?? null;
   const activeEntryLive = activeEntry ? isLiveState(activeEntry.state) : false;
 

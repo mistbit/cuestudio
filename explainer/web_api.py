@@ -83,10 +83,12 @@ from explainer.providers import (
 from explainer.render import list_studio_characters, render_episode_incremental
 from explainer.schema import REGISTERED_COMPONENTS, ExplainerScript, load_script
 from explainer.series import (
+    EditorialPreset,
     create_series,
     delete_series,
     find_series,
     load_series_catalog,
+    resolve_editorial_preset,
     update_series,
 )
 from explainer.sfx import SUPPORTED_SFX
@@ -360,6 +362,7 @@ class GenerateEpisodeRequest(BaseModel):
     repo_url: str | None = None
     series_id: str | None = None
     series_title: str | None = Field(default=None, max_length=64)
+    editorial_preset: EditorialPreset | None = None
     target_duration_sec: int = Field(default=60, ge=20, le=600)
     speaker: str | None = None
     tts_provider: Literal["volc", "mlx"] | None = None
@@ -398,6 +401,7 @@ class CreateSeriesRequest(BaseModel):
     id: str | None = None
     title: str = Field(min_length=1, max_length=64)
     kind: Literal["general", "github_repo"] = "general"
+    editorial_preset: EditorialPreset = "default"
     accent: str = Field(default="#007aff", pattern=r"^#[0-9a-fA-F]{6}$")
     description: str = Field(default="", max_length=240)
     default_duration_sec: int = Field(default=180, ge=20, le=600)
@@ -411,6 +415,7 @@ class CreateSeriesRequest(BaseModel):
 class UpdateSeriesRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=64)
     kind: Literal["general", "github_repo"] | None = None
+    editorial_preset: EditorialPreset | None = None
     accent: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
     description: str | None = Field(default=None, max_length=240)
     default_duration_sec: int | None = Field(default=None, ge=20, le=600)
@@ -1061,12 +1066,20 @@ def build_explainer_router(
                         if body.studio_transitions is not None
                         else (target_series.default_studio_transitions if target_series else True)
                     )
+                    eff_preset = (
+                        body.editorial_preset
+                        if body.editorial_preset is not None
+                        else resolve_editorial_preset(
+                            target_series, series_title=eff_series
+                        )
+                    )
                     script, report = generate_github_repo_script(
                         dossier,
                         extra_instruction=extra_instruction,
                         episode_id=target_id,
                         episode_number=ep_num,
                         series_title=eff_series,
+                        editorial_preset=eff_preset,
                         target_duration_sec=body.target_duration_sec,
                         speaker=body.speaker,
                         tts_provider=body.tts_provider or "volc",
@@ -1106,11 +1119,19 @@ def build_explainer_router(
                         if body.studio_transitions is not None
                         else (target_series.default_studio_transitions if target_series else True)
                     )
+                    eff_preset = (
+                        body.editorial_preset
+                        if body.editorial_preset is not None
+                        else resolve_editorial_preset(
+                            target_series, series_title=eff_series
+                        )
+                    )
                     script, report = generate_script_from_prompt(
                         body.prompt,
                         episode_id=target_id,
                         episode_number=ep_num,
                         series_title=eff_series,
+                        editorial_preset=eff_preset,
                         target_duration_sec=body.target_duration_sec,
                         speaker=body.speaker,
                         tts_provider=body.tts_provider or "volc",
