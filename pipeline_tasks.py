@@ -244,6 +244,57 @@ class TaskStore:
             self._terminate_worker()
         return result
 
+    def has_active_edition_task(self, edition_id: str, *, day: str | None = None) -> bool:
+        for task in self.history():
+            if task.get("state") not in ("queued", "running"):
+                continue
+            explicit = task.get("edition")
+            res_ed = (task.get("result") or {}).get("edition") if isinstance(task.get("result"), dict) else None
+            if explicit == edition_id or res_ed == edition_id:
+                return True
+            if (
+                day
+                and not explicit
+                and task.get("kind") in ("prepare", "daily")
+                and task.get("day") == day
+            ):
+                return True
+        return False
+
+    def delete(self, task_id: str) -> dict:
+        with self.connection(write=True) as db:
+            row = db.execute(
+                "SELECT document FROM tasks WHERE id=?", (task_id,)
+            ).fetchone()
+            if not row:
+                raise KeyError(task_id)
+            task = json.loads(row[0])
+            if task.get("state") in ("queued", "running"):
+                raise ValueError("运行中或排队中的任务无法删除，请先取消或中止")
+            db.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+            return task
+
+    def delete_for_edition(self, edition_id: str) -> list[str]:
+        removed: list[str] = []
+        with self.connection(write=True) as db:
+            rows = db.execute("SELECT id, document FROM tasks").fetchall()
+            for tid, raw in rows:
+                try:
+                    task = json.loads(raw)
+                except (ValueError, TypeError):
+                    continue
+                if task.get("state") in ("queued", "running"):
+                    continue
+                res_ed = (
+                    task["result"].get("edition")
+                    if isinstance(task.get("result"), dict)
+                    else None
+                )
+                if task.get("edition") == edition_id or res_ed == edition_id:
+                    db.execute("DELETE FROM tasks WHERE id=?", (tid,))
+                    removed.append(tid)
+        return removed
+
     def claim(self):
         with self.connection(write=True) as db:
             row = db.execute("""SELECT document FROM tasks WHERE json_extract(document,'$.state')='queued'

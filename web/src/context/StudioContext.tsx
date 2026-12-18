@@ -7,7 +7,8 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { batchApi, explainerApi, newsApi, rootApi } from "../lib/api";
+import { ApiError, batchApi, explainerApi, newsApi, rootApi } from "../lib/api";
+import { dateLabel } from "../lib/format";
 import {
   buildExplainerSidebarItems,
   type ExplainerSidebarItem,
@@ -21,6 +22,7 @@ import {
   isNewsTaskLive,
   type NewsSidebarItem,
   resolveTaskEditionId,
+  shortEditionSuffix,
 } from "../lib/news";
 import {
   readPendingDrafts,
@@ -191,6 +193,14 @@ interface StudioContextValue {
   pendingNewsTaskId: string | null;
   selectPendingNewsTask: (taskId: string) => Promise<void>;
   dismissNewsTask: (taskId: string) => void;
+  deleteNewsEdition: (
+    editionId: string,
+    opts?: { date?: string },
+  ) => Promise<boolean>;
+  deleteNewsTask: (
+    taskId: string,
+    opts?: { confirm?: boolean; label?: string },
+  ) => Promise<boolean>;
   targets: TargetProfile[];
   edition: EditionData | null;
   currentLang: LangCode;
@@ -460,6 +470,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const explainerJobsRef = useRef<ExplainerJob[]>([]);
   const dismissedExpJobIdsRef = useRef<Set<string>>(new Set());
   const pendingNewsTaskIdRef = useRef<string | null>(null);
+  const currentChannelRef = useRef<string>(currentChannel);
+  const libraryRef = useRef<EditionSummary[]>([]);
+  const editionRef = useRef<EditionData | null>(null);
+  const selectedTaskIdRef = useRef<string | null>(selectedTaskId);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -526,6 +540,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     [dismissedNewsTaskIds, library, tasks],
   );
   pendingNewsTaskIdRef.current = pendingNewsTaskId;
+  currentChannelRef.current = currentChannel;
+  libraryRef.current = library;
+  editionRef.current = edition;
+  selectedTaskIdRef.current = selectedTaskId;
 
   const explainerSidebarItems = useMemo(
     () =>
@@ -771,6 +789,172 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       setPendingNewsTaskId(null);
     }
   }, []);
+
+  const deleteNewsEdition = useCallback(
+    async (editionId: string, opts?: { date?: string }): Promise<boolean> => {
+      const cleanId = String(editionId || "").trim();
+      if (!cleanId) return false;
+      const targetChannel = currentChannelRef.current;
+      const curList = libraryRef.current;
+      const matched = curList.find((e) => e.id === cleanId);
+      const edDate = opts?.date || matched?.date || "";
+      const sameDateCount = edDate
+        ? curList.filter((e) => e.date === edDate).length
+        : 0;
+      const suffix = sameDateCount > 1 ? shortEditionSuffix(cleanId) : "";
+      const displayLabel = edDate
+        ? `${dateLabel(edDate)}${suffix ? ` · ${suffix}` : ""}`
+        : cleanId;
+
+      const ok = await confirm({
+        title: `删除期号「${displayLabel}」？`,
+        description:
+          "将永久删除该期的稿件、证据截图、已渲染成片以及关联的任务记录，删除后无法恢复。",
+        confirmLabel: "确认删除",
+        destructive: true,
+      });
+      if (!ok) return false;
+
+      const activeList = libraryRef.current;
+      const wasCurrent = editionRef.current?.id === cleanId;
+      let nextEditionId = editionRef.current?.id || "";
+      if (wasCurrent) {
+        const idx = activeList.findIndex((e) => e.id === cleanId);
+        const neighbor =
+          (idx >= 0 ? activeList[idx + 1] || activeList[idx - 1] : undefined) ||
+          activeList.find((e) => e.id !== cleanId);
+        nextEditionId = neighbor?.id || "";
+      }
+
+      try {
+        const res = await newsApi<{
+          deleted: string;
+          removed_tasks?: string[];
+          editions: EditionSummary[];
+          tasks: TaskItem[];
+        }>(`edition/${encodeURIComponent(cleanId)}`, targetChannel, {
+          method: "DELETE",
+        });
+
+        // Purge localStorage drafts belonging to the deleted edition
+        const draftPrefix = `${targetChannel || "ai"}/${cleanId}/`;
+        setPendingDrafts((prev) => {
+          const keys = Object.keys(prev);
+          if (!keys.some((k) => k.startsWith(draftPrefix))) return prev;
+          const next: Record<string, string> = {};
+          for (const k of keys) {
+            if (!k.startsWith(draftPrefix)) next[k] = prev[k];
+          }
+          writePendingDrafts(next);
+          return next;
+        });
+
+        const removedSet = new Set(res.removed_tasks || []);
+        if (
+          selectedTaskIdRef.current &&
+          removedSet.has(selectedTaskIdRef.current)
+        ) {
+          setSelectedTaskId(null);
+        }
+        if (
+          pendingNewsTaskIdRef.current &&
+          removedSet.has(pendingNewsTaskIdRef.current)
+        ) {
+          setPendingNewsTaskId(null);
+        }
+
+        if (currentChannelRef.current === targetChannel) {
+          const nextEditions = res.editions || [];
+          setLibrary(nextEditions);
+          setTasks(res.tasks || []);
+
+          if (wasCurrent) {
+            const fallbackId =
+              (nextEditionId && nextEditions.some((e) => e.id === nextEditionId)
+                ? nextEditionId
+                : nextEditions[0]?.id) || "";
+            if (fallbackId) {
+              await loadEditionWithChannel(
+                fallbackId,
+                targetChannel,
+                currentLang,
+                false,
+              );
+            } else {
+              editionSeqRef.current += 1;
+              setEdition(null);
+              setSelectedStoryIdx(0);
+              setCoverageDrawerOpen(false);
+              setBiliNewsDrawerOpen(false);
+              setYoutubeDrawerOpen(false);
+            }
+          }
+        }
+
+        notice(`已删除期号「${displayLabel}」`);
+        return true;
+      } catch (err) {
+        notice(err instanceof Error ? err.message : "删除期号失败");
+        return false;
+      }
+    },
+    [confirm, currentLang, loadEditionWithChannel, notice],
+  );
+
+  const deleteNewsTask = useCallback(
+    async (
+      taskId: string,
+      opts?: { confirm?: boolean; label?: string },
+    ): Promise<boolean> => {
+      const cleanId = String(taskId || "").trim();
+      if (!cleanId) return false;
+      if (opts?.confirm) {
+        const ok = await confirm({
+          title: opts.label ? `删除任务「${opts.label}」？` : "删除这条任务记录？",
+          description:
+            "仅删除该条任务队列记录，不会删除已生成的期号与成片文件。",
+          confirmLabel: "确认删除",
+          destructive: true,
+        });
+        if (!ok) return false;
+      }
+
+      const targetChannel = currentChannelRef.current;
+      try {
+        const res = await newsApi<{ deleted: string; tasks: TaskItem[] }>(
+          `tasks/${encodeURIComponent(cleanId)}`,
+          targetChannel,
+          { method: "DELETE" },
+        );
+        if (currentChannelRef.current === targetChannel) {
+          setTasks(res.tasks || []);
+        }
+        setDismissedNewsTaskIds((prev) => {
+          if (!prev.has(cleanId)) return prev;
+          const next = new Set(prev);
+          next.delete(cleanId);
+          return next;
+        });
+        if (pendingNewsTaskIdRef.current === cleanId) {
+          setPendingNewsTaskId(null);
+        }
+        if (selectedTaskIdRef.current === cleanId) {
+          setSelectedTaskId(null);
+        }
+        notice("已删除任务记录");
+        return true;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          dismissNewsTask(cleanId);
+          setTasks((prev) => prev.filter((t) => t.id !== cleanId));
+          return true;
+        }
+        notice(err instanceof Error ? err.message : "删除任务失败");
+        return false;
+      }
+    },
+    [confirm, dismissNewsTask, notice],
+  );
 
   const syncNewsTasksForChannel = useCallback(async (ch: string) => {
     const [taskList, activity] = await Promise.all([
@@ -2052,6 +2236,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     pendingNewsTaskId,
     selectPendingNewsTask,
     dismissNewsTask,
+    deleteNewsEdition,
+    deleteNewsTask,
     targets,
     edition,
     currentLang,

@@ -37,6 +37,7 @@ export function NewsPendingWorkspace({ item }: { item: NewsSidebarItem }) {
     syncNewsTasks,
     selectPendingNewsTask,
     dismissNewsTask,
+    deleteNewsTask,
     navigateToView,
     confirm,
     notice,
@@ -204,10 +205,11 @@ export function NewsPendingWorkspace({ item }: { item: NewsSidebarItem }) {
                   size="sm"
                   variant="ghost"
                   pill
-                  onClick={() => dismissNewsTask(task.id)}
+                  disabled={busy}
+                  onClick={() => void deleteNewsTask(task.id)}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  移除失败卡片
+                  删除失败任务
                 </Button>
               </>
             )}

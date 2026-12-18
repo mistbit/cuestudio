@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { Calendar, Check, FileText, Loader2, Sparkles } from "lucide-react";
+import { Calendar, Check, FileText, Loader2, Sparkles, Trash2 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
 import { cn, dateLabel, shanghaiToday } from "../../lib/format";
-import { formatNewsTaskBadge } from "../../lib/news";
+import { formatNewsTaskBadge, isNewsTaskLive, resolveTaskEditionId } from "../../lib/news";
 import { Button, Field, SlideDrawer, StatusPill, Subcard } from "../ui/Primitives";
 
 export function EditionDrawer() {
@@ -12,8 +12,11 @@ export function EditionDrawer() {
     activeChannel,
     library,
     newsSidebarItems,
+    tasks,
     pendingNewsTaskId,
     selectPendingNewsTask,
+    deleteNewsEdition,
+    deleteNewsTask,
     edition,
     reloadEdition,
     launchNewsJob,
@@ -54,6 +57,17 @@ export function EditionDrawer() {
   };
 
   const pendingItems = newsSidebarItems.filter((i) => i.is_pending);
+  const busyEditionIds = new Set<string>();
+  const busyPendingDays = new Set<string>();
+  for (const t of tasks) {
+    if (!isNewsTaskLive(t)) continue;
+    const eid = resolveTaskEditionId(t);
+    if (eid) {
+      busyEditionIds.add(eid);
+    } else if ((t.kind === "prepare" || t.kind === "daily") && t.day) {
+      busyPendingDays.add(t.day);
+    }
+  }
 
   return (
     <SlideDrawer
@@ -106,39 +120,55 @@ export function EditionDrawer() {
                 const active = pendingNewsTaskId === task.id;
                 const isLive = Boolean(item.active_task);
                 return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={async () => {
-                      await selectPendingNewsTask(task.id);
-                      setEditionDrawerOpen(false);
-                    }}
-                    className={cn(
-                      "flex w-full items-center justify-between rounded-[12px] border px-3.5 py-2.5 text-left transition",
-                      active
-                        ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                        : "border-[var(--edge)] bg-[var(--surface-sub)] hover:bg-[var(--surface-hover)]",
-                    )}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      {isLive ? (
-                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--accent-text)]" />
-                      ) : (
-                        <Calendar className="h-4 w-4 shrink-0 text-[var(--red)]" />
+                  <div key={item.key} className="group relative flex items-center">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await selectPendingNewsTask(task.id);
+                        setEditionDrawerOpen(false);
+                      }}
+                      className={cn(
+                        "flex w-full items-center justify-between rounded-[12px] border px-3.5 py-2.5 text-left transition",
+                        !isLive && "pr-11",
+                        active
+                          ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                          : "border-[var(--edge)] bg-[var(--surface-sub)] hover:bg-[var(--surface-hover)]",
                       )}
-                      <div>
-                        <div className="text-[13.5px] font-semibold text-[var(--ink)]">
-                          {item.date ? dateLabel(item.date) : "新一期资讯"}
-                        </div>
-                        <div className="text-[11px] text-[var(--muted)]">
-                          {isLive ? "后台任务执行中，完成后自动归档" : task.error || "执行失败，点击查看日志"}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        {isLive ? (
+                          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--accent-text)]" />
+                        ) : (
+                          <Calendar className="h-4 w-4 shrink-0 text-[var(--red)]" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="truncate text-[13.5px] font-semibold text-[var(--ink)]">
+                            {item.date ? dateLabel(item.date) : "新一期资讯"}
+                          </div>
+                          <div className="truncate text-[11px] text-[var(--muted)]">
+                            {isLive ? "后台任务执行中，完成后自动归档" : task.error || "执行失败，点击查看日志"}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <StatusPill tone={isLive ? "working" : "error"}>
-                      {formatNewsTaskBadge(task)}
-                    </StatusPill>
-                  </button>
+                      <StatusPill tone={isLive ? "working" : "error"}>
+                        {formatNewsTaskBadge(task)}
+                      </StatusPill>
+                    </button>
+                    {!isLive && (
+                      <button
+                        type="button"
+                        title="删除失败任务"
+                        aria-label={`删除失败任务 ${item.date || task.id}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void deleteNewsTask(task.id);
+                        }}
+                        className="absolute right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] transition hover:bg-[var(--red-soft)] hover:text-[var(--red)]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -159,43 +189,61 @@ export function EditionDrawer() {
             <div className="space-y-1.5">
               {library.map((item) => {
                 const active = !pendingNewsTaskId && edition?.id === item.id;
+                const isBusy =
+                  busyEditionIds.has(item.id) || busyPendingDays.has(item.date);
                 return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleSelectEdition(item.id)}
-                    className={cn(
-                      "flex w-full items-center justify-between rounded-[12px] border px-3.5 py-2.5 text-left transition",
-                      active
-                        ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                        : "border-[var(--edge)] bg-[var(--surface-sub)] hover:bg-[var(--surface-hover)]",
-                    )}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <Calendar
-                        className={cn(
-                          "h-4 w-4 shrink-0",
-                          active ? "text-[var(--accent-text)]" : "text-[var(--muted)]",
-                        )}
-                      />
-                      <div>
-                        <div className="text-[13.5px] font-semibold text-[var(--ink)]">
-                          {dateLabel(item.date)}
-                        </div>
-                        <div className="font-mono text-[11px] text-[var(--muted)] tabular-nums">
-                          {item.id}
+                  <div key={item.id} className="group relative flex items-center">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectEdition(item.id)}
+                      className={cn(
+                        "flex w-full items-center justify-between rounded-[12px] border px-3.5 py-2.5 text-left transition",
+                        !isBusy && "group-hover:pr-11 group-focus-within:pr-11",
+                        active
+                          ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                          : "border-[var(--edge)] bg-[var(--surface-sub)] hover:bg-[var(--surface-hover)]",
+                      )}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Calendar
+                          className={cn(
+                            "h-4 w-4 shrink-0",
+                            active ? "text-[var(--accent-text)]" : "text-[var(--muted)]",
+                          )}
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate text-[13.5px] font-semibold text-[var(--ink)]">
+                            {dateLabel(item.date)}
+                          </div>
+                          <div className="truncate font-mono text-[11px] text-[var(--muted)] tabular-nums">
+                            {item.id}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    {active ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-[11px] font-semibold text-white">
-                        <Check className="h-3 w-3" />
-                        当前
-                      </span>
-                    ) : (
-                      <FileText className="h-4 w-4 text-[var(--muted)]" />
+                      {active ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                          <Check className="h-3 w-3" />
+                          当前
+                        </span>
+                      ) : (
+                        <FileText className="h-4 w-4 shrink-0 text-[var(--muted)]" />
+                      )}
+                    </button>
+                    {!isBusy && (
+                      <button
+                        type="button"
+                        title="删除期号"
+                        aria-label={`删除期号 ${item.date}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void deleteNewsEdition(item.id, { date: item.date });
+                        }}
+                        className="absolute right-2.5 inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--muted)] opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-[var(--red-soft)] hover:text-[var(--red)]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     )}
-                  </button>
+                  </div>
                 );
               })}
             </div>

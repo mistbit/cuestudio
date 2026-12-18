@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Activity, ExternalLink, RotateCcw, Sparkles, XCircle } from "lucide-react";
+import { Activity, ExternalLink, RotateCcw, Sparkles, Trash2, XCircle } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
 import { newsApi } from "../../lib/api";
 import { formatLiveElapsed } from "../../lib/format";
@@ -39,6 +39,7 @@ export function GlobalTasksDrawer() {
     currentChannel,
     tasks,
     syncNewsTasks,
+    deleteNewsTask,
     setSelectedTaskId,
     navigateToView,
     explainerJobs,
@@ -187,6 +188,23 @@ export function GlobalTasksDrawer() {
                       >
                         详情
                       </Button>
+                      {!live && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title="删除任务记录"
+                          aria-label={`删除任务记录 ${NEWS_KIND_LABELS[t.kind] || t.kind}`}
+                          onClick={() =>
+                            void deleteNewsTask(t.id, {
+                              confirm: true,
+                              label: NEWS_KIND_LABELS[t.kind] || t.kind,
+                            })
+                          }
+                          className="px-1.5 text-[var(--muted)] hover:bg-[var(--red-soft)] hover:text-[var(--red)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
                     </div>
                   </div>
                   {t.error && (

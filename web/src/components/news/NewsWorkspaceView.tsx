@@ -10,12 +10,14 @@ import {
   Radio,
   RefreshCw,
   Sliders,
+  Trash2,
   Upload,
 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
 import { cn, dateLabel } from "../../lib/format";
 import {
   formatNewsTaskBadge,
+  resolveTaskEditionId,
   shortDateBadge,
   shortEditionSuffix,
 } from "../../lib/news";
@@ -37,6 +39,7 @@ export function NewsWorkspaceView() {
     newsSidebarItems,
     pendingNewsTaskId,
     selectPendingNewsTask,
+    deleteNewsEdition,
     edition,
     reloadEdition,
     targets,
@@ -83,6 +86,16 @@ export function NewsWorkspaceView() {
   const activeStoriesCount = edition
     ? edition.stories.filter((s) => !s.excluded).length
     : 0;
+
+  const isCurrentEditionBusy = useMemo(() => {
+    if (!edition) return false;
+    return tasks.some((t) => {
+      if (t.state !== "queued" && t.state !== "running") return false;
+      const eid = resolveTaskEditionId(t);
+      if (eid) return eid === edition.id;
+      return (t.kind === "prepare" || t.kind === "daily") && t.day === edition.date;
+    });
+  }, [edition, tasks]);
 
   const isTargetBusy = useMemo(() => {
     if (!edition || !profile) return false;
@@ -162,13 +175,28 @@ export function NewsWorkspaceView() {
         icon: <Globe className="h-3.5 w-3.5 text-[var(--muted)]" />,
         onClick: () => void navigateToView("environment", { envTab: "sources" }),
       },
+      {
+        id: "delete-edition",
+        label: "删除本期",
+        icon: <Trash2 className="h-3.5 w-3.5" />,
+        danger: true,
+        dividerBefore: true,
+        disabled: !edition || isCurrentEditionBusy,
+        onClick: () => {
+          if (edition) {
+            void deleteNewsEdition(edition.id, { date: edition.date });
+          }
+        },
+      },
     );
 
     return items;
   }, [
     activeChannel,
     currentLang,
+    deleteNewsEdition,
     edition,
+    isCurrentEditionBusy,
     launchNewsJob,
     navigateToView,
     notice,

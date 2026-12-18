@@ -119,3 +119,74 @@ class PipelineTaskTests(unittest.TestCase):
             TestClient(create_app(self.root)).get("/api/program").json(), changed
         )
         self.assertEqual(client.put("/api/program", json={**changed, "volume": 101}, headers=headers).status_code, 422)
+
+    def test_delete_task_and_edition_task_cleanup(self):
+        store = self.store
+        t_live = store.enqueue(
+            {
+                "kind": "render",
+                "day": "2026-12-15",
+                "edition": "2026-12-15_111111111111",
+                "version": "v1",
+                "story": "",
+            }
+        )
+        t_failed = store.enqueue(
+            {
+                "kind": "prepare",
+                "day": "2026-12-09",
+            }
+        )
+        store.finish(t_failed["id"], error="页面尚未发布")
+        t_ed_done = store.enqueue(
+            {
+                "kind": "prepare",
+                "day": "2026-12-14",
+            }
+        )
+        store.finish(t_ed_done["id"], result={"edition": "2026-12-14_222222222222"})
+        t_ed_fail = store.enqueue(
+            {
+                "kind": "publish_bilibili",
+                "day": "2026-12-14",
+                "edition": "2026-12-14_222222222222",
+            }
+        )
+        store.finish(t_ed_fail["id"], error="上传失败")
+
+        self.assertTrue(
+            store.has_active_edition_task("2026-12-15_111111111111", day="2026-12-15")
+        )
+        self.assertFalse(
+            store.has_active_edition_task("2026-12-14_222222222222", day="2026-12-14")
+        )
+
+        # Active tasks cannot be deleted directly
+        with self.assertRaises(ValueError):
+            store.delete(t_live["id"])
+        with self.assertRaises(KeyError):
+            store.delete("nonexistent-task-id")
+
+        # HTTP endpoint guards & deletion
+        headers = {"X-Editor": "studio"}
+        with patch.object(TaskStore, "wake"):
+            client = TestClient(create_app(self.root))
+            self.assertEqual(client.delete(f"/api/tasks/{t_failed['id']}").status_code, 403)
+            self.assertEqual(
+                client.delete("/api/tasks/missing", headers=headers).status_code, 404
+            )
+            self.assertEqual(
+                client.delete(f"/api/tasks/{t_live['id']}", headers=headers).status_code,
+                409,
+            )
+            res = client.delete(f"/api/tasks/{t_failed['id']}", headers=headers)
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()["deleted"], t_failed["id"])
+            remaining_ids = [t["id"] for t in client.get("/api/tasks").json()]
+            self.assertNotIn(t_failed["id"], remaining_ids)
+
+        # Edition cleanup deletes both explicit edition and result.edition tasks, keeping active & unrelated ones
+        removed = store.delete_for_edition("2026-12-14_222222222222")
+        self.assertEqual(set(removed), {t_ed_done["id"], t_ed_fail["id"]})
+        remaining = [t["id"] for t in store.history()]
+        self.assertEqual(remaining, [t_live["id"]])

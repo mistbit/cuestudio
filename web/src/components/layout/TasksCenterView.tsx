@@ -11,6 +11,7 @@ import {
   ScrollText,
   Sparkles,
   StopCircle,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
@@ -232,6 +233,7 @@ export function TasksCenterView() {
     setSelectedExplainerJobId,
     syncNewsTasks,
     syncExplainerJobs,
+    deleteNewsTask,
     setSelectedTarget,
     switchLang,
     reloadEdition,
@@ -658,6 +660,23 @@ export function TasksCenterView() {
                           {Object.keys(failures).length ? "重试失败版本" : "重试任务"}
                         </Button>
                       )}
+                    {!isLiveState(activeTask.state) && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        pill
+                        onClick={() =>
+                          void deleteNewsTask(activeTask.id, {
+                            confirm: true,
+                            label: activeEntry.title,
+                          })
+                        }
+                        className="text-[var(--muted)] hover:bg-[var(--red-soft)] hover:text-[var(--red)]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        删除记录
+                      </Button>
+                    )}
                   </div>
                 </div>
 

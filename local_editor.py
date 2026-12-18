@@ -8,6 +8,7 @@ import os
 import plistlib
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1327,6 +1328,107 @@ def create_app(
             "deliveries": deliveries,
         }
 
+    def _has_active_batch_for_edition(channel_id: str, eid: str, day: str) -> bool:
+        try:
+            active_counts = batch_store.active_counts()
+            if not active_counts.get("total"):
+                return False
+            for run in batch_store.list_runs(limit=20):
+                if run.get("state") not in ("queued", "running", "paused"):
+                    continue
+                for item in run.get("items") or []:
+                    if item.get("state") not in ("queued", "running", "paused"):
+                        continue
+                    cfg = item.get("config") or {}
+                    if cfg.get("channel") != channel_id:
+                        continue
+                    outputs = item.get("outputs") or {}
+                    if outputs.get("edition_id") == eid or cfg.get("edition_ref") == eid:
+                        return True
+                    if item.get("state") == "running" and (
+                        cfg.get("day") == day or cfg.get("edition_ref") == "latest"
+                    ):
+                        return True
+        except Exception:
+            return False
+        return False
+
+    @app.delete("/api/edition/{eid}")
+    def delete_edition(eid: str, channel: str = DEFAULT_CHANNEL):
+        ch_obj, ch_root, ch_store = ctx(channel)
+        folder = folder_for(ch_root, eid)
+        resolved_root = ch_root.resolve()
+        resolved_folder = folder.resolve()
+        if not resolved_folder.is_relative_to(resolved_root) or resolved_folder == resolved_root:
+            raise HTTPException(400, "非法期号路径")
+        day = eid.split("_", 1)[0]
+        with lock:
+            if ch_store.has_active_edition_task(eid, day=day):
+                raise HTTPException(
+                    409,
+                    f"期号 '{eid}' 正在执行后台任务，请等待任务完成或先中止后再删除。",
+                )
+            if _has_active_batch_for_edition(ch_obj.id, eid, day):
+                raise HTTPException(
+                    409,
+                    f"批量工作台正在处理期号 '{eid}'，请先暂停或完成批量任务后再删除。",
+                )
+
+            staged_slugs: set[str] = set()
+            for tl_path in (
+                resolved_folder / "studio_timeline.json",
+                *resolved_folder.glob(".editor/renders/*/studio_timeline.json"),
+            ):
+                if tl_path.is_file():
+                    try:
+                        tl_doc = json.loads(tl_path.read_bytes())
+                        slug = str(tl_doc.get("episode_id") or "").strip()
+                        if re.fullmatch(r"briefing_[A-Za-z0-9._-]+", slug):
+                            staged_slugs.add(slug)
+                    except (OSError, ValueError):
+                        pass
+
+            try:
+                shutil.rmtree(resolved_folder)
+            except OSError as exc:
+                raise HTTPException(500, f"删除期号文件失败：{exc}") from exc
+
+            day_dir = resolved_folder.parent
+            if (
+                day_dir.is_dir()
+                and day_dir.is_relative_to(resolved_root)
+                and day_dir != resolved_root
+            ):
+                try:
+                    day_dir.rmdir()
+                except OSError:
+                    pass
+
+            default_output_root = (ROOT / "output").resolve()
+            if staged_slugs and resolved_root.is_relative_to(default_output_root):
+                studio_media_root = (
+                    ROOT / "explainer_studio" / "public" / "episode_media"
+                ).resolve()
+                for slug in staged_slugs:
+                    staged_dir = (studio_media_root / slug).resolve()
+                    if (
+                        staged_dir.is_dir()
+                        and staged_dir.is_relative_to(studio_media_root)
+                    ):
+                        shutil.rmtree(staged_dir, ignore_errors=True)
+
+            removed_tasks = ch_store.delete_for_edition(eid)
+            return {
+                "deleted": eid,
+                "channel": ch_obj.id,
+                "removed_tasks": removed_tasks,
+                "editions": [
+                    {"id": p.parent.name + "_" + p.name, "date": p.parent.name}
+                    for p in editions(ch_root)
+                ],
+                "tasks": ch_store.history(),
+            }
+
     @app.post("/api/edition/{eid}/titles")
     def create_titles(
         eid: str,
@@ -1720,6 +1822,20 @@ def create_app(
             raise HTTPException(404, "任务不存在") from exc
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
+
+    @app.delete("/api/tasks/{tid}")
+    def delete_task(tid: str, channel: str = DEFAULT_CHANNEL):
+        _, _, ch_store = ctx(channel)
+        try:
+            ch_store.delete(tid)
+        except KeyError as exc:
+            raise HTTPException(404, "任务不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {
+            "deleted": tid,
+            "tasks": ch_store.history(),
+        }
 
     youtube_oauth_lock = threading.Lock()
     youtube_auth: dict = {}

@@ -45,7 +45,8 @@ export function Sidebar() {
     newsSidebarItems,
     pendingNewsTaskId,
     selectPendingNewsTask,
-    dismissNewsTask,
+    deleteNewsEdition,
+    deleteNewsTask,
     edition,
     tasks,
     switchChannel,
@@ -373,7 +374,11 @@ export function Sidebar() {
                               <div
                                 className={cn(
                                   "flex items-center justify-between gap-1.5",
-                                  canDismiss && "pr-5",
+                                  canDismiss
+                                    ? "pr-5"
+                                    : !item.is_pending &&
+                                      !isRunning &&
+                                      "group-hover:pr-6 group-focus-within:pr-6",
                                 )}
                               >
                                 <span
@@ -445,17 +450,37 @@ export function Sidebar() {
                             {canDismiss && failedTask && (
                               <button
                                 type="button"
-                                title="移除失败任务"
-                                aria-label={`移除失败任务 ${item.date}`}
+                                title="删除失败任务"
+                                aria-label={`删除失败任务 ${item.date}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  dismissNewsTask(failedTask.id);
+                                  void deleteNewsTask(failedTask.id);
                                 }}
                                 className="absolute top-1.5 right-1.5 inline-flex h-4 w-4 items-center justify-center rounded-full text-[var(--muted)] transition hover:bg-[var(--red-soft)] hover:text-[var(--red)]"
                               >
                                 <X className="h-3 w-3" />
                               </button>
                             )}
+
+                            {!item.is_pending &&
+                              !isRunning &&
+                              !(canDismiss && failedTask) &&
+                              item.edition_id && (
+                                <button
+                                  type="button"
+                                  title="删除期号"
+                                  aria-label={`删除期号 ${item.date || item.edition_id}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void deleteNewsEdition(item.edition_id!, {
+                                      date: item.date,
+                                    });
+                                  }}
+                                  className="absolute top-1.5 right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md bg-[var(--surface)]/90 text-[var(--muted)] opacity-0 shadow-xs transition group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-[var(--red-soft)] hover:text-[var(--red)]"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              )}
                           </div>
                         );
                       })}
