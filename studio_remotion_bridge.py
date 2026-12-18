@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -25,12 +24,10 @@ from channels import channel_for_brief
 from explainer.alignment import compute_voice_rms_envelope, compute_voice_visemes
 from explainer.render import (
     STUDIO_DIR,
-    _render_single_scene_mp4,
     _scene_outgoing_pad_frames,
     _timeline_has_transitions,
     concat_scene_mp4s,
     concat_scene_mp4s_with_transitions,
-    run_remotion,
 )
 from media_utils import resolve_ffmpeg
 
@@ -1017,31 +1014,154 @@ def render_studio_broadcast(
         json.dumps(timeline, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
+    from explainer.render import (
+        _prune_stale_cache,
+        build_scene_render_props,
+        compute_studio_source_digest,
+        run_remotion_batch,
+        scene_cache_hash,
+    )
+
     scenes = timeline.get("scenes") or []
     total_scenes = len(scenes)
     has_transitions = _timeline_has_transitions(timeline)
+    studio_digest = compute_studio_source_digest(studio_dir=studio_dir)
+    scene_cache_dir = materials_dir / ".editor" / "studio_scene_cache"
+    scene_cache_dir.mkdir(parents=True, exist_ok=True)
+    active_cache_names: set[str] = set()
+
     with tempfile.TemporaryDirectory(dir=out_folder) as scratch_str:
         scratch = Path(scratch_str)
         raw_mp4 = scratch / "studio_raw.mp4"
         scene_clips: list[Path] = []
-        for idx, _sc in enumerate(scenes):
-            if report_fn:
-                report_fn(
-                    "render",
-                    done=idx,
-                    total=total_scenes + 2,
-                    note=f"Remotion 渲染演播室镜头 {idx + 1}/{total_scenes}",
-                )
+        batch_jobs: list[dict[str, Any]] = []
+        job_index_map: dict[str, int] = {}
+
+        for idx, sc in enumerate(scenes):
+            sid = str(sc.get("id") or f"scene_{idx:02d}")
             pad_f = _scene_outgoing_pad_frames(timeline, idx) if has_transitions else 0
-            clip_mp4 = scratch / f"scene_{idx:02d}.mp4"
-            _render_single_scene_mp4(
+            s_hash = scene_cache_hash(
                 timeline,
                 idx,
-                clip_mp4,
+                studio_digest=studio_digest,
                 studio_dir=studio_dir,
                 tail_pad_frames=pad_f,
             )
-            scene_clips.append(clip_mp4)
+            cached_clip = scene_cache_dir / f"{sid}_{s_hash}.mp4"
+            active_cache_names.add(cached_clip.name)
+            scene_clips.append(cached_clip)
+            if cached_clip.is_file() and cached_clip.stat().st_size > 1024:
+                continue
+            scene_props = build_scene_render_props(
+                timeline, idx, studio_dir=studio_dir, tail_pad_frames=pad_f
+            )
+            props_file = scratch / f"scene_{idx:02d}_props.json"
+            props_file.write_text(
+                json.dumps(scene_props, ensure_ascii=False), encoding="utf-8"
+            )
+            tmp_clip = scratch / f"scene_{idx:02d}.mp4"
+            job_id = f"scene_{idx:02d}"
+            job_index_map[job_id] = idx
+            batch_jobs.append(
+                {
+                    "kind": "media",
+                    "id": job_id,
+                    "compositionId": "ExplainerScene",
+                    "propsFile": str(props_file),
+                    "outputLocation": str(tmp_clip),
+                    "finalOutputLocation": str(cached_clip),
+                }
+            )
+
+        # Include cover still in the SAME persistent Remotion batch (0 extra bundle/Chrome boots!).
+        cover_jpg = out_folder / "cover.jpg"
+        tmp_cover = scratch / "cover.jpg"
+        cover_ok = False
+        first_comp = (timeline.get("scenes") or [{}])[0].get("component") if scenes else None
+        if scenes:
+            cover_props = scratch / "cover_props.json"
+            if first_comp == "TalkingHostScene":
+                cover_scene_props = build_scene_render_props(
+                    timeline, 0, studio_dir=studio_dir, tail_pad_frames=0
+                )
+                for ln in (cover_scene_props.get("scene") or {}).get("lines") or []:
+                    ln["captions"] = []
+                cover_props.write_text(
+                    json.dumps(cover_scene_props, ensure_ascii=False), encoding="utf-8"
+                )
+                hero_frame = min(36, max(12, int(timeline["scenes"][0]["duration_frames"]) // 3))
+                batch_jobs.append(
+                    {
+                        "kind": "still",
+                        "id": "cover",
+                        "compositionId": "ExplainerScene",
+                        "propsFile": str(cover_props),
+                        "outputLocation": str(tmp_cover),
+                        "frame": hero_frame,
+                        "imageFormat": "jpeg",
+                        "jpegQuality": 93,
+                    }
+                )
+            else:
+                cover_timeline = json.loads(json.dumps(timeline, ensure_ascii=False))
+                for sc in cover_timeline.get("scenes") or []:
+                    for ln in sc.get("lines") or []:
+                        ln["captions"] = []
+                cover_props.write_text(
+                    json.dumps(cover_timeline, ensure_ascii=False), encoding="utf-8"
+                )
+                batch_jobs.append(
+                    {
+                        "kind": "still",
+                        "id": "cover",
+                        "compositionId": "ExplainerCover",
+                        "propsFile": str(cover_props),
+                        "outputLocation": str(tmp_cover),
+                        "frame": 0,
+                        "imageFormat": "jpeg",
+                        "jpegQuality": 93,
+                    }
+                )
+
+        def _on_studio_job_event(evt: dict[str, Any]) -> None:
+            if not report_fn:
+                return
+            if evt.get("type") == "job_start":
+                jid = str(evt.get("id") or "")
+                if jid in job_index_map:
+                    sc_idx = job_index_map[jid]
+                    report_fn(
+                        "render",
+                        done=sc_idx,
+                        total=total_scenes + 2,
+                        note=f"Remotion 渲染演播室镜头 {sc_idx + 1}/{total_scenes}",
+                    )
+
+        if batch_jobs:
+            try:
+                run_remotion_batch(
+                    batch_jobs,
+                    studio_dir=studio_dir,
+                    on_job_event=_on_studio_job_event,
+                )
+                cover_ok = tmp_cover.is_file() and tmp_cover.stat().st_size > 1024
+            except Exception as exc:
+                # If only the cover job failed while all scene clips succeeded, fall back to classic cover.
+                if all(p.is_file() and p.stat().st_size > 1024 for p in scene_clips):
+                    print(f"  [StudioCover] Remotion 封面回退到 Classic 封面：{exc}", flush=True)
+                else:
+                    raise
+
+        if cover_ok:
+            tmp_cover.replace(cover_jpg)
+        else:
+            from broadcast import render_cover_image
+
+            render_cover_image(
+                brief, script, portrait=False, lang=lang, theme="paper"
+            ).save(cover_jpg, quality=95)
+
+        _prune_stale_cache(scene_cache_dir, active_cache_names, max_extra=48)
 
         if report_fn:
             report_fn(
@@ -1054,58 +1174,6 @@ def render_studio_broadcast(
             concat_scene_mp4s_with_transitions(scene_clips, timeline, raw_mp4)
         else:
             concat_scene_mp4s(scene_clips, raw_mp4)
-
-        # Render crisp cover.jpg: if Scene 0 is TalkingHostScene, capture clean no-caption hero frame!
-        cover_jpg = out_folder / "cover.jpg"
-        try:
-            cover_timeline = json.loads(json.dumps(timeline, ensure_ascii=False))
-            for sc in cover_timeline.get("scenes") or []:
-                for ln in sc.get("lines") or []:
-                    ln["captions"] = []
-            cover_props = scratch / "cover_props.json"
-            cover_props.write_text(
-                json.dumps(cover_timeline, ensure_ascii=False), encoding="utf-8"
-            )
-            first_comp = (timeline.get("scenes") or [{}])[0].get("component")
-            tmp_cover = scratch / "cover.jpg"
-            if first_comp == "TalkingHostScene":
-                hero_frame = min(36, max(12, int(timeline["scenes"][0]["duration_frames"]) // 3))
-                run_remotion(
-                    [
-                        "still",
-                        "src/index.ts",
-                        "ExplainerVideo",
-                        str(tmp_cover),
-                        f"--props={cover_props}",
-                        f"--frame={hero_frame}",
-                        "--image-format=jpeg",
-                        "--jpeg-quality=93",
-                        "--overwrite",
-                    ],
-                    studio_dir=studio_dir,
-                )
-            else:
-                run_remotion(
-                    [
-                        "still",
-                        "src/index.ts",
-                        "ExplainerCover",
-                        str(tmp_cover),
-                        f"--props={cover_props}",
-                        "--image-format=jpeg",
-                        "--jpeg-quality=93",
-                        "--overwrite",
-                    ],
-                    studio_dir=studio_dir,
-                )
-            tmp_cover.replace(cover_jpg)
-        except Exception as exc:
-            print(f"  [StudioCover] Remotion 封面回退到 Classic 封面：{exc}", flush=True)
-            from broadcast import render_cover_image
-
-            render_cover_image(
-                brief, script, portrait=False, lang=lang, theme="paper"
-            ).save(cover_jpg, quality=95)
 
         if report_fn:
             report_fn("render", done=total_scenes + 1, total=total_scenes + 2, note="合成播报母带与章节封装")
@@ -1125,15 +1193,17 @@ def render_studio_broadcast(
         ]
         if chapter_file is not None and chapter_file.is_file():
             cmd.extend(["-f", "ffmetadata", "-i", str(chapter_file), "-map_chapters", "2"])
+        # `raw_mp4` is already H.264 yuv420p BT.709 (from xfade or Remotion --color-space=bt709);
+        # stream-copy video instead of performing a redundant 3rd full H.264 encode!
+        del video_encoder
         cmd.extend(
             [
                 "-map",
                 "0:v:0",
                 "-map",
                 "1:a:0",
-                "-vf",
-                "scale=in_color_matrix=bt709:out_color_matrix=bt709",
-                *video_encoder,
+                "-c:v",
+                "copy",
                 "-af",
                 audio_filter,
                 "-ar",

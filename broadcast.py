@@ -186,6 +186,21 @@ def phrases(line, lang: str = "zh"):
 
 
 def _stretch_wav(ff: str, src: Path, dst: Path, speed: float) -> Path:
+    # Reuse persistent tempo cache next to source audio so multi-target (Bilibili + Douyin)
+    # and incremental re-renders avoid respawning 16x `ffmpeg -af atempo` subprocesses.
+    cached_target: Path | None = None
+    try:
+        src_size = src.stat().st_size
+        tempo_cache_dir = src.parent / ".tempo"
+        tempo_cache_dir.mkdir(parents=True, exist_ok=True)
+        cached_target = tempo_cache_dir / f"{src.stem}_r{int(round(speed * 10000))}_{src_size}.wav"
+        if cached_target.is_file() and cached_target.stat().st_size > 44:
+            return cached_target
+    except OSError:
+        cached_target = None
+
+    out_path = cached_target if cached_target is not None else dst
+    tmp_path = out_path.with_suffix(".tmp.wav")
     subprocess.run(
         [
             ff,
@@ -199,40 +214,94 @@ def _stretch_wav(ff: str, src: Path, dst: Path, speed: float) -> Path:
             f"atempo={speed:.4f}",
             "-c:a",
             "pcm_s16le",
-            str(dst),
+            str(tmp_path),
         ],
         check=True,
     )
-    return dst
+    tmp_path.replace(out_path)
+    return out_path
 
 
 def normalized(text):
     return "".join(ch.lower() for ch in text if ch.isalnum())
 
 
-def caption_offsets(line, path, sec, aligner, lang: str = "zh"):
+def _news_align_cache_load(path: Path, line: str, lang: str, aligner_key: str) -> list[tuple[str, float]] | None:
+    sidecar = path.with_suffix(".align.json")
+    if not sidecar.is_file():
+        return None
+    try:
+        wav_size = path.stat().st_size
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+        if (
+            isinstance(data, dict)
+            and data.get("v") == 1
+            and data.get("aligner") == aligner_key
+            and data.get("lang") == lang
+            and data.get("line") == line
+            and int(data.get("wav_size") or -1) == wav_size
+            and isinstance(data.get("items"), list)
+        ):
+            return [
+                (str(it[0]), float(it[1]))
+                for it in data["items"]
+                if isinstance(it, list) and len(it) == 2
+            ]
+    except Exception:
+        return None
+    return None
+
+
+def _news_align_cache_save(path: Path, line: str, lang: str, aligner_key: str, items: list[tuple[str, float]]) -> None:
+    try:
+        sidecar = path.with_suffix(".align.json")
+        payload = {
+            "v": 1,
+            "aligner": aligner_key,
+            "lang": lang,
+            "line": line,
+            "wav_size": path.stat().st_size,
+            "items": [[t, round(s, 4)] for t, s in items],
+        }
+        tmp = sidecar.with_suffix(".align.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(sidecar)
+    except Exception:
+        pass
+
+
+def caption_offsets(line, path, sec, aligner, lang: str = "zh", *, aligner_key: str = ""):
     parts = phrases(line, lang=lang)
     if len(parts) == 1:
         return [(0.0, line)]
     # Match character offsets to model tokens. A supplied spoken override can differ.
     chars = normalized(line)
     offsets = {}
-    if aligner:
-        try:
-            align_lang = "English" if lang == "en" else "Chinese"
-            items = aligner.generate(str(path), text=line, language=align_lang).items
-            cursor = 0
-            for item in items:
-                token = normalized(item.text)
-                if not token:
-                    continue
-                pos = chars.find(token, cursor)
-                if pos < 0:
-                    continue
-                offsets[pos] = item.start_time
-                cursor = pos + len(token)
-        except Exception:
-            offsets = {}
+    eff_key = aligner_key or aligner_model_id()
+    raw_items: list[tuple[str, float]] | None = None
+    if aligner is not None:
+        raw_items = _news_align_cache_load(Path(path), line, lang, eff_key)
+        if raw_items is None:
+            resolved_aligner = aligner() if callable(aligner) else aligner
+            if resolved_aligner is not None:
+                try:
+                    align_lang = "English" if lang == "en" else "Chinese"
+                    items = resolved_aligner.generate(str(path), text=line, language=align_lang).items
+                    raw_items = [(str(item.text), float(item.start_time)) for item in items]
+                    _news_align_cache_save(Path(path), line, lang, eff_key, raw_items)
+                except Exception:
+                    raw_items = None
+    if raw_items:
+        cursor = 0
+        for item_text, start_t in raw_items:
+            token = normalized(item_text)
+            if not token:
+                continue
+            pos = chars.find(token, cursor)
+            if pos < 0:
+                continue
+            offsets[pos] = start_t
+            cursor = pos + len(token)
     cursor = 0
     times = []
     for i, part in enumerate(parts):
@@ -351,6 +420,44 @@ def internal_quiet(samples, rate):
     return [round(int(n) * step / rate, 3) for n in (start, end)]
 
 
+_EBUR128_I_RE = re.compile(r"Integrated loudness:\s*I:\s*([-+]?\d+(?:\.\d+)?)\s*LUFS", re.S)
+_EBUR128_TP_RE = re.compile(r"True peak:\s*Peak:\s*([-+]?\d+(?:\.\d+)?)\s*dBFS", re.S)
+
+
+def parse_loudness_stderr(stderr: str) -> tuple[float | None, float | None]:
+    """Parse integrated loudness (LUFS) and true peak (dBFS) from FFmpeg ebur128 or loudnorm output."""
+    text = stderr or ""
+    # Fast path: ebur128=peak=true Summary block (5-7x faster than loudnorm 192kHz pass)
+    summary_pos = text.rfind("Summary:")
+    if summary_pos >= 0:
+        summary = text[summary_pos:]
+        m_i = _EBUR128_I_RE.search(summary)
+        m_tp = _EBUR128_TP_RE.search(summary)
+        if m_i:
+            try:
+                val_i = float(m_i.group(1))
+                val_tp = float(m_tp.group(1)) if m_tp else None
+                return (
+                    val_i if math.isfinite(val_i) else None,
+                    val_tp if (val_tp is not None and math.isfinite(val_tp)) else None,
+                )
+            except ValueError:
+                pass
+    # Compatibility fallback: loudnorm=print_format=json output (used by legacy callers/tests)
+    if "{" in text:
+        try:
+            measurement, _ = json.JSONDecoder().raw_decode(text[text.rindex("{") :])
+            raw_i = float(measurement["input_i"])
+            raw_tp = float(measurement["input_tp"]) if "input_tp" in measurement else None
+            return (
+                raw_i if math.isfinite(raw_i) else None,
+                raw_tp if (raw_tp is not None and math.isfinite(raw_tp)) else None,
+            )
+        except (ValueError, KeyError, TypeError):
+            pass
+    return None, None
+
+
 def master_filter(ff, wav, *, portrait: bool = False):
     """Apply broadcast vocal polish, platform target LUFS (-14 landscape / -13 Douyin), and -1 dBTP peak limiting."""
     result = subprocess.run(
@@ -360,7 +467,7 @@ def master_filter(ff, wav, *, portrait: bool = False):
             "-i",
             str(wav),
             "-af",
-            "highpass=f=70,loudnorm=print_format=json",
+            "highpass=f=70,ebur128=peak=true:framelog=quiet",
             "-f",
             "null",
             "-",
@@ -372,20 +479,13 @@ def master_filter(ff, wav, *, portrait: bool = False):
     target_lufs = -13.2 if portrait else -14.2
     gain = 0.0
     needs_limit = False
-    if "{" in result.stderr:
-        try:
-            measurement, _ = json.JSONDecoder().raw_decode(
-                result.stderr[result.stderr.rindex("{") :]
-            )
-            input_i = float(measurement["input_i"])
-            input_tp = float(measurement["input_tp"])
-            if math.isfinite(input_i):
-                gain = min(14.0, target_lufs - input_i)
-            if math.isfinite(input_tp) and input_tp + gain > -1.1:
-                needs_limit = True
-        except (ValueError, KeyError, TypeError):
-            gain = 0.0
+    input_i, input_tp = parse_loudness_stderr(result.stderr)
+    if input_i is not None:
+        gain = min(14.0, target_lufs - input_i)
+        if input_tp is not None and input_tp + gain > -1.1:
             needs_limit = True
+    else:
+        needs_limit = bool(result.stderr and "{" in result.stderr)
     chain = f"aresample=48000,highpass=f=70,equalizer=f=3200:t=q:w=1.2:g=1.2,volume={gain:.3f}dB"
     if needs_limit:
         chain += ",alimiter=limit=0.8810:attack=5:release=60:level=0:latency=1"
@@ -449,37 +549,48 @@ def export_broadcast(
     is_en = effective_lang == "en"
     report("render", done=0, total=len(paths), note="正在对齐字幕和配音")
     aligner = None
+    aligner_loaded = False
     aligner_repo = aligner_model_id()
-    local_aligner = Path(aligner_repo).expanduser()
-    if local_aligner.is_dir() and (local_aligner / "model.safetensors").is_file():
-        weights: str | None = str(local_aligner.resolve() / "model.safetensors")
-    else:
-        weights = try_to_load_from_cache(aligner_repo, "model.safetensors")
-        if not isinstance(weights, str) and (
-            os.getenv("HF_HUB_CACHE", "").strip()
-            or os.getenv("HUGGINGFACE_HUB_CACHE", "").strip()
-            or os.getenv("HF_HOME", "").strip()
-        ):
-            weights = try_to_load_from_cache(
-                aligner_repo,
-                "model.safetensors",
-                cache_dir=str(resolve_hf_cache_dir()),
-            )
-        if not isinstance(weights, str):
-            home_hub = Path.home() / ".cache" / "huggingface" / "hub"
-            if home_hub.is_dir():
+
+    def _get_aligner():
+        nonlocal aligner, aligner_loaded
+        if aligner_loaded:
+            return aligner
+        aligner_loaded = True
+        local_aligner = Path(aligner_repo).expanduser()
+        if local_aligner.is_dir() and (local_aligner / "model.safetensors").is_file():
+            weights: str | None = str(local_aligner.resolve() / "model.safetensors")
+        else:
+            weights = try_to_load_from_cache(aligner_repo, "model.safetensors")
+            if not isinstance(weights, str) and (
+                os.getenv("HF_HUB_CACHE", "").strip()
+                or os.getenv("HUGGINGFACE_HUB_CACHE", "").strip()
+                or os.getenv("HF_HOME", "").strip()
+            ):
                 weights = try_to_load_from_cache(
                     aligner_repo,
                     "model.safetensors",
-                    cache_dir=str(home_hub),
+                    cache_dir=str(resolve_hf_cache_dir()),
                 )
-    if isinstance(weights, str):
-        try:
-            from mlx_audio.stt import load
+            if not isinstance(weights, str):
+                home_hub = Path.home() / ".cache" / "huggingface" / "hub"
+                if home_hub.is_dir():
+                    weights = try_to_load_from_cache(
+                        aligner_repo,
+                        "model.safetensors",
+                        cache_dir=str(home_hub),
+                    )
+        if isinstance(weights, str):
+            try:
+                from mlx_audio.stt import load
 
-            aligner = load(str(Path(weights).parent))
-        except ImportError:
-            aligner = None
+                aligner = load(str(Path(weights).parent))
+            except ImportError:
+                aligner = None
+            except Exception as exc:
+                print(f"  [Aligner] 加载强制对齐模型失败，回退比例对齐：{exc}", flush=True)
+                aligner = None
+        return aligner
     clips, chapters, takes, cues = [], [], {}, []
     cursor = 0
     rate, _ = read_pcm(paths[0])
@@ -595,7 +706,12 @@ def export_broadcast(
                     gap = max(gap, lead + len(turn) + tail)
                 stop = cursor + len(samples) + gap
                 timings = caption_offsets(
-                    line, path, sec, aligner if not beat.spoken else None, lang=effective_lang
+                    line,
+                    path,
+                    sec,
+                    _get_aligner if not beat.spoken else None,
+                    lang=effective_lang,
+                    aligner_key=aligner_repo,
                 )
                 caps = []
                 for k, (time, part) in enumerate(timings):

@@ -152,7 +152,13 @@ class BatchStore:
                 "CREATE INDEX IF NOT EXISTS idx_batch_items_run_seq ON batch_items(run_id, seq)"
             )
             db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_batch_items_state ON batch_items(state)"
+            )
+            db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_batch_runs_state ON batch_runs(state)"
+            )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_batch_runs_plan_created ON batch_runs(plan_id, created_at DESC)"
             )
 
         if seed_defaults:
@@ -1151,14 +1157,14 @@ class BatchStore:
             pass
 
     def read_logs(self, run_id: str, *, lines: int = 120) -> str:
+        from pipeline_tasks import _read_file_tail_lines
+
         path = self.run_log_path(run_id)
-        if not path.is_file():
+        limit = max(1, min(lines, 500))
+        content = _read_file_tail_lines(path, limit)
+        if not content:
             return ""
-        try:
-            content = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            return ""
-        tail = "\n".join(content[-max(1, min(lines, 500)) :])
+        tail = "\n".join(content)
         return sanitize_text(tail, max_len=32000)
 
     # ── Worker Process Lifecycle ────────────────────────────────────────────

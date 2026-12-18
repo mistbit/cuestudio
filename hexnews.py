@@ -448,7 +448,7 @@ Rules:
         save_json(path, Script(stories=result).model_dump(mode="json"))
         return result, left_cached + right_cached
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         batches = pool.map(
             batch, [brief.stories[i : i + 4] for i in range(0, len(brief.stories), 4)]
         )

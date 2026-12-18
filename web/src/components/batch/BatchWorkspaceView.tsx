@@ -113,19 +113,25 @@ export function BatchWorkspaceView() {
   );
 
   // Poll runs smoothly while a batch is active/paused or while viewing runs tab
+  // (StudioContext already polls /api/batch/plans; skip duplicate syncBatchOverview & hidden tabs)
   useEffect(() => {
     if (!hasLiveRun && tab !== "runs") return;
-    const ms = hasLiveRun ? 1500 : 5000;
+    const ms = hasLiveRun ? 1800 : 5000;
+    let inFlight = false;
     const id = window.setInterval(() => {
+      if (document.hidden || inFlight) return;
+      inFlight = true;
       void batchApi<{ runs: BatchRun[] }>("runs?limit=30")
         .then((res) => {
           setRuns(res.runs || []);
-          void syncBatchOverview();
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
     }, ms);
     return () => window.clearInterval(id);
-  }, [hasLiveRun, syncBatchOverview, tab]);
+  }, [hasLiveRun, tab]);
 
   const activeRunSpotlight = useMemo(
     () => runs.find((r) => r.state === "running" || r.state === "paused" || r.state === "queued") || null,

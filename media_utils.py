@@ -72,25 +72,31 @@ def _resolve_default_tool(tool_name: str) -> str:
     )
 
 
-def clear_tool_cache() -> None:
-    _resolve_default_tool.cache_clear()
-
-
-def _resolve_tool(tool_name: str) -> str:
+@lru_cache(maxsize=16)
+def _resolve_tool_cached(tool_name: str, override: str, ffmpeg_override: str) -> str:
     env_var = _TOOL_ENV_VARS[tool_name]
-    override = os.environ.get(env_var, "").strip()
     if override:
         expanded = str(Path(override).expanduser())
         if _is_runnable(expanded):
             return expanded
         raise FileNotFoundError(f"Configured `{env_var}` is not runnable: {expanded}")
-    if tool_name == "ffprobe":
-        ffmpeg_override = os.environ.get("OVD_FFMPEG_BIN", "").strip()
-        if ffmpeg_override:
-            sibling = Path(ffmpeg_override).expanduser().with_name("ffprobe")
-            if sibling.is_file() and _is_runnable(str(sibling)):
-                return str(sibling)
+    if tool_name == "ffprobe" and ffmpeg_override:
+        sibling = Path(ffmpeg_override).expanduser().with_name("ffprobe")
+        if sibling.is_file() and _is_runnable(str(sibling)):
+            return str(sibling)
     return _resolve_default_tool(tool_name)
+
+
+def clear_tool_cache() -> None:
+    _resolve_default_tool.cache_clear()
+    _resolve_tool_cached.cache_clear()
+
+
+def _resolve_tool(tool_name: str) -> str:
+    env_var = _TOOL_ENV_VARS[tool_name]
+    override = os.environ.get(env_var, "").strip()
+    ffmpeg_override = os.environ.get("OVD_FFMPEG_BIN", "").strip() if tool_name == "ffprobe" else ""
+    return _resolve_tool_cached(tool_name, override, ffmpeg_override)
 
 
 def resolve_ffmpeg() -> str:

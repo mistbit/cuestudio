@@ -76,7 +76,7 @@ def perform(lines: list[str], beats: list[Beat], cache: Path, voice: Path | None
         pieces = []
         for result in engine.generate(text=text, voice=speaker, instruct=beat.direction, lang_code="chinese",
                                       temperature=.7, top_p=.9, top_k=40, repetition_penalty=1.08,
-                                      max_tokens=min(1200,max(110,len(text)*7)), split_pattern="", verbose=False):
+                                      max_tokens=min(1200, max(100, int(len(text) * 3.5) + 45)), split_pattern="", verbose=False):
             pieces.append(np.array(result.audio, dtype=np.float32).reshape(-1))
             rate = int(result.sample_rate)
         if not pieces:

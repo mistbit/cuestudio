@@ -510,7 +510,7 @@ def cyber_backdrop(color: str, size: tuple[int, int] = (W, H)) -> Image.Image:
     return Image.fromarray(arr)
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=4)
 def globe_geometry(res: int = 640):
     """High-resolution anti-aliased SDF globe geometry (zero rim staircasing)."""
     land = np.asarray(Image.open(Path(__file__).parent / "assets/earth-land.png"))
@@ -531,7 +531,7 @@ def globe_geometry(res: int = 640):
 
 
 def globe(t, size=600, *, dark: bool = False, accent: str = "#38bdf8"):
-    land, lat_idx, lat_grid, lon, lit, rim_glow, alpha = globe_geometry(640)
+    land, lat_idx, lat_grid, lon, lit, rim_glow, alpha = globe_geometry(size)
     lon_t = lon + np.float32(1.65 + t * 0.11)
     w = land.shape[1]
     i = np.int32((lon_t % (2 * np.pi) / (2 * np.pi) * w + w // 2) % w)
@@ -1277,7 +1277,7 @@ class AgendaOpeningShot:
             if ease > 0.35:
                 bg_arr = np.asarray(self.base)
                 blend = min(0.72, (ease - 0.35) / 0.65 * 0.72)
-                warped = np.uint8(warped * (1.0 - blend) + bg_arr * blend)
+                warped = cv2.addWeighted(warped, 1.0 - blend, bg_arr, blend, 0.0)
             page = Image.fromarray(warped)
 
         d = ImageDraw.Draw(page)

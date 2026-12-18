@@ -4,13 +4,117 @@ from __future__ import annotations
 
 import base64
 import ipaddress
+import json
 import os
+import threading
 import time
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
 from openai import BadRequestError, OpenAI
+
+_REAL_OPENAI_CLS = OpenAI
+_REAL_HTTPX_CLIENT_CLS = httpx.Client
+_CLIENT_POOL_LOCK = threading.Lock()
+_OPENAI_CLIENT_POOL: dict[tuple[str, str, float, int], Any] = {}
+_HTTPX_CLIENT_POOL: dict[float, httpx.Client] = {}
+# Learned gateway capabilities keyed by (base_url, model, effort) — only active for real SDK calls.
+_CAPABILITY_LOCK = threading.Lock()
+_OPENAI_CAPABILITIES: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+
+def _get_pooled_openai_client(
+    api_key: str, base_url: str, timeout: float, max_retries: int
+) -> Any:
+    key = (base_url, api_key, float(timeout), int(max_retries))
+    with _CLIENT_POOL_LOCK:
+        client = _OPENAI_CLIENT_POOL.get(key)
+        if client is None:
+            if len(_OPENAI_CLIENT_POOL) >= 16:
+                _OPENAI_CLIENT_POOL.clear()
+            client = _REAL_OPENAI_CLS(
+                api_key=api_key,
+                base_url=base_url,
+                timeout=timeout,
+                max_retries=max_retries,
+            )
+            _OPENAI_CLIENT_POOL[key] = client
+        return client
+
+
+def _get_pooled_httpx_client(timeout: float) -> httpx.Client:
+    key = float(timeout)
+    with _CLIENT_POOL_LOCK:
+        client = _HTTPX_CLIENT_POOL.get(key)
+        if client is None or client.is_closed:
+            if len(_HTTPX_CLIENT_POOL) >= 8:
+                _HTTPX_CLIENT_POOL.clear()
+            client = _REAL_HTTPX_CLIENT_CLS(
+                timeout=timeout,
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+            )
+            _HTTPX_CLIENT_POOL[key] = client
+        return client
+
+
+def _apply_cached_openai_caps(
+    kwargs: dict[str, Any], cap_key: tuple[str, str, str] | None
+) -> dict[str, Any]:
+    if cap_key is None:
+        return kwargs
+    with _CAPABILITY_LOCK:
+        caps = _OPENAI_CAPABILITIES.get(cap_key)
+    if not caps:
+        return kwargs
+    req = dict(kwargs)
+    if caps.get("drop_reasoning_effort"):
+        req.pop("reasoning_effort", None)
+    if caps.get("use_max_completion_tokens") and "max_tokens" in req:
+        req["max_completion_tokens"] = req.pop("max_tokens")
+    if caps.get("drop_response_format"):
+        req.pop("response_format", None)
+    eb_mode = caps.get("extra_body_mode")
+    if eb_mode == "drop":
+        req.pop("extra_body", None)
+    elif eb_mode == "enable_thinking_only" and "extra_body" in req:
+        req["extra_body"] = {"enable_thinking": False}
+    elif eb_mode == "thinking_only" and "extra_body" in req:
+        req["extra_body"] = {"thinking": {"type": "disabled"}}
+    elif eb_mode == "reasoning_none":
+        req.pop("extra_body", None)
+        req["reasoning_effort"] = "none"
+    return req
+
+
+def _record_openai_caps(
+    orig: dict[str, Any],
+    effective: dict[str, Any],
+    cap_key: tuple[str, str, str] | None,
+) -> None:
+    if cap_key is None:
+        return
+    caps: dict[str, Any] = {}
+    if "reasoning_effort" in orig and "reasoning_effort" not in effective:
+        caps["drop_reasoning_effort"] = True
+    if "max_tokens" in orig and "max_completion_tokens" in effective:
+        caps["use_max_completion_tokens"] = True
+    if "response_format" in orig and "response_format" not in effective:
+        caps["drop_response_format"] = True
+    if "extra_body" in orig:
+        eff_eb = effective.get("extra_body")
+        if eff_eb is None:
+            caps["extra_body_mode"] = (
+                "reasoning_none" if effective.get("reasoning_effort") == "none" else "drop"
+            )
+        elif isinstance(eff_eb, dict) and eff_eb != orig.get("extra_body"):
+            if list(eff_eb.keys()) == ["enable_thinking"]:
+                caps["extra_body_mode"] = "enable_thinking_only"
+            elif list(eff_eb.keys()) == ["thinking"]:
+                caps["extra_body_mode"] = "thinking_only"
+    if caps:
+        with _CAPABILITY_LOCK:
+            _OPENAI_CAPABILITIES[cap_key] = caps
 
 LLMProvider = Literal["openai", "anthropic", "gemini"]
 
@@ -209,7 +313,8 @@ def _openai_complete_with_recovery(
     effort: str,
     max_tokens: int,
     model: str,
-) -> str:
+    return_effective: bool = False,
+) -> Any:
     """Execute OpenAI-compatible completion and recover if thinking/length truncates JSON."""
     reply, effective_req = _openai_create_with_fallback(client, kwargs)
     content, finish_reason, has_reasoning = _extract_openai_reply_meta(reply)
@@ -220,10 +325,10 @@ def _openai_complete_with_recovery(
         else (not content.strip() and finish_reason == "length")
     )
     if content.strip() and not truncated:
-        return content
+        return (content, effective_req) if return_effective else content
 
     if finish_reason != "length" and not has_reasoning:
-        return content
+        return (content, effective_req) if return_effective else content
 
     # Recovery 1: when reasoning_effort is off (or hidden thinking ate tokens), explicitly disable thinking
     # across all major OpenAI-compatible gateway conventions (vLLM/SGLang/OpenKodo/DeepSeek/OpenAI).
@@ -258,7 +363,7 @@ def _openai_complete_with_recovery(
                 else (not content2.strip() and finish2 == "length")
             )
             if content2.strip() and not trunc2:
-                return content2
+                return (content2, cand) if return_effective else content2
             # Prefer a non-reasoning or longer reply if still truncated
             if (not has_r2 and has_reasoning) or len(content2) > len(content):
                 content, finish_reason, has_reasoning = content2, finish2, has_r2
@@ -279,7 +384,7 @@ def _openai_complete_with_recovery(
             else (not content3.strip() and finish3 == "length")
         )
         if content3.strip() and not trunc3:
-            return content3
+            return (content3, effective_req) if return_effective else content3
         content, finish_reason, has_reasoning = content3, finish3, has_r3
         cur_limit = int(effective_req.get(limit_key) or boosted)
 
@@ -293,7 +398,7 @@ def _openai_complete_with_recovery(
             f"模型「{model}」输出在达到上限（max_tokens={cur_limit}）时被截断（JSON 未闭合）；"
             "请在「设置与环境 → 模型与语音」调大单次输出上限（建议 8192~16384）或缩短目标时长后重试。"
         )
-    return content
+    return (content, effective_req) if return_effective else content
 
 
 def is_local_endpoint(url: str) -> bool:
@@ -513,19 +618,34 @@ def complete_json(
                 "thinking": {"type": "disabled"},
                 "enable_thinking": False,
             }
-        with cls(
-            api_key=req_key,
-            base_url=base_url,
-            timeout=timeout,
-            max_retries=max_retries,
-        ) as client:
-            content = _openai_complete_with_recovery(
+        use_pool = openai_cls is None and cls is _REAL_OPENAI_CLS
+        cap_key = (base_url, model, effort) if use_pool else None
+        req_kwargs = _apply_cached_openai_caps(kwargs, cap_key)
+        if use_pool:
+            client = _get_pooled_openai_client(req_key, base_url, timeout, max_retries)
+            content, eff_req = _openai_complete_with_recovery(
                 client,
-                kwargs,
+                req_kwargs,
                 effort=effort,
                 max_tokens=eff_max_tokens,
                 model=model,
+                return_effective=True,
             )
+            _record_openai_caps(kwargs, eff_req, cap_key)
+        else:
+            with cls(
+                api_key=req_key,
+                base_url=base_url,
+                timeout=timeout,
+                max_retries=max_retries,
+            ) as client:
+                content = _openai_complete_with_recovery(
+                    client,
+                    req_kwargs,
+                    effort=effort,
+                    max_tokens=eff_max_tokens,
+                    model=model,
+                )
         return content, model
 
     if provider == "anthropic":

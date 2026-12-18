@@ -5,6 +5,7 @@ import os
 import sqlite3
 from contextlib import closing
 from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
 from urllib.parse import urlsplit
 from xml.etree.ElementTree import ParseError
 from zoneinfo import ZoneInfo
@@ -65,9 +66,12 @@ def gather(
         coverage.append(rec)
         return rec
 
-    for url in feeds:
-        channel = NEWS_CHANNELS.get(urlsplit(url).hostname,"rss")
-        rec = report(channel, url)
+    feed_list = list(feeds)
+
+    def _fetch_one_feed(url: str) -> tuple[str, dict[str, Any], list[Any]]:
+        channel = NEWS_CHANNELS.get(urlsplit(url).hostname, "rss")
+        rec: dict[str, Any] = {"channel": channel, "source": url, "state": "ok", "received": 0}
+        found: list[Any] = []
         try:
             response = client.get(url)
             response.raise_for_status()
@@ -75,12 +79,26 @@ def gather(
                 response.content, url, str(response.url), since, now, tomorrow
             ):
                 source.published_at = stamp
-                add(source, channel, url)
+                found.append(source)
                 rec["received"] += 1
         except FAILURES as exc:
             rec.update(
                 state="partial" if rec["received"] else "failed", error=failure(exc)
             )
+        return channel, rec, found
+
+    if len(feed_list) > 1 and isinstance(client, httpx.Client):
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=min(6, len(feed_list))) as pool:
+            feed_results = list(pool.map(_fetch_one_feed, feed_list))
+    else:
+        feed_results = [_fetch_one_feed(url) for url in feed_list]
+
+    for channel, rec, found in feed_results:
+        coverage.append(rec)
+        for source in found:
+            add(source, channel, rec["source"])
 
     resolved = {}
     for url in indexes:
@@ -92,20 +110,46 @@ def gather(
             rec.update(linked_unique=len(posts), outside_window=0, errors=[])
             if not posts:
                 rec.update(state="no_links", detail="页面中没有可识别的 X 原帖链接")
+            in_window: list[tuple[str, str, Any]] = []
             for post_id, (author, routes) in posts.items():
                 published = post_time(post_id)
                 if not (since <= published < tomorrow and published <= now):
                     rec["outside_window"] += 1
                     continue
-                try:
-                    if post_id not in resolved:
-                        resolved[post_id] = embedded_post(client, author, post_id)
+                in_window.append((post_id, author, routes))
+            to_fetch = [(pid, auth) for pid, auth, _ in in_window if pid not in resolved]
+            fetch_errors: dict[str, str] = {}
+            if len(to_fetch) > 1 and isinstance(client, httpx.Client):
+                from concurrent.futures import ThreadPoolExecutor
+
+                def _resolve_one(item: tuple[str, str]) -> tuple[str, Any, str | None]:
+                    pid, auth = item
+                    try:
+                        return pid, embedded_post(client, auth, pid), None
+                    except FAILURES as exc:
+                        return pid, None, failure(exc)
+
+                with ThreadPoolExecutor(max_workers=min(6, len(to_fetch))) as pool:
+                    for pid, post_obj, err in pool.map(_resolve_one, to_fetch):
+                        if err is not None:
+                            fetch_errors[pid] = err
+                        else:
+                            resolved[pid] = post_obj
+            else:
+                for pid, auth in to_fetch:
+                    try:
+                        resolved[pid] = embedded_post(client, auth, pid)
+                    except FAILURES as exc:
+                        fetch_errors[pid] = failure(exc)
+            for post_id, _author, routes in in_window:
+                if post_id in fetch_errors:
+                    rec["state"] = "partial"
+                    rec["errors"].append({"id": post_id, "error": fetch_errors[post_id]})
+                    continue
+                if post_id in resolved:
                     for route in sorted(routes):
                         add(resolved[post_id], "x", route)
                     rec["received"] += 1
-                except FAILURES as exc:
-                    rec["state"] = "partial"
-                    rec["errors"].append({"id": post_id, "error": failure(exc)})
         except FAILURES as exc:
             rec.update(state="failed", error=failure(exc))
 
@@ -233,6 +277,8 @@ def archive(database, day, fetched, rows, coverage):
     database.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(database, timeout=30)) as db:
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
         db.executescript("""
         CREATE TABLE IF NOT EXISTS items (
           id TEXT PRIMARY KEY, day TEXT NOT NULL, channel TEXT NOT NULL, source_json TEXT NOT NULL,
@@ -242,6 +288,7 @@ def archive(database, day, fetched, rows, coverage):
           id TEXT NOT NULL, route TEXT NOT NULL, PRIMARY KEY(id, route));
         CREATE TABLE IF NOT EXISTS runs (
           id INTEGER PRIMARY KEY, day TEXT NOT NULL, fetched TEXT NOT NULL, coverage TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS idx_runs_day_fetched ON runs(day, fetched DESC, id DESC);
         """)
         seen = {s.id for s, _, _ in rows}
         with db:

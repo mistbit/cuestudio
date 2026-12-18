@@ -164,32 +164,50 @@ def synthesize_volc_tts_lines(
     if not missing_indices:
         return paths
 
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
     rate = 24000
-    with httpx.Client(timeout=30.0) as client:
-        for idx in missing_indices:
-            text, _ = lines[idx]
-            wav_path = paths[idx]
-            pcm_bytes = _synthesize_one_volc_pcm(
-                client,
-                endpoint,
-                api_key,
-                eff_resource,
-                speaker_clean,
-                text,
-                int(speech_rate),
-                tts_context=eff_ctx,
-            )
-            samples = np.frombuffer(pcm_bytes, dtype="<i2").astype(np.float32) / 32768.0
-            samples = trim_and_normalize_waveform(samples, rate, pad_head_ms=20, pad_tail_ms=50)
-            samples = compress_internal_pauses(
-                samples, rate, max_pause_sec=0.22, target_pause_sec=0.14
-            )
-            if len(samples) < 0.25 * rate or float(np.sqrt(np.mean(samples**2))) < 0.004:
-                raise RuntimeError(f"第 {idx + 1} 句豆包音频过短或近静音：{text}")
-            with tempfile.TemporaryDirectory(dir=target_cache) as tmp:
-                tmp_wav = Path(tmp) / "voice.wav"
-                write_pcm16_wav(tmp_wav, samples, rate)
-                tmp_wav.replace(wav_path)
-            print(f"  [TTS:volc/{speaker_clean}] 合成 {idx + 1}/{len(lines)}", flush=True)
+    limits = httpx.Limits(max_connections=8, max_keepalive_connections=8)
+
+    def _synth_one(client: httpx.Client, idx: int) -> int:
+        text, _ = lines[idx]
+        wav_path = paths[idx]
+        pcm_bytes = _synthesize_one_volc_pcm(
+            client,
+            endpoint,
+            api_key,
+            eff_resource,
+            speaker_clean,
+            text,
+            int(speech_rate),
+            tts_context=eff_ctx,
+        )
+        samples = np.frombuffer(pcm_bytes, dtype="<i2").astype(np.float32) / 32768.0
+        samples = trim_and_normalize_waveform(samples, rate, pad_head_ms=20, pad_tail_ms=50)
+        samples = compress_internal_pauses(
+            samples, rate, max_pause_sec=0.22, target_pause_sec=0.14
+        )
+        if len(samples) < 0.25 * rate or float(np.sqrt(np.mean(samples**2))) < 0.004:
+            raise RuntimeError(f"第 {idx + 1} 句豆包音频过短或近静音：{text}")
+        with tempfile.TemporaryDirectory(dir=target_cache) as tmp:
+            tmp_wav = Path(tmp) / "voice.wav"
+            write_pcm16_wav(tmp_wav, samples, rate)
+            tmp_wav.replace(wav_path)
+        return idx
+
+    max_workers = max(1, min(5, int(os.getenv("STUDIO_CLOUD_TTS_CONCURRENCY", "5") or 5), len(missing_indices)))
+    with httpx.Client(timeout=30.0, limits=limits) as client:
+        if max_workers == 1:
+            for idx in missing_indices:
+                _synth_one(client, idx)
+                print(f"  [TTS:volc/{speaker_clean}] 合成 {idx + 1}/{len(lines)}", flush=True)
+        else:
+            completed = len(lines) - len(missing_indices)
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = {pool.submit(_synth_one, client, idx): idx for idx in missing_indices}
+                for fut in as_completed(futures):
+                    fut.result()
+                    completed += 1
+                    print(f"  [TTS:volc/{speaker_clean}] 合成 {completed}/{len(lines)}", flush=True)
 
     return paths

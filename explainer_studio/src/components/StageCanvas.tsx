@@ -48,7 +48,7 @@ function findActiveSceneIndex(
   return activeIdx;
 }
 
-const SurfaceBackdrop: React.FC<{ surface: SceneSurface }> = ({ surface }) => {
+const SurfaceBackdrop: React.FC<{ surface: SceneSurface }> = React.memo(({ surface }) => {
   if (surface === "cinema") {
     return (
       <AbsoluteFill style={{ backgroundColor: "#14181D" }} />
@@ -176,49 +176,25 @@ const SurfaceBackdrop: React.FC<{ surface: SceneSurface }> = ({ surface }) => {
     return (
       <AbsoluteFill
         style={{
-          background:
-            "radial-gradient(ellipse at 50% 48%, #F4EFE3 0%, #EAE2D0 68%, #DFD4BD 100%)",
+          backgroundImage:
+            "radial-gradient(circle at 14px 14px, rgba(140, 128, 108, 0.26) 1.15px, transparent 1.3px), radial-gradient(ellipse at 50% 48%, #F4EFE3 0%, #EAE2D0 68%, #DFD4BD 100%)",
+          backgroundSize: "28px 28px, 100% 100%",
         }}
-      >
-        <svg
-          width="100%"
-          height="100%"
-          style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
-        >
-          <defs>
-            <pattern id="scrapbook-dots" width="28" height="28" patternUnits="userSpaceOnUse">
-              <circle cx="14" cy="14" r="1.15" fill="rgba(140, 128, 108, 0.25)" />
-            </pattern>
-          </defs>
-          <rect width="100%" height="100%" fill="url(#scrapbook-dots)" />
-        </svg>
-      </AbsoluteFill>
+      />
     );
   }
 
-  // Default warm editorial paper
+  // Default warm editorial paper (pure CSS dot grid + vignette avoids per-frame 1080p SVG rasterization)
   return (
-    <AbsoluteFill style={{ backgroundColor: NOTEBOOK_THEME.colors.paper }}>
-      <svg
-        width="100%"
-        height="100%"
-        style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
-      >
-        <defs>
-          <pattern id="stage-dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
-            <circle cx="12" cy="12" r="1.25" fill={NOTEBOOK_THEME.colors.dotGrid} />
-          </pattern>
-          <radialGradient id="stage-vignette" cx="50%" cy="48%" r="72%">
-            <stop offset="68%" stopColor="rgba(247, 244, 238, 0)" />
-            <stop offset="100%" stopColor="rgba(220, 211, 194, 0.42)" />
-          </radialGradient>
-        </defs>
-        <rect width="100%" height="100%" fill="url(#stage-dot-grid)" />
-        <rect width="100%" height="100%" fill="url(#stage-vignette)" />
-      </svg>
-    </AbsoluteFill>
+    <AbsoluteFill
+      style={{
+        backgroundColor: NOTEBOOK_THEME.colors.paper,
+        backgroundImage: `radial-gradient(ellipse at 50% 48%, rgba(247, 244, 238, 0) 50%, rgba(220, 211, 194, 0.42) 100%), radial-gradient(circle at 12px 12px, ${NOTEBOOK_THEME.colors.dotGrid} 1.25px, transparent 1.4px)`,
+        backgroundSize: "100% 100%, 24px 24px",
+      }}
+    />
   );
-};
+});
 
 /**
  * Multi-surface full-bleed StageCanvas.

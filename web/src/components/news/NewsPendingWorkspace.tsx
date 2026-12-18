@@ -52,15 +52,22 @@ export function NewsPendingWorkspace({ item }: { item: NewsSidebarItem }) {
   const isFailed = task?.state === "failed";
   const pct = task ? getNewsTaskPercent(task) : null;
 
+  const taskId = task?.id ?? null;
+
   useEffect(() => {
-    if (!logsOpen || !task) return;
+    if (!logsOpen || !taskId) return;
     let cancelled = false;
+    let inFlight = false;
     const pull = async () => {
+      if (document.hidden || inFlight) return;
+      inFlight = true;
       try {
         const res = await newsApi<{ logs: string }>("tasks/logs?lines=50", currentChannel);
         if (!cancelled) setLogs(res.logs || "暂无工作日志");
       } catch {
         if (!cancelled) setLogs("读取工作日志失败");
+      } finally {
+        inFlight = false;
       }
     };
     void pull();
@@ -70,7 +77,7 @@ export function NewsPendingWorkspace({ item }: { item: NewsSidebarItem }) {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [currentChannel, live, logsOpen, task]);
+  }, [currentChannel, live, logsOpen, taskId]);
 
   if (!task) return null;
 

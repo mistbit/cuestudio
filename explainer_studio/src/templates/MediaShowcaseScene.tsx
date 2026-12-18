@@ -383,10 +383,9 @@ export const MediaShowcaseScene: React.FC<{ scene: TimelineScene }> = ({ scene }
               maxWidth: 520,
               padding: "16px 20px",
               borderRadius: 16,
-              background: "rgba(253, 251, 247, 0.92)",
+              background: "rgba(253, 251, 247, 0.96)",
               border: `1.5px solid ${NOTEBOOK_THEME.colors.amberBorder}`,
               boxShadow: cardShadow,
-              backdropFilter: "blur(10px)",
               opacity: calloutSpr,
               transform: `translateY(${interpolate(calloutSpr, [0, 1], [14, 0])}px)`,
             }}

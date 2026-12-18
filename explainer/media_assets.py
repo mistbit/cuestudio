@@ -575,6 +575,9 @@ def _normalize_video_file(
         )
     if start_sec > 0.05:
         cmd.extend(["-ss", f"{float(start_sec):.2f}"])
+    from broadcast import video_encoder_args
+
+    v_args = video_encoder_args(ffmpeg, crf="22")
     cmd.extend(
         [
             "-i",
@@ -582,14 +585,7 @@ def _normalize_video_file(
             "-t",
             f"{max(1.0, min(float(max_duration_sec), MAX_VIDEO_SEC)):.2f}",
             "-an",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-crf",
-            "22",
-            "-pix_fmt",
-            "yuv420p",
+            *v_args,
             "-r",
             "30",
             "-vf",
@@ -2016,7 +2012,10 @@ def capture_web_media(
 
             out_name = f"vid_scroll_{slug}_{uuid.uuid4().hex[:6]}.mp4"
             out_path = media_dir / out_name
+            from broadcast import video_encoder_args
+
             ffmpeg = resolve_ffmpeg()
+            v_args = video_encoder_args(ffmpeg, crf="20")
             enc = subprocess.run(
                 [
                     ffmpeg,
@@ -2026,14 +2025,7 @@ def capture_web_media(
                     "-i",
                     str(frame_dir / "f_%04d.jpg"),
                     "-an",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "fast",
-                    "-crf",
-                    "20",
-                    "-pix_fmt",
-                    "yuv420p",
+                    *v_args,
                     "-r",
                     "30",
                     "-vf",

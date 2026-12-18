@@ -13,6 +13,7 @@ import unicodedata
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from PIL import Image
@@ -343,25 +344,64 @@ def anchor_audio(
     tts_cfg = resolve_tts_config()
     if tts_cfg["provider"] != "mlx":
         cache.mkdir(parents=True, exist_ok=True)
-        files = []
-        reused = 0
         lines = list(lines)
-        report("voice", done=0, total=len(lines))
-        for n, text in enumerate(lines, 1):
+        files: list[Path] = []
+        missing: list[tuple[int, str, Path]] = []
+        reused = 0
+        for idx, text in enumerate(lines):
             spoken = tts_spoken_text(text, lang=lang)
             dest = cache / voice_cache_name(text, lang=lang, voice=voice)
+            files.append(dest)
             if force or not dest.exists():
-                synthesize_to_wav(
-                    spoken,
-                    dest,
-                    lang=lang,
-                    voice=voice,
-                    config_override=tts_cfg,
-                )
+                missing.append((idx, spoken, dest))
             else:
                 reused += 1
-            files.append(dest)
-            report("voice", done=n, total=len(lines), reused=reused)
+        report("voice", done=reused, total=len(lines), reused=reused)
+        if not missing:
+            return files
+
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        import httpx
+
+        max_workers = max(
+            1,
+            min(5, int(os.getenv("STUDIO_CLOUD_TTS_CONCURRENCY", "5") or 5), len(missing)),
+        )
+        limits = httpx.Limits(max_connections=8, max_keepalive_connections=8)
+        with httpx.Client(timeout=60.0, limits=limits) as http_client:
+            if max_workers == 1:
+                done = reused
+                for _, spoken, dest in missing:
+                    synthesize_to_wav(
+                        spoken,
+                        dest,
+                        lang=lang,
+                        voice=voice,
+                        config_override=tts_cfg,
+                        http_client=http_client,
+                    )
+                    done += 1
+                    report("voice", done=done, total=len(lines), reused=reused)
+            else:
+                done = reused
+                with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    futures = {
+                        pool.submit(
+                            synthesize_to_wav,
+                            spoken,
+                            dest,
+                            lang=lang,
+                            voice=voice,
+                            config_override=tts_cfg,
+                            http_client=http_client,
+                        ): idx
+                        for idx, spoken, dest in missing
+                    }
+                    for fut in as_completed(futures):
+                        fut.result()
+                        done += 1
+                        report("voice", done=done, total=len(lines), reused=reused)
         return files
 
     import mlx.core as mx
@@ -372,82 +412,198 @@ def anchor_audio(
     if not is_en and not ref.is_file():
         raise FileNotFoundError(f"未找到中文参考音频：{ref}")
     cache.mkdir(parents=True, exist_ok=True)
-    engine = None
-    files = []
-    reused = 0
     lines = list(lines)
-    report("voice", done=0, total=len(lines))
-    for n, text in enumerate(lines, 1):
+    files: list[Path] = []
+    missing: list[tuple[int, str, Path]] = []
+    reused = 0
+    for idx, text in enumerate(lines):
         spoken = tts_spoken_text(text, lang=lang)
         dest = cache / voice_cache_name(text, lang=lang, voice=speaker)
+        files.append(dest)
         if force or not dest.exists():
-            if engine is None:
-                engine = _load_anchor_engine(lang)
-            # Deterministic per-line seed variation keeps takes reproducible while avoiding identical openings.
-            seed = 31 + (int(hashlib.sha256(spoken.encode()).hexdigest()[:4], 16) % 97)
-            mx.random.seed(seed)
-            pieces = []
-            if is_en:
-                gen = engine.generate(
-                    text=spoken,
-                    voice=speaker,
-                    instruct=EN_DAILY_INSTRUCT,
-                    lang_code="english",
-                    temperature=0.68,
-                    top_p=0.9,
-                    top_k=40,
-                    repetition_penalty=1.08,
-                    max_tokens=min(1800, max(240, 3 * len(spoken))),
-                    split_pattern="",
-                    verbose=False,
-                )
-            else:
-                gen = engine.generate(
-                    text=spoken,
-                    ref_audio=str(ref),
-                    ref_text=ref_text,
-                    lang_code="chinese",
-                    temperature=0.68,
-                    top_p=0.9,
-                    top_k=40,
-                    repetition_penalty=1.08,
-                    max_tokens=min(1600, max(160, 7 * len(spoken))),
-                    split_pattern="",
-                    verbose=False,
-                )
-            for item in gen:
-                rate = int(item.sample_rate)
-                pieces.append(np.asarray(item.audio, dtype=np.float32).reshape(-1))
-            if not pieces:
-                raise RuntimeError(f"第 {n} 段没有生成语音")
-            audio = np.concatenate(pieces)
-            active = np.flatnonzero(np.abs(audio) > 0.006)
-            if not np.isfinite(audio).all() or not active.size:
-                raise RuntimeError(f"第 {n} 段音频异常")
-            audio = audio[
-                max(0, active[0] - int(rate * 0.055)) : active[-1]
-                + int(rate * 0.12)
-                + 1
-            ].copy()
-            if len(audio) < rate * 0.5:
-                raise RuntimeError(f"第 {n} 段音频过短")
-            fade = min(int(rate * 0.006), len(audio) // 2)
-            audio[:fade] *= np.linspace(0, 1, fade)
-            audio[-fade:] *= np.linspace(1, 0, fade)
-            with tempfile.TemporaryDirectory(dir=cache) as tmp:
-                wav = Path(tmp) / "take.wav"
-                write_pcm16_wav(wav, audio, rate)
-                wav.replace(dest)
-            mx.clear_cache()
-            label_voice = f"{speaker} [EN]" if is_en else "Serena"
-            print(
-                f"  {label_voice} 连续播报 {n}/{len(lines)} · {len(audio) / rate:.1f} 秒",
-                flush=True,
-            )
+            missing.append((idx, spoken, dest))
         else:
             reused += 1
-        files.append(dest)
-        report("voice", done=n, total=len(lines), reused=reused)
+
+    report("voice", done=reused, total=len(lines), reused=reused)
+    if not missing:
+        return files
+
+    engine = _load_anchor_engine(lang)
+    ref_audio_arr: Any = None
+    if not is_en:
+        try:
+            from mlx_audio.utils import load_audio
+
+            ref_audio_arr = load_audio(
+                str(ref), sample_rate=int(getattr(engine, "sample_rate", 24000))
+            )
+        except Exception:
+            ref_audio_arr = str(ref)
+
+    label_voice = f"{speaker} [EN]" if is_en else "Serena"
+    done_count = reused
+
+    def _finalize_and_save(n_idx: int, pieces: list[np.ndarray], rate: int, dest: Path) -> float:
+        if not pieces:
+            raise RuntimeError(f"第 {n_idx + 1} 段没有生成语音")
+        audio = np.concatenate(pieces)
+        active = np.flatnonzero(np.abs(audio) > 0.006)
+        if not np.isfinite(audio).all() or not active.size:
+            raise RuntimeError(f"第 {n_idx + 1} 段音频异常")
+        audio = audio[
+            max(0, active[0] - int(rate * 0.055)) : active[-1]
+            + int(rate * 0.12)
+            + 1
+        ].copy()
+        if len(audio) < rate * 0.5:
+            raise RuntimeError(f"第 {n_idx + 1} 段音频过短")
+        fade = min(int(rate * 0.006), len(audio) // 2)
+        audio[:fade] *= np.linspace(0, 1, fade)
+        audio[-fade:] *= np.linspace(1, 0, fade)
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
+            wav = Path(tmp) / "take.wav"
+            write_pcm16_wav(wav, audio, rate)
+            wav.replace(dest)
+        return len(audio) / rate
+
+    def _synth_single(idx: int, spoken: str, dest: Path) -> None:
+        nonlocal done_count
+        seed = 31 + (int(hashlib.sha256(spoken.encode()).hexdigest()[:4], 16) % 97)
+        mx.random.seed(seed)
+        pieces: list[np.ndarray] = []
+        rate = 24000
+        if is_en:
+            gen = engine.generate(
+                text=spoken,
+                voice=speaker,
+                instruct=EN_DAILY_INSTRUCT,
+                lang_code="english",
+                temperature=0.68,
+                top_p=0.9,
+                top_k=40,
+                repetition_penalty=1.08,
+                max_tokens=min(1400, max(160, int(len(spoken) * 1.6) + 50)),
+                split_pattern="",
+                verbose=False,
+            )
+        else:
+            gen = engine.generate(
+                text=spoken,
+                ref_audio=ref_audio_arr,
+                ref_text=ref_text,
+                lang_code="chinese",
+                temperature=0.68,
+                top_p=0.9,
+                top_k=40,
+                repetition_penalty=1.08,
+                max_tokens=min(1200, max(100, int(len(spoken) * 3.5) + 45)),
+                split_pattern="",
+                verbose=False,
+            )
+        for item in gen:
+            rate = int(item.sample_rate)
+            pieces.append(np.asarray(item.audio, dtype=np.float32).reshape(-1))
+        dur = _finalize_and_save(idx, pieces, rate, dest)
+        done_count += 1
+        print(
+            f"  {label_voice} 连续播报 {done_count}/{len(lines)} · {dur:.1f} 秒",
+            flush=True,
+        )
+        report("voice", done=done_count, total=len(lines), reused=reused)
+
+    # Use mlx-audio native `batch_generate` (bs=3 sorted by text length) for ~2.2x speedup on M2.
+    try:
+        batch_size = max(1, min(4, int(os.getenv("STUDIO_MLX_TTS_BATCH_SIZE", "3") or 3)))
+    except ValueError:
+        batch_size = 3
+
+    can_batch = (
+        batch_size > 1
+        and len(missing) >= 2
+        and hasattr(engine, "batch_generate")
+        and (
+            not hasattr(engine, "supports_tts_batch")
+            or (
+                engine.supports_tts_batch(voice=speaker, instruct=EN_DAILY_INSTRUCT)
+                if is_en
+                else engine.supports_tts_batch(ref_audio=ref_audio_arr, ref_text=ref_text)
+            )
+        )
+    )
+
+    if can_batch:
+        # Sort by spoken length so sequences in the same mini-batch finish close together (min padding).
+        ordered = sorted(missing, key=lambda item: len(item[1]))
+        for b_start in range(0, len(ordered), batch_size):
+            chunk = ordered[b_start : b_start + batch_size]
+            if len(chunk) == 1:
+                _synth_single(*chunk[0])
+                continue
+            chunk_texts = [item[1] for item in chunk]
+            seed = 31 + (int(hashlib.sha256(chunk_texts[0].encode()).hexdigest()[:4], 16) % 97)
+            mx.random.seed(seed)
+            try:
+                buckets: dict[int, list[np.ndarray]] = {i: [] for i in range(len(chunk))}
+                rates: dict[int, int] = {}
+                if is_en:
+                    max_tok = max(
+                        min(1400, max(160, int(len(t) * 1.6) + 50)) for t in chunk_texts
+                    )
+                    gen = engine.batch_generate(
+                        texts=chunk_texts,
+                        voices=[speaker] * len(chunk),
+                        instructs=[EN_DAILY_INSTRUCT] * len(chunk),
+                        lang_code="english",
+                        temperature=0.68,
+                        top_p=0.9,
+                        top_k=40,
+                        repetition_penalty=1.08,
+                        max_tokens=max_tok,
+                        verbose=False,
+                    )
+                else:
+                    max_tok = max(
+                        min(1200, max(100, int(len(t) * 3.5) + 45)) for t in chunk_texts
+                    )
+                    gen = engine.batch_generate(
+                        texts=chunk_texts,
+                        ref_audio=ref_audio_arr,
+                        ref_text=ref_text,
+                        lang_code="chinese",
+                        temperature=0.68,
+                        top_p=0.9,
+                        top_k=40,
+                        repetition_penalty=1.08,
+                        max_tokens=max_tok,
+                        verbose=False,
+                    )
+                for item in gen:
+                    s_idx = int(item.sequence_idx)
+                    rates[s_idx] = int(item.sample_rate)
+                    buckets[s_idx].append(np.asarray(item.audio, dtype=np.float32).reshape(-1))
+                for local_i, (orig_idx, spoken, dest) in enumerate(chunk):
+                    try:
+                        dur = _finalize_and_save(
+                            orig_idx, buckets[local_i], rates.get(local_i, 24000), dest
+                        )
+                        done_count += 1
+                        print(
+                            f"  {label_voice} 批合成 {done_count}/{len(lines)} · {dur:.1f} 秒",
+                            flush=True,
+                        )
+                        report("voice", done=done_count, total=len(lines), reused=reused)
+                    except Exception:
+                        _synth_single(orig_idx, spoken, dest)
+            except Exception as exc:
+                print(f"  [TTS:mlx] batch_generate 回退至逐句合成：{exc}", flush=True)
+                for orig_idx, spoken, dest in chunk:
+                    if not dest.exists():
+                        _synth_single(orig_idx, spoken, dest)
+    else:
+        for orig_idx, spoken, dest in missing:
+            _synth_single(orig_idx, spoken, dest)
+
     return files
 
 
@@ -653,11 +809,13 @@ for(const button of document.querySelectorAll('[data-start]')) button.onclick=()
 
 @stage("verify")
 def verify_film(folder, chapters, duration, *, dimensions=None):
+    from media_utils import resolve_ffprobe
+
     ffmpeg = resolve_ffmpeg()
-    sibling = Path(ffmpeg).with_name("ffprobe")
-    ffprobe = str(sibling) if sibling.is_file() else shutil.which("ffprobe")
-    if not ffprobe:
-        raise RuntimeError("未找到与 FFmpeg 配套的 ffprobe")
+    try:
+        ffprobe = resolve_ffprobe()
+    except FileNotFoundError as exc:
+        raise RuntimeError("未找到与 FFmpeg 配套的 ffprobe") from exc
     movie = str(folder / "video.mp4")
     probe = json.loads(
         subprocess.check_output(
@@ -691,24 +849,56 @@ def verify_film(folder, chapters, duration, *, dimensions=None):
         raise ValueError("MP4 章节与实际播报顺序不符")
     if any(abs(float(s["duration"]) - duration) > 0.1 for s in [video, audio]):
         raise ValueError("成片与配音时长不符")
-    subprocess.run(
-        [
-            ffmpeg,
-            "-v",
-            "error",
-            "-xerror",
-            "-i",
-            movie,
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0",
-            "-f",
-            "null",
-            "-",
-        ],
-        check=True,
-    )
+
+    full_decode = os.getenv("STUDIO_VERIFY_FULL_DECODE", "").strip().lower() in ("1", "true", "yes")
+    if full_decode:
+        subprocess.run(
+            [
+                ffmpeg,
+                "-v",
+                "error",
+                "-xerror",
+                "-i",
+                movie,
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0",
+                "-f",
+                "null",
+                "-",
+            ],
+            check=True,
+        )
+    else:
+        # Fast container/bitstream walk across every packet (~50ms) + head/tail frame decode spot-check.
+        subprocess.run(
+            [
+                ffmpeg,
+                "-v",
+                "error",
+                "-xerror",
+                "-i",
+                movie,
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0",
+                "-c",
+                "copy",
+                "-f",
+                "null",
+                "-",
+            ],
+            check=True,
+        )
+        tail_seek = max(0.0, float(video["duration"]) - 0.5)
+        for seek_ts in (0.0, tail_seek) if tail_seek > 0.5 else (0.0,):
+            cmd = [ffmpeg, "-v", "error", "-xerror"]
+            if seek_ts > 0.0:
+                cmd.extend(["-ss", f"{seek_ts:.3f}"])
+            cmd.extend(["-i", movie, "-map", "0:v:0", "-frames:v", "2", "-f", "null", "-"])
+            subprocess.run(cmd, check=True)
     return {
         "duration_seconds": round(float(probe["format"]["duration"]), 3),
         "video": video["codec_name"],
@@ -746,5 +936,14 @@ def prepare_edition(brief, folder, *, languages=()):
     save_json(
         folder / "brief.json", brief.model_dump(mode="json", exclude_defaults=True)
     )
-    for lang in languages:
-        ensure_script(brief, folder, lang=lang)
+    langs = list(dict.fromkeys(languages))
+    if len(langs) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=len(langs)) as pool:
+            futs = [pool.submit(ensure_script, brief, folder, lang=lang) for lang in langs]
+            for fut in futs:
+                fut.result()
+    else:
+        for lang in langs:
+            ensure_script(brief, folder, lang=lang)

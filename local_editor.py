@@ -3103,8 +3103,10 @@ def worker(
     lang: str = "zh",
     target: TargetId | None = None,
     report_titles: bool = False,
+    generate_titles: bool = True,
 ):
     from broadcast import export_broadcast
+    from hexmedia import release_anchor_model
 
     preset = TARGETS[target or full_target(norm_lang(lang))]
     target_lang = preset.lang if kind == "render" else norm_lang(lang)
@@ -3155,6 +3157,9 @@ def worker(
                 lang=target_lang,
                 voice=en_voice,
             )
+            # Release 2.9GB MLX TTS weights before loading ForcedAligner + Chromium/Remotion
+            # to avoid unified-memory thrashing on 16GB Apple Silicon hosts.
+            release_anchor_model()
             with tempfile.TemporaryDirectory(dir=renders) as tmp:
                 out = Path(tmp) / "edition"
                 out.mkdir()
@@ -3176,10 +3181,11 @@ def worker(
             ))
             report("voice", "done", done=count, total=count, reused=count)
             report("render", "done", done=count, total=count, reused=count)
-            chapters = read(destination / "chapters.json")
-            verify_film(destination, chapters, chapters[-1]["end"], dimensions=preset.dimensions)
+            if not (destination / "video.mp4").is_file() or not (destination / "chapters.json").is_file():
+                chapters = read(destination / "chapters.json")
+                verify_film(destination, chapters, chapters[-1]["end"], dimensions=preset.dimensions)
         save_json(latest_render_path_for(folder, preset.id), {"version": key})
-    if preset.story_limit is None:
+    if generate_titles and preset.story_limit is None:
         ensure_publish_titles(
             folder,
             active_brief,

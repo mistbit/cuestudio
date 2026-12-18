@@ -430,6 +430,40 @@ def cleanup_storage(
                     wav.unlink()
                     removed_audio += 1
                     freed_audio_bytes += size
+                    sidecar = wav.with_suffix(".align.json")
+                    if sidecar.is_file():
+                        freed_audio_bytes += sidecar.stat().st_size
+                        sidecar.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        tempo_dir = audio_dir / ".tempo"
+        if tempo_dir.is_dir():
+            ref_stems = {Path(n).stem for n in referenced}
+            for twav in tempo_dir.glob("*.wav"):
+                stem_base = twav.stem.split("_r", 1)[0]
+                if stem_base not in ref_stems:
+                    try:
+                        freed_audio_bytes += twav.stat().st_size
+                        twav.unlink()
+                        sidecar = twav.with_suffix(".align.json")
+                        if sidecar.is_file():
+                            freed_audio_bytes += sidecar.stat().st_size
+                            sidecar.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+    # Clean stale explainer `video_raw.mp4` intermediates once final episode MP4 exists.
+    explainer_root = output_root.parent / "explainer"
+    if clean_tmp and explainer_root.is_dir():
+        for ep_dir in explainer_root.iterdir():
+            if not ep_dir.is_dir() or ep_dir.name.startswith("."):
+                continue
+            raw_mp4 = ep_dir / "video_raw.mp4"
+            final_mp4 = ep_dir / f"{ep_dir.name}.mp4"
+            if raw_mp4.is_file() and final_mp4.is_file() and final_mp4.stat().st_size > 1024:
+                try:
+                    freed_audio_bytes += raw_mp4.stat().st_size
+                    raw_mp4.unlink()
                 except OSError:
                     pass
 

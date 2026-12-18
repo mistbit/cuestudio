@@ -253,6 +253,30 @@ def _synthesize_edge(text: str, voice: str, dest_wav: Path) -> Path:
     raise last_exc
 
 
+def _try_write_native_pcm16_24k_wav(raw_bytes: bytes, dest_wav: Path) -> Path | None:
+    """Fast-path: if raw_bytes is already 24kHz mono PCM16 WAV, trim/normalize in memory without FFmpeg."""
+    import io
+    import wave
+
+    if len(raw_bytes) < 44 or raw_bytes[:4] != b"RIFF" or raw_bytes[8:12] != b"WAVE":
+        return None
+    try:
+        with wave.open(io.BytesIO(raw_bytes), "rb") as wf:
+            if wf.getnchannels() != 1 or wf.getsampwidth() != 2 or wf.getframerate() != 24000:
+                return None
+            pcm = wf.readframes(wf.getnframes())
+    except Exception:
+        return None
+    if not pcm:
+        return None
+    samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+    samples = trim_and_normalize_waveform(samples, 24000, pad_head_ms=20, pad_tail_ms=50)
+    if len(samples) == 0:
+        return None
+    write_pcm16_wav(dest_wav, samples, 24000)
+    return dest_wav
+
+
 def _synthesize_volc(
     text: str,
     dest_wav: Path,
@@ -260,6 +284,7 @@ def _synthesize_volc(
     cfg: dict[str, Any],
     speaker: str,
     http_client_cls: Any = None,
+    http_client: Any = None,
 ) -> Path:
     from explainer.providers.volc import _synthesize_one_volc_pcm, resolve_volc_resource
 
@@ -276,9 +301,9 @@ def _synthesize_volc(
     tts_ctx = str(cfg.get("volc_context") or "").strip()
     client_factory = http_client_cls or httpx.Client
     try:
-        with client_factory(timeout=30.0) as client:
+        if http_client is not None and http_client_cls is None:
             pcm_bytes = _synthesize_one_volc_pcm(
-                client,
+                http_client,
                 endpoint,
                 api_key,
                 eff_res,
@@ -287,6 +312,18 @@ def _synthesize_volc(
                 rate_param,
                 tts_context=tts_ctx,
             )
+        else:
+            with client_factory(timeout=30.0) as client:
+                pcm_bytes = _synthesize_one_volc_pcm(
+                    client,
+                    endpoint,
+                    api_key,
+                    eff_res,
+                    speaker,
+                    text,
+                    rate_param,
+                    tts_context=tts_ctx,
+                )
     except Exception as exc:
         raise TTSError(f"火山豆包语音合成失败：{_sanitize(str(exc))}") from exc
     rate = 24000
@@ -306,6 +343,7 @@ def synthesize_to_wav(
     voice: str | None = None,
     config_override: dict[str, Any] | None = None,
     http_client_cls: Any = None,
+    http_client: Any = None,
 ) -> Path:
     """Synthesize text using configured external TTS backend into a 24kHz mono PCM16 WAV."""
     cfg = {**resolve_tts_config(), **(config_override or {})}
@@ -323,6 +361,7 @@ def synthesize_to_wav(
             cfg=cfg,
             speaker=eff_voice,
             http_client_cls=http_client_cls,
+            http_client=http_client,
         )
 
     base_url = str(cfg.get("base_url") or "").strip().rstrip("/")
@@ -345,14 +384,21 @@ def synthesize_to_wav(
         }
         headers = {"Authorization": f"Bearer {api_key or 'local'}"}
         try:
-            with client_factory(timeout=60) as client:
-                res = client.post(url, json=payload, headers=headers)
+            if http_client is not None and http_client_cls is None:
+                res = http_client.post(url, json=payload, headers=headers)
+            else:
+                with client_factory(timeout=60) as client:
+                    res = client.post(url, json=payload, headers=headers)
         except httpx.HTTPError as exc:
             raise TTSError(f"OpenAI TTS 请求失败：{_sanitize(str(exc))}") from exc
         if res.status_code >= 400:
             raise TTSError(f"OpenAI TTS HTTP {res.status_code}: {_sanitize(res.text)}")
         ctype = (res.headers.get("content-type") or "").lower()
         suffix = ".mp3" if "mpeg" in ctype or "mp3" in ctype else ".wav"
+        if suffix == ".wav":
+            native = _try_write_native_pcm16_24k_wav(res.content, dest_wav)
+            if native is not None:
+                return native
         return decode_audio_to_pcm16_wav(res.content, dest_wav, suffix=suffix)
 
     # Custom HTTP TTS webhook: POST {text, lang, voice, model} -> audio bytes
@@ -364,14 +410,21 @@ def synthesize_to_wav(
     }
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
-        with client_factory(timeout=60) as client:
-            res = client.post(base_url, json=payload, headers=headers)
+        if http_client is not None and http_client_cls is None:
+            res = http_client.post(base_url, json=payload, headers=headers)
+        else:
+            with client_factory(timeout=60) as client:
+                res = client.post(base_url, json=payload, headers=headers)
     except httpx.HTTPError as exc:
         raise TTSError(f"自定义 HTTP TTS 连接失败：{_sanitize(str(exc))}") from exc
     if res.status_code >= 400:
         raise TTSError(f"自定义 HTTP TTS HTTP {res.status_code}: {_sanitize(res.text)}")
     ctype = (res.headers.get("content-type") or "").lower()
     suffix = ".mp3" if "mpeg" in ctype or "mp3" in ctype else ".wav"
+    if suffix == ".wav":
+        native = _try_write_native_pcm16_24k_wav(res.content, dest_wav)
+        if native is not None:
+            return native
     return decode_audio_to_pcm16_wav(res.content, dest_wav, suffix=suffix)
 
 

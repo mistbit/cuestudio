@@ -1716,27 +1716,40 @@ def fetch_weekly_snapshot(
         timeout=DEFAULT_TIMEOUT,
         follow_redirects=True,
         headers={"User-Agent": USER_AGENT},
+        limits=httpx.Limits(max_connections=12, max_keepalive_connections=8),
+        transport=httpx.HTTPTransport(retries=1),
     )
     boards: dict[str, BoardSnapshot] = {}
+
+    def _run_source(src_name: str) -> list[BoardSnapshot]:
+        if src_name == "openrouter":
+            return list(fetch_openrouter(http, api_key=or_key))
+        if src_name == "aa":
+            return [fetch_artificial_analysis(http, api_key=aa_key)]
+        if src_name == "lmarena":
+            return list(fetch_lmarena(http, hf_endpoint=hf_ep))
+        if src_name == "livebench":
+            return [fetch_livebench(http)]
+        if src_name == "swebench":
+            return list(fetch_swebench(http))
+        if src_name == "hf":
+            return [fetch_huggingface_trending(http, hf_endpoint=hf_ep)]
+        return []
+
+    source_order = [s for s in ("openrouter", "aa", "lmarena", "livebench", "swebench", "hf") if s in selected]
     try:
-        if "openrouter" in selected:
-            for b in fetch_openrouter(http, api_key=or_key):
-                boards[b.id] = b
-        if "aa" in selected:
-            b = fetch_artificial_analysis(http, api_key=aa_key)
-            boards[b.id] = b
-        if "lmarena" in selected:
-            for b in fetch_lmarena(http, hf_endpoint=hf_ep):
-                boards[b.id] = b
-        if "livebench" in selected:
-            b = fetch_livebench(http)
-            boards[b.id] = b
-        if "swebench" in selected:
-            for b in fetch_swebench(http):
-                boards[b.id] = b
-        if "hf" in selected:
-            b = fetch_huggingface_trending(http, hf_endpoint=hf_ep)
-            boards[b.id] = b
+        if owns_client and len(source_order) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=min(6, len(source_order))) as pool:
+                fut_map = {src: pool.submit(_run_source, src) for src in source_order}
+                for src in source_order:
+                    for b in fut_map[src].result():
+                        boards[b.id] = b
+        else:
+            for src in source_order:
+                for b in _run_source(src):
+                    boards[b.id] = b
     finally:
         if owns_client:
             http.close()

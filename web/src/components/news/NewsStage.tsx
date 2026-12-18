@@ -178,25 +178,34 @@ export function NewsStage({
     [edition, tasks],
   );
 
+  const liveTaskId = currentLiveTask?.id ?? null;
+  const liveTaskActive =
+    currentLiveTask?.state === "running" || currentLiveTask?.state === "queued";
+
   useEffect(() => {
-    if (!showJobLogs || !currentLiveTask) return;
+    if (!showJobLogs || !liveTaskId) return;
     let cancelled = false;
+    let inFlight = false;
     const pull = async () => {
+      if (document.hidden || inFlight) return;
+      inFlight = true;
       try {
         const res = await newsApi<{ logs: string }>("tasks/logs?lines=36", currentChannel);
         if (!cancelled) setInlineLogs(res.logs || "暂无工作日志");
       } catch {
         if (!cancelled) setInlineLogs("读取工作日志失败");
+      } finally {
+        inFlight = false;
       }
     };
     void pull();
-    if (currentLiveTask.state !== "running" && currentLiveTask.state !== "queued") return;
+    if (!liveTaskActive) return;
     const timer = window.setInterval(() => void pull(), 2200);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [currentChannel, currentLiveTask, showJobLogs]);
+  }, [currentChannel, liveTaskActive, liveTaskId, showJobLogs]);
 
   const staleTargets = useMemo(() => {
     if (!edition) return [];

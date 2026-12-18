@@ -74,6 +74,7 @@ class TaskStore:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, signature TEXT, document TEXT NOT NULL)"
             )
+            db.execute("CREATE INDEX IF NOT EXISTS idx_tasks_signature ON tasks(signature)")
 
     @contextmanager
     def connection(self, *, write=False):
@@ -380,15 +381,31 @@ class TaskStore:
             self.wake()
 
 
+def _read_file_tail_lines(path: Path, max_lines: int, max_bytes: int = 131072) -> list[str]:
+    """Read only the tail chunk of a log file from EOF instead of loading up to 10 MiB into RAM."""
+    if not path.is_file():
+        return []
+    try:
+        size = path.stat().st_size
+        if size <= 0:
+            return []
+        with path.open("rb") as fh:
+            if size > max_bytes:
+                fh.seek(-max_bytes, os.SEEK_END)
+                fh.readline()  # discard partial first line
+            chunk = fh.read()
+        return chunk.decode("utf-8", errors="replace").splitlines()[-max_lines:]
+    except OSError:
+        return []
+
+
 def read_worker_logs(root: Path, lines: int = 80) -> str:
     log_path = Path(root).resolve() / ".tasks" / "worker.log"
-    if not log_path.is_file():
+    limit = max(1, min(lines, 400))
+    content = _read_file_tail_lines(log_path, limit)
+    if not content:
         return ""
-    try:
-        content = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return ""
-    tail = "\n".join(content[-max(1, min(lines, 400)) :])
+    tail = "\n".join(content)
     return sanitize_text(tail, max_len=24000)
 
 
@@ -503,7 +520,15 @@ def film_result(eid, target, version, channel="ai"):
     }
 
 
-def render_deliveries(folder, targets, program, versions=None, *, channel="ai"):
+def render_deliveries(
+    folder,
+    targets,
+    program,
+    versions=None,
+    *,
+    channel="ai",
+    generate_titles: bool = True,
+):
     """Attempt each selected destination independently using the same edition and snapshots."""
     from editorial import Brief
     from hexmedia import ensure_script
@@ -529,7 +554,8 @@ def render_deliveries(folder, targets, program, versions=None, *, channel="ai"):
                     "",
                     program=program,
                     target=target,
-                    report_titles=True,
+                    report_titles=generate_titles,
+                    generate_titles=generate_titles,
                 )
                 result["deliveries"][target] = film_result(eid, target, version, resolved_channel)
         except Exception as exc:

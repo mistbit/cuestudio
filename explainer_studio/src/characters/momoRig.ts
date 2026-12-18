@@ -151,31 +151,63 @@ function sampleViseme(scene: TimelineScene, frame: number): number {
  * zero frantic 30fps rubber-slit chatter). Gives an effortless, charming ~4–5 switches/sec
  * anime speaking rhythm synced naturally to speech loudness, pauses, and rounded vowels.
  */
+interface BeatStats {
+  avgRms: Float32Array;
+  maxRms: Float32Array;
+  isRound: Uint8Array;
+}
+
+const BEAT_FRAMES = 5; // 167ms per cel hold -> calm 4-5 switches/sec Japanese anime rhythm
+const _beatStatsCache = new WeakMap<TimelineScene, BeatStats>();
+
+function getSceneBeatStats(scene: TimelineScene): BeatStats {
+  let cached = _beatStatsCache.get(scene);
+  if (cached) return cached;
+  const totalFrames = Math.max(
+    1,
+    scene.duration_frames || 0,
+    scene.voice_rms ? scene.voice_rms.length : 0
+  );
+  const numBeats = Math.ceil(totalFrames / BEAT_FRAMES) + 2;
+  const avgRms = new Float32Array(numBeats);
+  const maxRms = new Float32Array(numBeats);
+  const isRound = new Uint8Array(numBeats);
+  for (let b = 0; b < numBeats; b++) {
+    const f0 = b * BEAT_FRAMES;
+    let sumR = 0;
+    let maxR = 0;
+    let roundVotes = 0;
+    for (let k = 0; k < BEAT_FRAMES; k++) {
+      const r = sampleVoiceRms(scene, f0 + k);
+      sumR += r;
+      if (r > maxR) maxR = r;
+      if (sampleViseme(scene, f0 + k) === 1) roundVotes += 1;
+    }
+    avgRms[b] = sumR / BEAT_FRAMES;
+    maxRms[b] = maxR;
+    isRound[b] = roundVotes >= 2 ? 1 : 0;
+  }
+  cached = { avgRms, maxRms, isRound };
+  _beatStatsCache.set(scene, cached);
+  return cached;
+}
+
 function solveAnimeCelMouth(
   scene: TimelineScene,
   frame: number,
   activePose: HostPose
 ): CelMouthShape {
-  const BEAT_FRAMES = 5; // 167ms per cel hold -> calm 4-5 switches/sec Japanese anime rhythm
-  const curBeat = Math.max(0, Math.floor(frame / BEAT_FRAMES));
+  const stats = getSceneBeatStats(scene);
+  const curBeat = Math.min(stats.avgRms.length - 1, Math.max(0, Math.floor(frame / BEAT_FRAMES)));
   const startBeat = Math.max(0, curBeat - 10);
 
   let prev: CelMouthShape = "closed";
   let speakStreak = 0;
 
   for (let b = startBeat; b <= curBeat; b++) {
-    const f0 = b * BEAT_FRAMES;
-    let sumRms = 0;
-    let maxRms = 0;
-    let roundVotes = 0;
-    for (let k = 0; k < BEAT_FRAMES; k++) {
-      const r = sampleVoiceRms(scene, f0 + k);
-      sumRms += r;
-      if (r > maxRms) maxRms = r;
-      if (sampleViseme(scene, f0 + k) === 1) roundVotes += 1;
-    }
-    const avgRms = sumRms / BEAT_FRAMES;
-    const isRound = roundVotes >= 2;
+    const avgRms = stats.avgRms[b];
+    const maxRms = stats.maxRms[b];
+    const isRound = stats.isRound[b] === 1;
 
     if (avgRms < 0.095 && maxRms < 0.15) {
       prev = "closed";
@@ -267,7 +299,16 @@ export function solveHostRigMotion(
   rig: CharacterRigSpec = MOMO_RIG
 ): HostRigMotionState {
   // 1) Resolve active pose & smooth 10-frame crossfade between consecutive pose changes
-  const sortedKfs = [...poseKeyframes].sort((a, b) => a.frame - b.frame);
+  let isAlreadySorted = true;
+  for (let i = 1; i < poseKeyframes.length; i++) {
+    if (poseKeyframes[i].frame < poseKeyframes[i - 1].frame) {
+      isAlreadySorted = false;
+      break;
+    }
+  }
+  const sortedKfs = isAlreadySorted
+    ? poseKeyframes
+    : [...poseKeyframes].sort((a, b) => a.frame - b.frame);
   let activePose: HostPose = sortedKfs[0]?.pose ?? "base";
   let prevPose: HostPose = activePose;
   let transitionStart = -999;

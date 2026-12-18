@@ -20,7 +20,7 @@ from explainer.providers.base import (
 from explainer.providers.volc import is_volc_configured
 from explainer.schema import ExplainerScript, validate_scene_props
 from explainer.sfx import SUPPORTED_SFX, mix_audio_track, write_pcm16_wav_multi
-from hexmedia import ALIGNER_MODEL
+from hexmedia import ALIGNER_MODEL, aligner_model_id
 from media_utils import SubtitleCue, write_srt_file
 from narration import read_pcm
 
@@ -183,17 +183,83 @@ def align_line_captions(
     return times, offsets, spans
 
 
+def _resolve_aligner_spec() -> tuple[str, str | None, str]:
+    repo = aligner_model_id()
+    rev = ALIGNER_REVISION if repo == ALIGNER_MODEL else None
+    key = f"{repo}@{rev or 'latest'}"
+    return repo, rev, key
+
+
+def _align_sidecar_path(wav_path: Path) -> Path:
+    return wav_path.with_suffix(".align.json")
+
+
+def _load_cached_alignment(
+    wav_path: Path, spoken_text: str, aligner_key: str
+) -> list[tuple[str, float, float]] | None:
+    sidecar = _align_sidecar_path(wav_path)
+    if not sidecar.is_file():
+        return None
+    try:
+        wav_size = wav_path.stat().st_size
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+        if (
+            isinstance(data, dict)
+            and data.get("v") == 1
+            and data.get("aligner") == aligner_key
+            and data.get("spoken") == spoken_text
+            and int(data.get("wav_size") or -1) == wav_size
+            and isinstance(data.get("items"), list)
+        ):
+            return [
+                (str(it[0]), float(it[1]), float(it[2]))
+                for it in data["items"]
+                if isinstance(it, list) and len(it) == 3
+            ]
+    except Exception:
+        return None
+    return None
+
+
+def _save_cached_alignment(
+    wav_path: Path,
+    spoken_text: str,
+    aligner_key: str,
+    items: list[tuple[str, float, float]],
+) -> None:
+    try:
+        wav_size = wav_path.stat().st_size
+        sidecar = _align_sidecar_path(wav_path)
+        payload = {
+            "v": 1,
+            "aligner": aligner_key,
+            "spoken": spoken_text,
+            "wav_size": wav_size,
+            "items": [[t, round(s, 4), round(e, 4)] for t, s, e in items],
+        }
+        tmp = sidecar.with_suffix(".align.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(sidecar)
+    except Exception:
+        pass
+
+
 def _load_forced_aligner() -> Any | None:
     try:
         from mlx_audio.stt import load
     except ImportError:
         return None
     try:
-        model_dir = resolve_hf_model_dir(
-            ALIGNER_MODEL,
-            ALIGNER_REVISION,
-            required_files=("model.safetensors",),
-        )
+        repo, rev, _ = _resolve_aligner_spec()
+        local_dir = Path(repo).expanduser()
+        if local_dir.is_dir() and (local_dir / "model.safetensors").is_file():
+            model_dir = str(local_dir.resolve())
+        else:
+            model_dir = resolve_hf_model_dir(
+                repo,
+                rev,
+                required_files=("model.safetensors",),
+            )
         return load(model_dir)
     except Exception as exc:
         print(f"  [Aligner] 未加载强制对齐模型，回退至比例对齐：{exc}", flush=True)
@@ -457,7 +523,9 @@ def align_and_assemble(
     def _frame_at(sample: int) -> int:
         return round(sample * fps / rate)
 
-    aligner = _load_forced_aligner()
+    _, _, aligner_key = _resolve_aligner_spec()
+    aligner: Any = None
+    aligner_loaded = False
     voice_chunks: list[np.ndarray] = []
     sfx_events: list[tuple[int, str, float]] = []
     srt_cues: list[SubtitleCue] = []
@@ -518,17 +586,27 @@ def align_and_assemble(
                     line.text, line.spoken, script.pronunciation_map
                 )
                 aligned_items: list[tuple[str, float, float]] = []
-                if aligner is not None:
-                    try:
-                        res = aligner.generate(
-                            str(wav_path), text=spoken_text, language="Chinese"
-                        )
-                        aligned_items = [
-                            (item.text, float(item.start_time), float(item.end_time))
-                            for item in res.items
-                        ]
-                    except Exception as exc:
-                        print(f"  [Aligner] {line.id} 对齐回退：{exc}", flush=True)
+                needs_alignment = bool(line.cues) or len(phrases(line.text, lang="zh")) > 1
+                if needs_alignment:
+                    cached_items = _load_cached_alignment(wav_path, spoken_text, aligner_key)
+                    if cached_items is not None:
+                        aligned_items = cached_items
+                    else:
+                        if not aligner_loaded:
+                            aligner = _load_forced_aligner()
+                            aligner_loaded = True
+                        if aligner is not None:
+                            try:
+                                res = aligner.generate(
+                                    str(wav_path), text=spoken_text, language="Chinese"
+                                )
+                                aligned_items = [
+                                    (item.text, float(item.start_time), float(item.end_time))
+                                    for item in res.items
+                                ]
+                                _save_cached_alignment(wav_path, spoken_text, aligner_key, aligned_items)
+                            except Exception as exc:
+                                print(f"  [Aligner] {line.id} 对齐回退：{exc}", flush=True)
 
                 caption_timings, offsets, spans = align_line_captions(
                     line.text, spoken_text, aligned_items, dur_sec, lang="zh"

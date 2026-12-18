@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from broadcast import video_encoder_args
+from broadcast import _supports_videotoolbox, parse_loudness_stderr, video_encoder_args
 from explainer.alignment import format_bilibili_chapters
 from media_utils import resolve_ffmpeg, resolve_ffprobe
 
@@ -78,15 +79,105 @@ def list_studio_characters(studio_dir: Path | None = None) -> list[dict[str, Any
     return results
 
 
-def browser_executable_args() -> list[str]:
-    """Return `--browser-executable` CLI flags pointing to installed Chrome/Chromium."""
+def _find_system_browser() -> str | None:
     if CHROME_APP_BIN.is_file():
-        return ["--browser-executable", str(CHROME_APP_BIN)]
+        return str(CHROME_APP_BIN)
     for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
         found = shutil.which(name)
         if found:
-            return ["--browser-executable", found]
-    return []
+            return found
+    return None
+
+
+def _has_remotion_headless_shell(studio_dir: Path | None = None) -> bool:
+    remotion_dir = ((studio_dir or STUDIO_DIR) / "node_modules" / ".remotion").resolve()
+    if not remotion_dir.is_dir():
+        return False
+    return any(remotion_dir.glob("chrome-headless-shell*"))
+
+
+def resolve_remotion_browser_executable(studio_dir: Path | None = None) -> str | None:
+    """Resolve optional browser override; returns None to let Remotion use its zero-copy headless-shell."""
+    explicit = os.getenv("STUDIO_REMOTION_BROWSER", "").strip()
+    if explicit and Path(explicit).expanduser().is_file():
+        return str(Path(explicit).expanduser())
+    if os.getenv("STUDIO_REMOTION_USE_SYSTEM_CHROME", "").strip().lower() in ("1", "true", "yes"):
+        return _find_system_browser()
+    # In offline Linux/Docker containers with pre-installed Chromium and no headless-shell cache,
+    # fall back to system Chromium rather than attempting a runtime download.
+    if (
+        sys.platform != "darwin"
+        and os.getenv("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "").strip() == "1"
+        and not _has_remotion_headless_shell(studio_dir)
+    ):
+        return _find_system_browser()
+    return None
+
+
+def browser_executable_args(studio_dir: Path | None = None) -> list[str]:
+    """Return `--browser-executable` CLI flags only when explicitly configured or required."""
+    browser = resolve_remotion_browser_executable(studio_dir=studio_dir)
+    return ["--browser-executable", browser] if browser else []
+
+
+def _use_remotion_hw_accel() -> bool:
+    pref = os.getenv("STUDIO_VIDEO_ENCODER", "auto").strip().lower()
+    if pref in ("libx264", "x264", "cpu", "software"):
+        return False
+    if sys.platform != "darwin":
+        return False
+    try:
+        return _supports_videotoolbox(resolve_ffmpeg())
+    except Exception:
+        return False
+
+
+def _remotion_encode_options() -> dict[str, Any]:
+    """Return optimal Remotion video encode options (VideoToolbox HW accel on macOS, ultrafast x264 elsewhere)."""
+    bitrate = os.getenv("STUDIO_REMOTION_BITRATE", "8M").strip() or "8M"
+    if _use_remotion_hw_accel():
+        # Remotion disables hardware acceleration if `crf` is set, and falls back to low bitrate
+        # if `videoBitrate` is omitted under VideoToolbox.
+        return {
+            "codec": "h264",
+            "pixelFormat": "yuv420p",
+            "imageFormat": "jpeg",
+            "jpegQuality": 92,
+            "hardwareAcceleration": "if-possible",
+            "videoBitrate": bitrate,
+            "colorSpace": "bt709",
+            "muted": True,
+        }
+    return {
+        "codec": "h264",
+        "pixelFormat": "yuv420p",
+        "imageFormat": "jpeg",
+        "jpegQuality": 92,
+        "x264Preset": "ultrafast",
+        "crf": 16,
+        "colorSpace": "bt709",
+        "muted": True,
+    }
+
+
+def _remotion_encode_cli_args() -> list[str]:
+    opts = _remotion_encode_options()
+    args = [
+        f"--pixel-format={opts['pixelFormat']}",
+        f"--codec={opts['codec']}",
+        f"--image-format={opts['imageFormat']}",
+        f"--jpeg-quality={opts['jpegQuality']}",
+        f"--color-space={opts['colorSpace']}",
+    ]
+    if opts.get("muted"):
+        args.append("--muted")
+    if opts.get("hardwareAcceleration"):
+        args.append(f"--hardware-acceleration={opts['hardwareAcceleration']}")
+        args.append(f"--video-bitrate={opts['videoBitrate']}")
+    else:
+        args.append(f"--x264-preset={opts['x264Preset']}")
+        args.append(f"--crf={opts['crf']}")
+    return args
 
 
 def _emit_log(msg: str, log_fn: Callable[[str], None] | None) -> None:
@@ -111,7 +202,7 @@ def run_remotion(
         raise FileNotFoundError(
             f"未检测到 {target_studio / 'node_modules'}，请先在 explainer_studio/ 执行 npm install。"
         )
-    cmd = [npx, "remotion", *args, *browser_executable_args()]
+    cmd = [npx, "remotion", *args, *browser_executable_args(studio_dir=target_studio)]
     _emit_log(f"  [Remotion] {' '.join(cmd)}", log_fn)
 
     proc = subprocess.Popen(
@@ -135,6 +226,145 @@ def run_remotion(
     if rc != 0:
         detail = "\n".join(tail[-8:])
         raise RuntimeError(f"Remotion 命令失败（退出码 {rc}）：{detail}")
+
+
+_ORIGINAL_RUN_REMOTION = run_remotion
+
+
+def _run_batch_via_cli_fallback(
+    jobs: list[dict[str, Any]],
+    *,
+    studio_dir: Path,
+    concurrency: int,
+    log_fn: Callable[[str], None] | None = None,
+    on_job_event: Callable[[dict[str, Any]], None] | None = None,
+) -> None:
+    """Fallback executor calling `run_remotion` per job (preserves CLI mode & unit-test mocks)."""
+    total = len(jobs)
+    encode_args = _remotion_encode_cli_args()
+    for idx, job in enumerate(jobs):
+        job_id = str(job.get("id") or f"job_{idx}")
+        kind = str(job.get("kind") or "media")
+        comp_id = str(job.get("compositionId") or "ExplainerScene")
+        props_file = str(job["propsFile"])
+        out_path = Path(str(job["outputLocation"]))
+        final_path = Path(str(job["finalOutputLocation"])) if job.get("finalOutputLocation") else None
+        if on_job_event:
+            on_job_event({"type": "job_start", "index": idx, "total": total, "id": job_id, "kind": kind})
+        if kind == "still":
+            cli_args = [
+                "still",
+                "src/index.ts",
+                comp_id,
+                str(out_path),
+                f"--props={props_file}",
+                f"--image-format={job.get('imageFormat') or 'jpeg'}",
+                f"--jpeg-quality={int(job.get('jpegQuality') or 92)}",
+                "--overwrite",
+            ]
+            if job.get("frame") is not None and int(job["frame"]) > 0:
+                cli_args.insert(5, f"--frame={int(job['frame'])}")
+        else:
+            cli_args = [
+                "render",
+                "src/index.ts",
+                comp_id,
+                str(out_path),
+                f"--props={props_file}",
+                f"--concurrency={concurrency}",
+                "--timeout=90000",
+                *encode_args,
+                "--overwrite",
+            ]
+        run_remotion(cli_args, studio_dir=studio_dir, log_fn=log_fn)
+        if final_path is not None and final_path != out_path:
+            final_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.replace(final_path)
+        if on_job_event:
+            on_job_event({"type": "job_done", "index": idx, "total": total, "id": job_id, "kind": kind})
+
+
+def run_remotion_batch(
+    jobs: list[dict[str, Any]],
+    *,
+    studio_dir: Path | None = None,
+    log_fn: Callable[[str], None] | None = None,
+    on_job_event: Callable[[dict[str, Any]], None] | None = None,
+) -> None:
+    """Render multiple Remotion scenes/stills in one persistent Node process (1 bundle + 1 browser)."""
+    if not jobs:
+        return
+    target_studio = (studio_dir or STUDIO_DIR).resolve()
+    concurrency = _remotion_concurrency()
+    worker_script = target_studio / "scripts" / "batch_render.mjs"
+    node_bin = shutil.which("node")
+    cli_mode = os.getenv("STUDIO_REMOTION_CLI_MODE", "").strip().lower() in ("1", "true", "yes")
+
+    # Preserve monkeypatched `run_remotion` hooks in unit tests and explicit CLI fallback mode.
+    if cli_mode or run_remotion is not _ORIGINAL_RUN_REMOTION or not worker_script.is_file() or not node_bin:
+        _run_batch_via_cli_fallback(
+            jobs,
+            studio_dir=target_studio,
+            concurrency=concurrency,
+            log_fn=log_fn,
+            on_job_event=on_job_event,
+        )
+        return
+
+    if not (target_studio / "node_modules").is_dir():
+        raise FileNotFoundError(
+            f"未检测到 {target_studio / 'node_modules'}，请先在 explainer_studio/ 执行 npm install。"
+        )
+
+    manifest = {
+        "entryPoint": "src/index.ts",
+        "publicDir": "public",
+        "browserExecutable": resolve_remotion_browser_executable(studio_dir=target_studio),
+        "concurrency": concurrency,
+        "timeoutInMilliseconds": 90000,
+        "videoOptions": _remotion_encode_options(),
+        "jobs": jobs,
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        manifest_path = Path(tmp) / "remotion_batch_manifest.json"
+        manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+        cmd = [node_bin, str(worker_script), str(manifest_path)]
+        _emit_log(
+            f"  [RemotionBatch] {len(jobs)} job(s), concurrency={concurrency} -> {' '.join(cmd)}",
+            log_fn,
+        )
+        proc = subprocess.Popen(
+            cmd,
+            cwd=target_studio,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        tail: list[str] = []
+        if proc.stdout is not None:
+            for raw_line in proc.stdout:
+                line = raw_line.rstrip("\r\n")
+                if not line:
+                    continue
+                if line.startswith("@@REMOTION_EVENT "):
+                    try:
+                        evt = json.loads(line[len("@@REMOTION_EVENT ") :])
+                        if on_job_event and isinstance(evt, dict):
+                            on_job_event(evt)
+                    except ValueError:
+                        pass
+                    continue
+                tail.append(line)
+                if len(tail) > 25:
+                    tail.pop(0)
+                _emit_log(f"    {line}", log_fn)
+        rc = proc.wait()
+        if rc != 0:
+            detail = "\n".join(tail[-10:])
+            raise RuntimeError(f"Remotion 批量渲染失败（退出码 {rc}）：{detail}")
 
 
 def compute_studio_source_digest(studio_dir: Path | None = None) -> str:
@@ -178,12 +408,19 @@ def _resolve_public_media_file(
     return candidate if candidate.is_file() else None
 
 
-def _file_sha256_prefix(path: Path, length: int = 16) -> str:
+@lru_cache(maxsize=512)
+def _cached_file_sha256_prefix(path_str: str, size: int, mtime_ns: int, length: int) -> str:
+    del size, mtime_ns
     digest = hashlib.sha256()
-    with path.open("rb") as fh:
+    with Path(path_str).open("rb") as fh:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()[:length]
+
+
+def _file_sha256_prefix(path: Path, length: int = 16) -> str:
+    st = path.stat()
+    return _cached_file_sha256_prefix(str(path), st.st_size, st.st_mtime_ns, length)
 
 
 def _copy_file_atomic(src: Path, dest: Path) -> None:
@@ -315,8 +552,13 @@ def _scene_outgoing_pad_frames(timeline: dict[str, Any], scene_index: int) -> in
 
 
 def _remotion_concurrency() -> int:
-    # Cap Chromium worker tabs to 4 so long 1080p scenes never hit macOS memory/timeout pressure.
-    return min(4, max(2, (os.cpu_count() or 4) // 2))
+    raw = os.getenv("STUDIO_REMOTION_CONCURRENCY", "").strip()
+    if raw.isdigit():
+        return max(1, min(12, int(raw)))
+    cpus = os.cpu_count() or 4
+    if cpus >= 8:
+        return min(6, max(2, cpus - 2))
+    return min(4, max(2, cpus // 2))
 
 
 def _timeline_has_transitions(timeline: dict[str, Any]) -> bool:
@@ -426,11 +668,18 @@ def scene_cache_hash(
     )
     props_map = (scene_props.get("scene") or {}).get("props", {})
     media_digests = _collect_props_media_digests(props_map, studio_dir=studio_dir)
+    # `ExplainerScene` never renders incoming transitions (FFmpeg xfade applies them);
+    # excluding `transition` prevents full scene re-renders when only transition style changes.
+    scene_for_hash = dict(scene_props)
+    if isinstance(scene_for_hash.get("scene"), dict):
+        sc_copy = dict(scene_for_hash["scene"])
+        sc_copy.pop("transition", None)
+        scene_for_hash["scene"] = sc_copy
     payload = {
-        "version": "explainer-scene-v3",
+        "version": "explainer-scene-v4",
         "studio": digest,
         "media_digest": "|".join(media_digests),
-        "scene_props": scene_props,
+        "scene_props": scene_for_hash,
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
@@ -612,7 +861,12 @@ def concat_scene_mp4s_with_transitions(
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
 
     inputs: list[str] = []
+    # Cap per-input software decoder threads when stitching many scenes to prevent
+    # thread oversubscription (e.g. 16 inputs x 9 threads = 144 threads on 8 cores).
+    per_input_threads = "2" if len(scene_videos) >= 6 else None
     for clip in scene_videos:
+        if per_input_threads:
+            inputs.extend(["-threads", per_input_threads])
         inputs.extend(["-i", str(clip.resolve())])
 
     filters: list[str] = []
@@ -674,7 +928,7 @@ def explainer_master_filter(ff: str, wav: Path, *, target_lufs: float = -13.0) -
             "-i",
             str(wav),
             "-af",
-            f"{pre_chain},loudnorm=print_format=json",
+            f"{pre_chain},ebur128=peak=true:framelog=quiet",
             "-f",
             "null",
             "-",
@@ -684,16 +938,9 @@ def explainer_master_filter(ff: str, wav: Path, *, target_lufs: float = -13.0) -
         check=True,
     )
     gain = 0.0
-    if "{" in probe.stderr:
-        try:
-            measurement, _ = json.JSONDecoder().raw_decode(
-                probe.stderr[probe.stderr.rindex("{") :]
-            )
-            input_i = float(measurement["input_i"])
-            if math.isfinite(input_i):
-                gain = max(-12.0, min(14.0, target_lufs - input_i))
-        except (ValueError, KeyError, TypeError):
-            gain = 0.0
+    input_i, _ = parse_loudness_stderr(probe.stderr)
+    if input_i is not None:
+        gain = max(-12.0, min(14.0, target_lufs - input_i))
     return (
         f"{pre_chain},"
         f"volume={gain:.3f}dB,"
@@ -709,6 +956,7 @@ def mux_video_and_audio(
     audio_polish: bool = True,
     audio_offset_sec: float = 0.0,
     audio_duration_sec: float | None = None,
+    copy_video: bool = True,
 ) -> None:
     """Mux silent rendered video with mastered audio slice or full episode WAV."""
     ff = resolve_ffmpeg()
@@ -732,7 +980,7 @@ def mux_video_and_audio(
             if audio_polish
             else "aresample=48000"
         )
-        v_args = video_encoder_args(ff)
+        v_args = ["-c:v", "copy"] if copy_video else video_encoder_args(ff)
         tmp_mp4 = tmp_dir / "final.mp4"
         subprocess.run(
             [
@@ -908,8 +1156,7 @@ def _render_single_scene_mp4(
                 f"--props={props_file}",
                 f"--concurrency={concurrency}",
                 "--timeout=90000",
-                "--pixel-format=yuv420p",
-                "--codec=h264",
+                *_remotion_encode_cli_args(),
                 "--overwrite",
             ],
             studio_dir=studio_dir,
@@ -952,8 +1199,7 @@ def _render_full_episode_mp4(
                 str(tmp_mp4),
                 f"--props={props_file}",
                 f"--concurrency={concurrency}",
-                "--pixel-format=yuv420p",
-                "--codec=h264",
+                *_remotion_encode_cli_args(),
                 "--overwrite",
             ],
             studio_dir=studio_dir,
@@ -997,7 +1243,8 @@ def render_episode_incremental(
         raise ValueError("timeline contains no scenes.")
 
     fps = float(timeline.get("fps") or 30)
-    sync_studio_preview_audio(master_wav, studio_dir=studio_dir)
+    if os.getenv("STUDIO_SYNC_PREVIEW_AUDIO", "").strip().lower() in ("1", "true", "yes"):
+        sync_studio_preview_audio(master_wav, studio_dir=studio_dir)
     sync_episode_media_to_studio(target_dir, str(timeline["episode_id"]), studio_dir=studio_dir)
     studio_digest = compute_studio_source_digest(studio_dir=studio_dir)
 
@@ -1089,31 +1336,98 @@ def render_episode_incremental(
         active_cache_names.add(cached_clip.name)
 
         hit = not force and cached_clip.is_file() and cached_clip.stat().st_size > 1024
-        if on_progress:
-            on_progress(
-                {
-                    "stage": "render_scenes",
-                    "scene_id": sid,
-                    "current": idx + 1,
-                    "total": total,
-                    "cached": hit,
-                }
-            )
         if hit:
             cache_hits.append(sid)
             _emit_log(f"  [Cache HIT] {sid} ({idx + 1}/{total}) <- {cached_clip.name}", on_log)
+            if on_progress:
+                on_progress(
+                    {
+                        "stage": "render_scenes",
+                        "scene_id": sid,
+                        "current": idx + 1,
+                        "total": total,
+                        "cached": True,
+                    }
+                )
         else:
-            _emit_log(f"  [Render] {sid} ({idx + 1}/{total})...", on_log)
-            _render_single_scene_mp4(
-                timeline,
-                idx,
-                cached_clip,
-                studio_dir=studio_dir,
-                tail_pad_frames=pad_f,
-                log_fn=on_log,
-            )
             rendered_scenes.append(sid)
         scene_mp4s.append(cached_clip)
+
+    c_hash = cover_cache_hash(timeline, studio_digest=studio_digest)
+    cached_cover = cache_dir / f"cover_{c_hash}.jpg"
+    active_cache_names.add(cached_cover.name)
+    cover_jpg = target_dir / "cover.jpg"
+    need_cover = force or not cached_cover.is_file() or cached_cover.stat().st_size <= 1024
+
+    # Batch ALL cache-missed scenes + cover still into a single persistent Remotion worker
+    # (1 webpack bundle + 1 browser instance instead of N+1 cold launches).
+    if rendered_scenes or need_cover:
+        with tempfile.TemporaryDirectory(dir=cache_dir) as batch_tmp_str:
+            batch_tmp = Path(batch_tmp_str)
+            batch_jobs: list[dict[str, Any]] = []
+            job_meta_by_id: dict[str, tuple[int, str]] = {}
+            for idx, scene in enumerate(scenes):
+                sid = str(scene["id"])
+                if sid not in rendered_scenes:
+                    continue
+                pad_f = _scene_outgoing_pad_frames(timeline, idx) if has_transitions else 0
+                scene_props = build_scene_render_props(
+                    timeline, idx, studio_dir=studio_dir, tail_pad_frames=pad_f
+                )
+                props_file = batch_tmp / f"scene_{idx:02d}_props.json"
+                props_file.write_text(
+                    json.dumps(scene_props, ensure_ascii=False), encoding="utf-8"
+                )
+                tmp_clip = batch_tmp / f"scene_{idx:02d}.mp4"
+                job_meta_by_id[sid] = (idx + 1, sid)
+                batch_jobs.append(
+                    {
+                        "kind": "media",
+                        "id": sid,
+                        "compositionId": "ExplainerScene",
+                        "propsFile": str(props_file),
+                        "outputLocation": str(tmp_clip),
+                        "finalOutputLocation": str(scene_mp4s[idx]),
+                    }
+                )
+            if need_cover:
+                tmp_cover = batch_tmp / "cover.jpg"
+                batch_jobs.append(
+                    {
+                        "kind": "still",
+                        "id": "cover",
+                        "compositionId": "ExplainerCover",
+                        "propsFile": str(timeline_path),
+                        "outputLocation": str(tmp_cover),
+                        "finalOutputLocation": str(cached_cover),
+                        "imageFormat": "jpeg",
+                        "jpegQuality": 92,
+                    }
+                )
+
+            def _on_batch_event(evt: dict[str, Any]) -> None:
+                if evt.get("type") == "job_start":
+                    jid = str(evt.get("id") or "")
+                    if jid in job_meta_by_id:
+                        cur_i, sid_i = job_meta_by_id[jid]
+                        _emit_log(f"  [Render] {sid_i} ({cur_i}/{total})...", on_log)
+                        if on_progress:
+                            on_progress(
+                                {
+                                    "stage": "render_scenes",
+                                    "scene_id": sid_i,
+                                    "current": cur_i,
+                                    "total": total,
+                                    "cached": False,
+                                }
+                            )
+
+            run_remotion_batch(
+                batch_jobs,
+                studio_dir=studio_dir,
+                log_fn=on_log,
+                on_job_event=_on_batch_event,
+            )
 
     if has_transitions:
         _emit_log(
@@ -1128,35 +1442,17 @@ def render_episode_incremental(
         )
         concat_scene_mp4s(scene_mp4s, raw_video)
 
-    c_hash = cover_cache_hash(timeline, studio_digest=studio_digest)
-    cached_cover = cache_dir / f"cover_{c_hash}.jpg"
-    active_cache_names.add(cached_cover.name)
-    cover_jpg = target_dir / "cover.jpg"
-    if force or not cached_cover.is_file() or cached_cover.stat().st_size <= 1024:
-        with tempfile.TemporaryDirectory(dir=cache_dir) as tmp:
-            tmp_cover = Path(tmp) / "cover.jpg"
-            run_remotion(
-                [
-                    "still",
-                    "src/index.ts",
-                    "ExplainerCover",
-                    str(tmp_cover),
-                    f"--props={timeline_path}",
-                    "--image-format=jpeg",
-                    "--jpeg-quality=92",
-                    "--overwrite",
-                ],
-                studio_dir=studio_dir,
-                log_fn=on_log,
-            )
-            tmp_cover.replace(cached_cover)
     shutil.copy2(cached_cover, cover_jpg)
 
     final_mp4 = target_dir / f"{timeline['episode_id']}.mp4"
     if on_progress:
         on_progress({"stage": "mux_audio", "current": total, "total": total})
-    _emit_log("  [Mux] 合成最终成片与 -13 LUFS 立体声响度母带...", on_log)
-    mux_video_and_audio(raw_video, master_wav, final_mp4, audio_polish=audio_polish)
+    _emit_log("  [Mux] 合成最终成片与 -13 LUFS 立体声响度母带（视频流无损直拷）...", on_log)
+    mux_video_and_audio(
+        raw_video, master_wav, final_mp4, audio_polish=audio_polish, copy_video=True
+    )
+    if os.getenv("STUDIO_KEEP_RAW_VIDEO", "").strip().lower() not in ("1", "true", "yes"):
+        raw_video.unlink(missing_ok=True)
 
     probe_text = probe_media_summary(final_mp4)
     preview_frames: list[Path] = []

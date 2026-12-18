@@ -167,38 +167,78 @@ def feed_entries(content, url, resolved_feed_url, since, now, until, allow_updat
 
 
 def collect(urls, hours, limit, day=None):
+    from concurrent.futures import ThreadPoolExecutor
+
     now = datetime.now(ZoneInfo("Asia/Shanghai"))
     since = datetime.combine(day, time.min, now.tzinfo) if day else now - timedelta(hours=hours)
     until = since + timedelta(days=1) if day else None
+    url_list = list(urls)
     items = {}
-    with httpx.Client(timeout=15, follow_redirects=True, transport=httpx.HTTPTransport(retries=2)) as client:
-        for url in urls:
+    first_party = {urlsplit(u).hostname for u in url_list}
+    with httpx.Client(
+        timeout=15,
+        follow_redirects=True,
+        limits=httpx.Limits(max_connections=12, max_keepalive_connections=8),
+        transport=httpx.HTTPTransport(retries=2),
+    ) as client:
+        def _fetch_feed(url):
+            out = []
             try:
                 response = client.get(url)
                 response.raise_for_status()
-                for published, story in feed_entries(response.content, url, str(response.url), since, now, until, allow_updated=not day):
-                    link = str(story.url)
-                    if link not in items or published > items[link][0]:
-                        items[link] = published, story
+                out = list(
+                    feed_entries(
+                        response.content,
+                        url,
+                        str(response.url),
+                        since,
+                        now,
+                        until,
+                        allow_updated=not day,
+                    )
+                )
             except (httpx.HTTPError, ET.ParseError) as exc:
                 print(f"跳过订阅 {url}（{type(exc).__name__}）", file=sys.stderr)
-    candidates = sorted(items.values(), key=lambda row: row[0], reverse=True)
-    latest, overflow, seen_sources, seen_titles = [], [], set(), set()
-    for row in candidates:
-        title = " ".join(row[1].topic.casefold().split())
-        if title not in seen_titles:
-            (overflow if row[1].source in seen_sources else latest).append(row)
-            seen_sources.add(row[1].source)
-            seen_titles.add(title)
-    latest = sorted((latest+overflow)[:limit], key=lambda row:row[0], reverse=True)
-    if not latest:
-        raise ValueError(f"{day or str(hours)+' 小时'} 内未找到带发布时间的条目，请检查订阅")
-    first_party = {urlsplit(u).hostname for u in urls}
-    with httpx.Client(timeout=12, follow_redirects=True) as client:
+            return out
+
+        if len(url_list) > 1:
+            with ThreadPoolExecutor(max_workers=min(6, len(url_list))) as pool:
+                all_entries = list(pool.map(_fetch_feed, url_list))
+        else:
+            all_entries = [_fetch_feed(u) for u in url_list]
+
+        for entries in all_entries:
+            for published, story in entries:
+                link = str(story.url)
+                if link not in items or published > items[link][0]:
+                    items[link] = published, story
+
+        candidates = sorted(items.values(), key=lambda row: row[0], reverse=True)
+        latest, overflow, seen_sources, seen_titles = [], [], set(), set()
+        for row in candidates:
+            title = " ".join(row[1].topic.casefold().split())
+            if title not in seen_titles:
+                (overflow if row[1].source in seen_sources else latest).append(row)
+                seen_sources.add(row[1].source)
+                seen_titles.add(title)
+        latest = sorted((latest + overflow)[:limit], key=lambda row: row[0], reverse=True)
+        if not latest:
+            raise ValueError(f"{day or str(hours) + ' 小时'} 内未找到带发布时间的条目，请检查订阅")
+
+        to_enrich = []
         for stamp, story in latest:
             story.published_at = stamp
             story.publication_date = stamp.astimezone(now.tzinfo).date()
             if story.url.host in first_party:
+                to_enrich.append(story)
+        if len(to_enrich) > 1:
+            with ThreadPoolExecutor(max_workers=min(6, len(to_enrich))) as pool:
+                list(pool.map(lambda st: enrich(st, client), to_enrich))
+        else:
+            for story in to_enrich:
                 enrich(story, client)
-    return Brief(date=day or now.date(), date_basis="北京时间（UTC+8）按首发时间归档" if day else "",
-                 stories=[story for _, story in latest])
+    return Brief(
+        date=day or now.date(),
+        date_basis="北京时间（UTC+8）按首发时间归档" if day else "",
+        stories=[story for _, story in latest],
+    )

@@ -492,6 +492,7 @@ def execute_step(
             program,
             versions=versions or None,
             channel=channel,
+            generate_titles=False,
         )
         log_fn(f"成片渲染完成：期号 {eid}")
         return {
@@ -867,6 +868,7 @@ def _wait_cooldown_interruptible(
         return
     deadline = time.monotonic() + seconds
     log_fn(f"B 站连续投稿防频控冷却 {int(round(seconds))} 秒...")
+    last_written_sec: int | None = None
     while True:
         state, pause_req = store.get_run_control(run_id)
         if state == "cancelled":
@@ -876,7 +878,11 @@ def _wait_cooldown_interruptible(
         rem = deadline - time.monotonic()
         if rem <= 0:
             break
-        store.set_run_status_note(run_id, f"B 站连续投稿防频控冷却中（剩余 {max(1, int(round(rem)))} 秒）")
+        rem_sec = max(1, int(round(rem)))
+        # Only write SQLite when displayed countdown actually changes (1/s instead of 2.5/s).
+        if rem_sec != last_written_sec:
+            last_written_sec = rem_sec
+            store.set_run_status_note(run_id, f"B 站连续投稿防频控冷却中（剩余 {rem_sec} 秒）")
         time.sleep(min(0.4, rem))
 
 

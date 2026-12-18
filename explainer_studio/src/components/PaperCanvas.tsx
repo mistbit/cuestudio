@@ -86,29 +86,13 @@ export const PaperCanvas: React.FC<{
     <AbsoluteFill
       style={{
         backgroundColor: NOTEBOOK_THEME.colors.paper,
+        backgroundImage: `radial-gradient(ellipse at 50% 48%, rgba(247, 244, 238, 0) 50%, rgba(220, 211, 194, 0.42) 100%), radial-gradient(circle at 12px 12px, ${NOTEBOOK_THEME.colors.dotGrid} 1.25px, transparent 1.4px)`,
+        backgroundSize: "100% 100%, 24px 24px",
         color: NOTEBOOK_THEME.colors.ink,
         fontFamily: NOTEBOOK_THEME.fonts.sans,
         overflow: "hidden",
       }}
     >
-      {/* Subtle 24px drafting paper dot grid */}
-      <svg
-        width="100%"
-        height="100%"
-        style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
-      >
-        <defs>
-          <pattern id="notebook-dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
-            <circle cx="12" cy="12" r="1.25" fill={NOTEBOOK_THEME.colors.dotGrid} />
-          </pattern>
-          <radialGradient id="notebook-vignette" cx="50%" cy="48%" r="72%">
-            <stop offset="68%" stopColor="rgba(247, 244, 238, 0)" />
-            <stop offset="100%" stopColor="rgba(220, 211, 194, 0.42)" />
-          </radialGradient>
-        </defs>
-        <rect width="100%" height="100%" fill="url(#notebook-dot-grid)" />
-        <rect width="100%" height="100%" fill="url(#notebook-vignette)" />
-      </svg>
 
       {/* Top Editorial Margin Header */}
       <header

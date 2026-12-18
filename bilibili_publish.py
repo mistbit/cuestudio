@@ -297,10 +297,19 @@ def save_bilibili_config(ch_root: Path, config: BilibiliPublishConfig) -> Bilibi
     return validated
 
 
+_BILIUP_VERSION_CACHE: dict[tuple[str, int], str] = {}
+
+
 def biliup_version(binary: Path | None = None) -> str:
     bin_path = binary or resolve_biliup_bin()
     if not bin_path or not bin_path.is_file():
         return ""
+    try:
+        cache_key = (str(bin_path.resolve()), bin_path.stat().st_mtime_ns)
+    except OSError:
+        cache_key = None
+    if cache_key is not None and cache_key in _BILIUP_VERSION_CACHE:
+        return _BILIUP_VERSION_CACHE[cache_key]
     try:
         proc = subprocess.run(
             [str(bin_path), "--version"],
@@ -314,7 +323,10 @@ def biliup_version(binary: Path | None = None) -> str:
     if proc.returncode != 0:
         return ""
     text = strip_ansi(proc.stdout or proc.stderr).strip()
-    return text.splitlines()[0].strip() if text else ""
+    version = text.splitlines()[0].strip() if text else ""
+    if cache_key is not None and version:
+        _BILIUP_VERSION_CACHE[cache_key] = version
+    return version
 
 
 def _mask_mid(mid: Any) -> str:

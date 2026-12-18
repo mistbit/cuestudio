@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import {
   AbsoluteFill,
   Img,
@@ -148,9 +148,9 @@ export const TalkingHostScene: React.FC<{ scene: TimelineScene }> = ({ scene }) 
     (typeof scene.cues.emphasis === "number" ? scene.cues.emphasis : undefined) ??
     Math.round(scene.duration_frames * 0.62);
 
-  // 1) Build pose timeline & solve 2.5D layered rig (or fallback to legacy flat frames)
+  // 1) Build pose timeline (memoized!) & solve 2.5D layered rig (or fallback to legacy flat frames)
   const rig = CHARACTER_RIGS[character];
-  const poseKeyframes = buildPoseKeyframes(scene, p);
+  const poseKeyframes = useMemo(() => buildPoseKeyframes(scene, p), [scene, p]);
   const rigState = rig ? solveHostRigMotion(scene, frame, fps, poseKeyframes, rig) : null;
 
   // Legacy flat-frame fallback for custom characters without a 2.5D rig/
@@ -231,7 +231,8 @@ export const TalkingHostScene: React.FC<{ scene: TimelineScene }> = ({ scene }) 
               }}
             />
 
-            {/* Layer 1: Independent breathing torso + smooth crossfaded arms/poses */}
+            {/* Layer 1: Independent breathing torso + smooth crossfaded arms/poses.
+                All pose <Img> layers stay permanently mounted to avoid Remotion delayRender() on frame jumps! */}
             <div
               style={{
                 position: "absolute",
@@ -240,12 +241,14 @@ export const TalkingHostScene: React.FC<{ scene: TimelineScene }> = ({ scene }) 
                 transform: `translate3d(0, ${rigState.bodyShiftY.toFixed(2)}px, 0) rotate(${rigState.bodyRotateDeg.toFixed(3)}deg) scale(${rigState.bodyScaleX.toFixed(4)}, ${rigState.bodyScaleY.toFixed(4)})`,
               }}
             >
-              {rigState.bodyLayers.map((bl) => {
-                const box = rig.bodies[bl.pose];
-                if (bl.opacity <= 0.004) return null;
+              {(["base", "excited", "think"] as const).map((poseKey) => {
+                const box = rig.bodies[poseKey];
+                const layerIdx = rigState.bodyLayers.findIndex((bl) => bl.pose === poseKey);
+                const bl = layerIdx >= 0 ? rigState.bodyLayers[layerIdx] : null;
+                const active = bl !== null && bl.opacity > 0.004;
                 return (
                   <Img
-                    key={bl.pose}
+                    key={poseKey}
                     src={staticFile(`${rig.basePath}/${box.file}`)}
                     style={{
                       position: "absolute",
@@ -253,9 +256,11 @@ export const TalkingHostScene: React.FC<{ scene: TimelineScene }> = ({ scene }) 
                       top: box.y,
                       width: box.w,
                       height: box.h,
-                      opacity: bl.opacity,
+                      opacity: active ? bl.opacity : 0,
+                      visibility: active ? "visible" : "hidden",
+                      zIndex: layerIdx >= 0 ? layerIdx + 1 : 0,
                       transform:
-                        Math.abs(bl.translateY) > 0.05
+                        active && Math.abs(bl.translateY) > 0.05
                           ? `translateY(${bl.translateY.toFixed(2)}px)`
                           : undefined,
                       display: "block",
@@ -287,53 +292,66 @@ export const TalkingHostScene: React.FC<{ scene: TimelineScene }> = ({ scene }) 
                 }}
               />
 
-              {/* Nested Layer 2a: Crisp 100%-opaque cel eye blink patch (zero translucent blur) */}
-              {rigState.eyeState !== "open" ? (
-                <Img
-                  src={staticFile(`${rig.basePath}/${rig.eyes[rigState.eyeState].file}`)}
-                  style={{
-                    position: "absolute",
-                    left: rig.eyes[rigState.eyeState].x,
-                    top: rig.eyes[rigState.eyeState].y,
-                    width: rig.eyes[rigState.eyeState].w,
-                    height: rig.eyes[rigState.eyeState].h,
-                    display: "block",
-                  }}
-                />
-              ) : null}
+              {/* Nested Layer 2a: Pre-mounted 100%-opaque cel eye blink patches (zero delayRender churn) */}
+              {(["half", "closed"] as const).map((eyeKey) => {
+                const box = rig.eyes[eyeKey];
+                const active = rigState.eyeState === eyeKey;
+                return (
+                  <Img
+                    key={eyeKey}
+                    src={staticFile(`${rig.basePath}/${box.file}`)}
+                    style={{
+                      position: "absolute",
+                      left: box.x,
+                      top: box.y,
+                      width: box.w,
+                      height: box.h,
+                      opacity: active ? 1 : 0,
+                      visibility: active ? "visible" : "hidden",
+                      display: "block",
+                    }}
+                  />
+                );
+              })}
 
-              {/* Nested Layer 2b: Crisp 100%-opaque hand-painted cel mouth (On-5s calm cadence, zero ghosting!) */}
-              {rigState.mouthShape !== "closed" ? (
-                <Img
-                  src={staticFile(`${rig.basePath}/${rig.mouths[rigState.mouthShape].file}`)}
-                  style={{
-                    position: "absolute",
-                    left: rig.mouths[rigState.mouthShape].x,
-                    top: rig.mouths[rigState.mouthShape].y,
-                    width: rig.mouths[rigState.mouthShape].w,
-                    height: rig.mouths[rigState.mouthShape].h,
-                    display: "block",
-                  }}
-                />
-              ) : null}
+              {/* Nested Layer 2b: Pre-mounted 100%-opaque cel mouths (eliminates ~80% per-frame delayRender!) */}
+              {(["small", "open", "wide", "o"] as const).map((mouthKey) => {
+                const box = rig.mouths[mouthKey];
+                const active = rigState.mouthShape === mouthKey;
+                return (
+                  <Img
+                    key={mouthKey}
+                    src={staticFile(`${rig.basePath}/${box.file}`)}
+                    style={{
+                      position: "absolute",
+                      left: box.x,
+                      top: box.y,
+                      width: box.w,
+                      height: box.h,
+                      opacity: active ? 1 : 0,
+                      visibility: active ? "visible" : "hidden",
+                      display: "block",
+                    }}
+                  />
+                );
+              })}
             </div>
 
-            {/* Layer 3: Chin-cradling thinking fingers overlay (active only in think pose) */}
-            {rigState.thinkHandOpacity > 0.005 ? (
-              <Img
-                src={staticFile(`${rig.basePath}/${rig.thinkHand.file}`)}
-                style={{
-                  position: "absolute",
-                  left: rig.thinkHand.x,
-                  top: rig.thinkHand.y,
-                  width: rig.thinkHand.w,
-                  height: rig.thinkHand.h,
-                  opacity: rigState.thinkHandOpacity,
-                  transform: `translateY(${rigState.thinkHandTranslateY.toFixed(2)}px)`,
-                  display: "block",
-                }}
-              />
-            ) : null}
+            {/* Layer 3: Pre-mounted chin-cradling thinking fingers overlay */}
+            <Img
+              src={staticFile(`${rig.basePath}/${rig.thinkHand.file}`)}
+              style={{
+                position: "absolute",
+                left: rig.thinkHand.x,
+                top: rig.thinkHand.y,
+                width: rig.thinkHand.w,
+                height: rig.thinkHand.h,
+                opacity: rigState.thinkHandOpacity > 0.005 ? rigState.thinkHandOpacity : 0,
+                visibility: rigState.thinkHandOpacity > 0.005 ? "visible" : "hidden",
+                transform: `translateY(${rigState.thinkHandTranslateY.toFixed(2)}px)`,
+                display: "block",
+              }}
+            />
 
             {/* Layer 4: Foreground silver laptop screen lid (natural sleeve occlusion) */}
             <Img

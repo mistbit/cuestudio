@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import {
   AbsoluteFill,
   Img,
@@ -247,81 +247,82 @@ export const ScrapbookDeskScene: React.FC<{ scene: TimelineScene }> = ({
   const { fps } = useVideoConfig();
   const p = (scene.props || {}) as ScrapbookDeskProps;
 
-  const rawStops: ScrapbookStop[] =
-    Array.isArray(p.stops) && p.stops.length > 0 ? p.stops : DEFAULT_STOPS;
-  const stops = autoLayoutStops(rawStops);
   const worldW = 3000;
   const worldH = 1720;
 
-  // Resolve exact trigger frame for each stop
-  const resolvedStops = stops.map((st, idx) => {
-    let trig = Math.round((idx / Math.max(1, stops.length)) * (scene.duration_frames * 0.82));
-    if (typeof st.frame === "number") {
-      trig = st.frame;
-    } else if (st.cue && typeof scene.cues[st.cue] === "number") {
-      trig = scene.cues[st.cue];
-    }
-    return { ...st, triggerFrame: Math.max(0, trig) };
-  });
+  // Memoize stop layout & virtual camera keyframes so CameraStage useMemo hits every frame
+  const { resolvedStops, keyframes } = useMemo(() => {
+    const rawStops: ScrapbookStop[] =
+      Array.isArray(p.stops) && p.stops.length > 0 ? p.stops : DEFAULT_STOPS;
+    const stops = autoLayoutStops(rawStops);
 
-  // Build smooth 2.5D virtual camera keyframes visiting each clipping in sequence
-  const keyframes: CameraKeyframe[] = [];
-  if (resolvedStops.length === 1) {
-    // Single showcase card (e.g. a News Evidence Clipping): smooth gentle Ken Burns push-in
-    const only = resolvedStops[0];
-    const baseScale = only.cameraScale ?? 1.15;
-    keyframes.push({
-      frame: 0,
-      x: only.x - 18,
-      y: only.y + 8,
-      scale: baseScale * 0.96,
-      rotateDeg: -(only.rotateDeg ?? 0) * 0.35,
+    const resStops = stops.map((st, idx) => {
+      let trig = Math.round((idx / Math.max(1, stops.length)) * (scene.duration_frames * 0.82));
+      if (typeof st.frame === "number") {
+        trig = st.frame;
+      } else if (st.cue && typeof scene.cues[st.cue] === "number") {
+        trig = scene.cues[st.cue];
+      }
+      return { ...st, triggerFrame: Math.max(0, trig) };
     });
-    keyframes.push({
-      frame: Math.max(24, scene.duration_frames - 1),
-      x: only.x + 14,
-      y: only.y - 6,
-      scale: baseScale * 1.06,
-      rotateDeg: -(only.rotateDeg ?? 0) * 0.65,
-    });
-  } else {
-    resolvedStops.forEach((st, idx) => {
-      const arriveF = idx === 0 ? 0 : st.triggerFrame;
-      const holdUntil =
-        idx < resolvedStops.length - 1
-          ? Math.max(arriveF + 14, resolvedStops[idx + 1].triggerFrame - 24)
-          : Math.max(arriveF + 24, scene.duration_frames - 70);
-      const camScale = st.cameraScale ?? 1.44;
-      const camRot = -(st.rotateDeg ?? 0) * 0.45;
-      keyframes.push({
-        frame: arriveF,
-        x: st.x,
-        y: st.y,
-        scale: camScale,
-        rotateDeg: camRot,
+
+    const kfs: CameraKeyframe[] = [];
+    if (resStops.length === 1) {
+      const only = resStops[0];
+      const baseScale = only.cameraScale ?? 1.15;
+      kfs.push({
+        frame: 0,
+        x: only.x - 18,
+        y: only.y + 8,
+        scale: baseScale * 0.96,
+        rotateDeg: -(only.rotateDeg ?? 0) * 0.35,
       });
-      if (holdUntil > arriveF + 6) {
-        keyframes.push({
-          frame: holdUntil,
-          x: st.x + 12,
-          y: st.y - 4,
-          scale: camScale * 1.03,
+      kfs.push({
+        frame: Math.max(24, scene.duration_frames - 1),
+        x: only.x + 14,
+        y: only.y - 6,
+        scale: baseScale * 1.06,
+        rotateDeg: -(only.rotateDeg ?? 0) * 0.65,
+      });
+    } else {
+      resStops.forEach((st, idx) => {
+        const arriveF = idx === 0 ? 0 : st.triggerFrame;
+        const holdUntil =
+          idx < resStops.length - 1
+            ? Math.max(arriveF + 14, resStops[idx + 1].triggerFrame - 24)
+            : Math.max(arriveF + 24, scene.duration_frames - 70);
+        const camScale = st.cameraScale ?? 1.44;
+        const camRot = -(st.rotateDeg ?? 0) * 0.45;
+        kfs.push({
+          frame: arriveF,
+          x: st.x,
+          y: st.y,
+          scale: camScale,
           rotateDeg: camRot,
         });
-      }
-    });
-
-    // Pull out at end to reveal the full connected historical scrapbook desk
-    if (p.pullOutAtEnd !== false && scene.duration_frames > 120) {
-      keyframes.push({
-        frame: Math.max(1, scene.duration_frames - 22),
-        x: worldW / 2,
-        y: worldH / 2 + 20,
-        scale: 0.64,
-        rotateDeg: 0,
+        if (holdUntil > arriveF + 6) {
+          kfs.push({
+            frame: holdUntil,
+            x: st.x + 12,
+            y: st.y - 4,
+            scale: camScale * 1.03,
+            rotateDeg: camRot,
+          });
+        }
       });
+
+      if (p.pullOutAtEnd !== false && scene.duration_frames > 120) {
+        kfs.push({
+          frame: Math.max(1, scene.duration_frames - 22),
+          x: worldW / 2,
+          y: worldH / 2 + 20,
+          scale: 0.64,
+          rotateDeg: 0,
+        });
+      }
     }
-  }
+    return { resolvedStops: resStops, keyframes: kfs };
+  }, [p.stops, p.pullOutAtEnd, scene.duration_frames, scene.cues]);
 
   return (
     <AbsoluteFill>
@@ -406,9 +407,10 @@ export const ScrapbookDeskScene: React.FC<{ scene: TimelineScene }> = ({
                 height: h,
                 transform: `rotate(${st.rotateDeg ?? 0}deg) scale(${interpolate(enterSpr, [0, 1], [0.92, isCurrent ? 1.03 : 0.98]).toFixed(3)})`,
                 opacity: 0.38 + enterSpr * 0.62,
-                filter: isCurrent
-                  ? "drop-shadow(0 26px 44px rgba(42, 30, 16, 0.24))"
-                  : "drop-shadow(0 12px 22px rgba(42, 30, 16, 0.14))",
+                borderRadius: 12,
+                boxShadow: isCurrent
+                  ? "0 24px 42px rgba(42, 30, 16, 0.24)"
+                  : "0 10px 20px rgba(42, 30, 16, 0.14)",
               }}
             >
               {/* Masking Tape Strip at top center */}

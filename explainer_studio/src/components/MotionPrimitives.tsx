@@ -44,17 +44,17 @@ export const BoilingFrame: React.FC<{
   children,
 }) => {
   const frame = useCurrentFrame();
-  const seed = 100 + Math.floor(frame / Math.max(1, boilStep));
+  // Cycle a 3-frame classic cel-boiling loop precomputed ONCE in useMemo
+  // (avoids ~0% memo hit rate under Remotion's interleaved multi-tab frame pool!).
+  const boilSlot = Math.floor(frame / Math.max(1, boilStep)) % 3;
 
-  const paths = useMemo(() => {
+  const pathFrames = useMemo(() => {
     const gen = rough.generator();
     const inset = Math.max(4, strokeWidth + 2);
-    const drawable = gen.rectangle(
-      inset,
-      inset,
-      Math.max(8, width - inset * 2),
-      Math.max(8, height - inset * 2),
-      {
+    const rw = Math.max(8, width - inset * 2);
+    const rh = Math.max(8, height - inset * 2);
+    return [100, 101, 102].map((seed) => {
+      const drawable = gen.rectangle(inset, inset, rw, rh, {
         seed,
         roughness,
         bowing,
@@ -62,10 +62,11 @@ export const BoilingFrame: React.FC<{
         strokeWidth,
         fill: fill || undefined,
         fillStyle: fill ? "solid" : undefined,
-      }
-    );
-    return gen.toPaths(drawable);
-  }, [width, height, seed, roughness, bowing, stroke, strokeWidth, fill]);
+      });
+      return gen.toPaths(drawable);
+    });
+  }, [width, height, roughness, bowing, stroke, strokeWidth, fill]);
+  const paths = pathFrames[boilSlot];
 
   return (
     <div
@@ -133,18 +134,23 @@ export const BoilingSketchBox: React.FC<{
   style,
 }) => {
   const frame = useCurrentFrame();
-  const seed = 700 + Math.floor(frame / 4);
-  const paths = useMemo(() => {
+  const boilSlot = Math.floor(frame / 4) % 3;
+  const pathFrames = useMemo(() => {
     const gen = rough.generator();
-    const drawable = gen.rectangle(4, 4, Math.max(8, width - 8), Math.max(8, height - 8), {
-      seed,
-      roughness: 2.2,
-      bowing: 1.6,
-      stroke: color,
-      strokeWidth,
+    const rw = Math.max(8, width - 8);
+    const rh = Math.max(8, height - 8);
+    return [700, 701, 702].map((seed) => {
+      const drawable = gen.rectangle(4, 4, rw, rh, {
+        seed,
+        roughness: 2.2,
+        bowing: 1.6,
+        stroke: color,
+        strokeWidth,
+      });
+      return gen.toPaths(drawable);
     });
-    return gen.toPaths(drawable);
-  }, [width, height, seed, color, strokeWidth]);
+  }, [width, height, color, strokeWidth]);
+  const paths = pathFrames[boilSlot];
 
   if (frame < startFrame) return null;
   const progress = interpolate(frame, [startFrame, startFrame + 14], [0, 1], {
@@ -570,7 +576,27 @@ export const MascotOverlay: React.FC<{
   const popScale = interpolate(popSpr, [0, 0.5, 1], [0.88, 1.06, 1.0]);
   const slideY = interpolate(enterSpr, [0, 1], [140, 0]);
 
-  const imgSrc = staticFile(`characters/${character}/chibi_${activeMood}.png`);
+  const usedMoods = useMemo(() => {
+    const initialMood: MascotMood = config.defaultMood || config.defaultPose || "point";
+    const set = new Set<MascotMood>([initialMood]);
+    for (const ln of scene.lines || []) {
+      if (ln.mood) {
+        const mapped = MOOD_TO_CHIBI[ln.mood.toLowerCase()];
+        if (mapped) set.add(mapped);
+      }
+    }
+    if (Array.isArray(config.cues)) {
+      for (const item of config.cues) {
+        if (item && item.mood) set.add(item.mood);
+      }
+    }
+    if (Array.isArray(config.moodCues)) {
+      for (const item of config.moodCues) {
+        if (item && item.pose) set.add(item.pose);
+      }
+    }
+    return Array.from(set);
+  }, [config.defaultMood, config.defaultPose, config.cues, config.moodCues, scene.lines]);
 
   return (
     <div
@@ -609,15 +635,44 @@ export const MascotOverlay: React.FC<{
           {activeBubble}
         </div>
       ) : null}
-      <Img
-        src={imgSrc}
+      {/* Fast radial contact shadow (avoids per-frame 24px alpha filter: drop-shadow on 640px PNG) */}
+      <div
         style={{
+          position: "relative",
           width: size,
           height: size,
-          objectFit: "contain",
-          filter: "drop-shadow(0 12px 24px rgba(0, 0, 0, 0.34))",
         }}
-      />
+      >
+        <div
+          style={{
+            position: "absolute",
+            left: "16%",
+            right: "16%",
+            bottom: 4,
+            height: 22,
+            borderRadius: "50%",
+            background: "radial-gradient(ellipse at center, rgba(0,0,0,0.28) 0%, rgba(0,0,0,0) 72%)",
+          }}
+        />
+        {usedMoods.map((moodKey) => {
+          const active = moodKey === activeMood;
+          return (
+            <Img
+              key={moodKey}
+              src={staticFile(`characters/${character}/chibi_${moodKey}.png`)}
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: size,
+                height: size,
+                objectFit: "contain",
+                opacity: active ? 1 : 0,
+                visibility: active ? "visible" : "hidden",
+              }}
+            />
+          );
+        })}
+      </div>
     </div>
   );
 };

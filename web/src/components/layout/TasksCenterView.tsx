@@ -367,15 +367,19 @@ export function TasksCenterView() {
     }
   }, [currentChannel]);
 
+  const activeEntryId = activeEntry?.id ?? null;
+  const activeEntrySource = activeEntry?.source ?? null;
+  const activeEntryLive = activeEntry ? isLiveState(activeEntry.state) : false;
+
   useEffect(() => {
-    if (!inlineLogsOpen || activeEntry?.source !== "news") return;
+    if (!inlineLogsOpen || activeEntrySource !== "news" || !activeEntryId) return;
     void loadInlineLogs();
-    if (!isLiveState(activeEntry.state)) return;
+    if (!activeEntryLive) return;
     const id = window.setInterval(() => {
-      void loadInlineLogs();
+      if (!document.hidden) void loadInlineLogs();
     }, 2000);
     return () => window.clearInterval(id);
-  }, [activeEntry, inlineLogsOpen, loadInlineLogs]);
+  }, [activeEntryId, activeEntryLive, activeEntrySource, inlineLogsOpen, loadInlineLogs]);
 
   const handleManualRefresh = async () => {
     setRefreshing(true);

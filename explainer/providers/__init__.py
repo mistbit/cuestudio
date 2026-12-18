@@ -130,74 +130,99 @@ def generate_voice_auditions(
     audition_dir.mkdir(parents=True, exist_ok=True)
     results: list[dict[str, Any]] = []
 
-    for speaker in target_speakers:
-        if eff_provider == "volc":
-            wav_paths = synthesize_volc_tts_lines(
-                tts_inputs,
-                speaker,
-                cache_dir=cache_dir,
-                speech_rate=eff_rate,
-                tts_context=eff_context,
-            )
-        else:
-            wav_paths = synthesize_custom_voice_lines(
-                tts_inputs, speaker, cache_dir=cache_dir
-            )
+    shared_mlx_engine: Any = None
+    if eff_provider != "volc" and len(target_speakers) > 1:
+        from mlx_audio.tts.utils import load_model
 
-        rate: int | None = None
-        chunks: list[np.ndarray] = []
-        total_chars = 0
-        speech_sec = 0.0
-        for idx, ((_, line), wav_path) in enumerate(zip(flat_lines, wav_paths, strict=True)):
-            sr, raw = read_pcm(wav_path)
-            samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
-            if rate is None:
-                rate = sr
-                chunks.append(np.zeros(round(rate * 0.12), dtype=np.float32))
-            elif sr != rate:
-                factor = math.gcd(sr, rate)
-                samples = resample_poly(samples, rate // factor, sr // factor).astype(
-                    np.float32, copy=False
-                )
-            samples = _level_voice_clip(samples)
-            speech_sec += len(samples) / rate
-            total_chars += sum(1 for ch in line.text if ch.isalnum())
-            chunks.append(samples)
-            gap_sec = 0.28 if idx + 1 == len(flat_lines) else min(line.hold, 0.22)
-            chunks.append(np.zeros(round(rate * gap_sec), dtype=np.float32))
+        from explainer.providers.base import clear_mlx_cache, resolve_hf_model_dir
+        from explainer.providers.mlx import resolve_explainer_mlx_model
 
-        assert rate is not None
-        merged = np.concatenate(chunks)
-        slug = speaker.strip().lower()
-        dest = audition_dir / f"audition_{slug}.wav"
-        write_pcm16_wav(dest, merged, rate)
-        info = inspect_wav_file(dest)
-        rms = float(np.sqrt(np.mean(merged**2))) if len(merged) else 0.0
-
-        mix_path_str: str | None = None
-        if with_bgm:
-            mixed_stereo = mix_audio_track(
-                merged,
-                rate,
-                [],
-                bgm_enabled=script.bgm_enabled,
-                bgm_gain=script.bgm_gain,
-                bgm_path=script.bgm_path,
-                stereo=True,
-            )
-            mix_dest = audition_dir / f"audition_{slug}_bgm.wav"
-            write_pcm16_wav_multi(mix_dest, mixed_stereo, rate)
-            mix_path_str = str(mix_dest)
-
-        results.append(
-            {
-                "speaker": speaker,
-                "provider": eff_provider,
-                "path": str(dest),
-                "mix_path": mix_path_str,
-                "duration_sec": info["duration_sec"],
-                "chars_per_sec": round(total_chars / max(0.1, speech_sec), 2),
-                "rms": round(rms, 5),
-            }
+        model_repo, model_rev = resolve_explainer_mlx_model()
+        model_dir = resolve_hf_model_dir(
+            model_repo,
+            model_rev,
+            required_files=("model.safetensors", "speech_tokenizer/model.safetensors"),
         )
+        shared_mlx_engine = load_model(model_dir)
+
+    try:
+        for speaker in target_speakers:
+            if eff_provider == "volc":
+                wav_paths = synthesize_volc_tts_lines(
+                    tts_inputs,
+                    speaker,
+                    cache_dir=cache_dir,
+                    speech_rate=eff_rate,
+                    tts_context=eff_context,
+                )
+            else:
+                wav_paths = synthesize_custom_voice_lines(
+                    tts_inputs,
+                    speaker,
+                    cache_dir=cache_dir,
+                    engine=shared_mlx_engine,
+                )
+
+            rate: int | None = None
+            chunks: list[np.ndarray] = []
+            total_chars = 0
+            speech_sec = 0.0
+            for idx, ((_, line), wav_path) in enumerate(zip(flat_lines, wav_paths, strict=True)):
+                sr, raw = read_pcm(wav_path)
+                samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+                if rate is None:
+                    rate = sr
+                    chunks.append(np.zeros(round(rate * 0.12), dtype=np.float32))
+                elif sr != rate:
+                    factor = math.gcd(sr, rate)
+                    samples = resample_poly(samples, rate // factor, sr // factor).astype(
+                        np.float32, copy=False
+                    )
+                samples = _level_voice_clip(samples)
+                speech_sec += len(samples) / rate
+                total_chars += sum(1 for ch in line.text if ch.isalnum())
+                chunks.append(samples)
+                gap_sec = 0.28 if idx + 1 == len(flat_lines) else min(line.hold, 0.22)
+                chunks.append(np.zeros(round(rate * gap_sec), dtype=np.float32))
+
+            assert rate is not None
+            merged = np.concatenate(chunks)
+            slug = speaker.strip().lower()
+            dest = audition_dir / f"audition_{slug}.wav"
+            write_pcm16_wav(dest, merged, rate)
+            info = inspect_wav_file(dest)
+            rms = float(np.sqrt(np.mean(merged**2))) if len(merged) else 0.0
+
+            mix_path_str: str | None = None
+            if with_bgm:
+                mixed_stereo = mix_audio_track(
+                    merged,
+                    rate,
+                    [],
+                    bgm_enabled=script.bgm_enabled,
+                    bgm_gain=script.bgm_gain,
+                    bgm_path=script.bgm_path,
+                    stereo=True,
+                )
+                mix_dest = audition_dir / f"audition_{slug}_bgm.wav"
+                write_pcm16_wav_multi(mix_dest, mixed_stereo, rate)
+                mix_path_str = str(mix_dest)
+
+            results.append(
+                {
+                    "speaker": speaker,
+                    "provider": eff_provider,
+                    "path": str(dest),
+                    "mix_path": mix_path_str,
+                    "duration_sec": info["duration_sec"],
+                    "chars_per_sec": round(total_chars / max(0.1, speech_sec), 2),
+                    "rms": round(rms, 5),
+                }
+            )
+    finally:
+        if shared_mlx_engine is not None:
+            del shared_mlx_engine
+            from explainer.providers.base import clear_mlx_cache
+
+            clear_mlx_cache()
     return results
