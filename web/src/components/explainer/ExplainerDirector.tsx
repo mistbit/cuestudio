@@ -472,7 +472,7 @@ export function ExplainerDirector() {
             ) : (
               <button
                 type="button"
-                onClick={() => navigateToView("environment")}
+                onClick={() => navigateToView("environment", { envTab: "llm" })}
                 className="text-[11px] font-semibold text-[var(--amber)] hover:underline"
               >
                 配置模型 Key →

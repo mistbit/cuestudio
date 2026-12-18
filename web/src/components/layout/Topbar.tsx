@@ -1,13 +1,28 @@
 import { Activity, Menu, Search } from "lucide-react";
+import { normalizeEnvTab } from "../environment/types";
 import { useStudio } from "../../context/StudioContext";
 import { formatExplainerTopbarLabel } from "../../lib/explainer";
 import { cn, dateLabel } from "../../lib/format";
 import { formatNewsTaskBadge } from "../../lib/news";
+import type { EnvTabId } from "../../lib/types";
+
+const ENV_TAB_TITLES: Record<EnvTabId, string> = {
+  overview: "环境与健康",
+  llm: "写稿大模型",
+  tts: "语音合成与音色",
+  sources: "频道、栏目与信源",
+  integrations: "第三方素材与 API",
+  accounts: "发布账号",
+  schedule: "定时排班",
+  storage: "存储与清理",
+  advanced: "网络与高级运维",
+};
 
 export function Topbar() {
   const {
     workspace,
     view,
+    envTab,
     activeChannel,
     edition,
     newsSidebarItems,
@@ -45,8 +60,8 @@ export function Topbar() {
       ? dateLabel(edition.date)
       : "期号工作区";
   if (view === "environment") {
-    crumbGroup = "全局系统";
-    crumbPage = "设置与环境";
+    crumbGroup = "设置与环境";
+    crumbPage = ENV_TAB_TITLES[normalizeEnvTab(envTab)] || "环境与健康";
   } else if (view === "batch") {
     crumbGroup = "全局系统";
     crumbPage = "批量工作台";

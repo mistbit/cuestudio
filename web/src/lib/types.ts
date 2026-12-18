@@ -14,7 +14,16 @@ export type TasksScope = "all" | "news" | "explainer";
 export type TargetId = "bilibili" | "youtube" | "douyin";
 export type LangCode = "zh" | "en";
 export type ExplainerSubtab = "outline" | "media" | "voice";
-export type EnvTabId = "overview" | "llm" | "models" | "sources" | "system";
+export type EnvTabId =
+  | "overview"
+  | "llm"
+  | "tts"
+  | "sources"
+  | "integrations"
+  | "accounts"
+  | "schedule"
+  | "storage"
+  | "advanced";
 
 export interface ChannelInfo {
   id: string;
@@ -242,6 +251,7 @@ export interface EnvCard {
   optional?: boolean;
   degraded?: boolean;
   hint: string;
+  section?: EnvTabId;
 }
 
 export interface LlmPreset {

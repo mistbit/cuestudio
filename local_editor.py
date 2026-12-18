@@ -2080,19 +2080,22 @@ def create_app(
                     ("model.safetensors", "speech_tokenizer/model.safetensors"),
                 )
                 and ref_audio.is_file(),
-                "hint": f"模型：{zh_repo}；参考音频：{ref_audio}。可在「TTS 与本地模型」管理权重下载与音色参考。",
+                "hint": f"模型：{zh_repo}；参考音频：{ref_audio}。可在「语音合成与音色」管理权重下载与音色参考。",
+                "section": "tts",
             }
         else:
             voice_card = {
                 "label": f"TTS 配音引擎 ({tts_cfg['provider']})",
                 "ready": bool(tts_cfg["ready"]),
                 "hint": tts_cfg["status_hint"],
+                "section": "tts",
             }
 
         return [
             {
                 "label": "文稿大模型 (LLM)",
                 "ready": llm_cfg["ready"],
+                "section": "llm",
                 "hint": (
                     f"当前协议：{llm_cfg['provider']} · 模型：{llm_cfg['model']} · 接口：{llm_cfg['base_url']}。"
                     "支持 OpenAI 兼容网关 / Claude / Gemini / Ollama 本地。"
@@ -2109,6 +2112,7 @@ def create_app(
                 if tts_cfg["provider"] == "mlx"
                 else bool(tts_cfg["ready"]),
                 "optional": True,
+                "section": "tts",
                 "hint": (
                     f"用于 YouTube 英文横屏版（模型：{en_repo}，支持 Ryan/Aiden/Serena/Vivian）。"
                     if tts_cfg["provider"] == "mlx"
@@ -2119,43 +2123,50 @@ def create_app(
                 "label": "来源截图",
                 "ready": capture_ready,
                 "degraded": capture_degraded,
+                "section": "advanced",
                 "hint": capture_hint,
             },
             {
                 "label": "视频合成与校验",
                 "ready": media,
+                "section": "advanced",
                 "hint": "需要可用的 FFmpeg 和 ffprobe（支持自定义 OVD_FFMPEG_BIN 与 Apple Silicon VideoToolbox）。",
             },
             {
                 "label": "字幕精确对齐",
                 "ready": weights(align_repo),
                 "optional": True,
+                "section": "tts",
                 "hint": f"可选（{align_repo}）。缺少模型时仍可按文本比例生成字幕。",
             },
             {
                 "label": "B 站自动投稿 (biliup)",
                 "ready": bili_ready,
                 "optional": True,
-                "hint": "可在「总览与账户」一键安装 biliup 并扫码登录，或运行 ./studio bilibili install / login。",
+                "section": "accounts",
+                "hint": "可在「发布账号」一键安装 biliup 并扫码登录，或运行 ./studio bilibili install / login。",
             },
             {
                 "label": "YouTube 自动上传 (OAuth)",
                 "ready": bool(yt_st.get("connected")),
                 "degraded": bool(yt_st.get("configured") and not yt_st.get("connected")),
                 "optional": True,
-                "hint": "配置好 Google OAuth 并授权连接后，可一键私密上传英文版成片；请在「账号定时与系统」配置。",
+                "section": "accounts",
+                "hint": "配置好 Google OAuth 并授权连接后，可一键私密上传英文版成片；请在「发布账号」配置。",
             },
             {
                 "label": "火山豆包语音 (Seed-TTS)",
                 "ready": bool(tts_cfg["volc_key_configured"]),
                 "optional": True,
-                "hint": "跨工坊可用的云端语音引擎（科普动画默认、资讯工坊可选）。可在「写稿模型与语音」配置 API Key 与音色。",
+                "section": "tts",
+                "hint": "跨工坊可用的云端语音引擎（科普动画默认、资讯工坊可选）。可在「语音合成与音色」配置 API Key 与音色。",
             },
             {
                 "label": "科普动画渲染 (Remotion)",
                 "ready": bool(shutil.which("node"))
                 and (ROOT / "explainer_studio" / "node_modules" / ".bin" / "remotion").is_file(),
                 "optional": True,
+                "section": "overview",
                 "hint": "用于科普动画工坊 1080p 分镜增量渲染；需安装 Node.js 并在 explainer_studio/ 目录执行 npm install。",
             },
         ]

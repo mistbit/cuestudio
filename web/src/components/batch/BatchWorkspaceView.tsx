@@ -1037,7 +1037,7 @@ export function BatchWorkspaceView() {
         }
         onGoSettings={() => {
           setPreflightOpen(false);
-          void navigateToView("environment", { envTab: "system" });
+          void navigateToView("environment", { envTab: "accounts" });
         }}
       />
     </div>

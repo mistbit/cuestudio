@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { normalizeEnvTab } from "../components/environment/types";
 import { ApiError, batchApi, explainerApi, newsApi, rootApi } from "../lib/api";
 import { dateLabel } from "../lib/format";
 import {
@@ -101,18 +102,29 @@ const SERIES_FALLBACK: ExplainerSeries = {
   active_jobs_count: 0,
 };
 
-function parseHash(hash: string): { view: ViewId; taskId: string | null } {
+function parseHash(hash: string): {
+  view: ViewId;
+  taskId: string | null;
+  envTab: EnvTabId | null;
+} {
   const clean = (hash || "").replace(/^#\/?/, "");
   if (clean.startsWith("tasks")) {
     const m = clean.match(/^tasks\/([0-9a-f]{32})$/);
-    return { view: "tasks", taskId: m ? m[1] : null };
+    return { view: "tasks", taskId: m ? m[1] : null, envTab: null };
   }
-  if (clean.startsWith("batch")) return { view: "batch", taskId: null };
-  if (clean.startsWith("explainer")) return { view: "explainer", taskId: null };
-  if (clean.startsWith("edit")) return { view: "edit", taskId: null };
-  if (clean.startsWith("program")) return { view: "program", taskId: null };
-  if (clean.startsWith("environment")) return { view: "environment", taskId: null };
-  return { view: "film", taskId: null };
+  if (clean.startsWith("batch")) return { view: "batch", taskId: null, envTab: null };
+  if (clean.startsWith("explainer")) return { view: "explainer", taskId: null, envTab: null };
+  if (clean.startsWith("edit")) return { view: "edit", taskId: null, envTab: null };
+  if (clean.startsWith("program")) return { view: "program", taskId: null, envTab: null };
+  if (clean.startsWith("environment")) {
+    const m = clean.match(/^environment\/([a-z_-]+)$/i);
+    return {
+      view: "environment",
+      taskId: null,
+      envTab: m ? normalizeEnvTab(m[1]) : "overview",
+    };
+  }
+  return { view: "film", taskId: null, envTab: null };
 }
 
 function isNewsView(v: ViewId): v is NewsViewId {
@@ -352,6 +364,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       urlChannel,
       view: normalizedView,
       taskId: parsed.taskId,
+      envTab: parsed.envTab || "overview",
       ws,
       lastNews,
       initialNewsSubtab,
@@ -383,7 +396,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   }, []);
   const [tasksScope, setTasksScope] = useState<TasksScope>("all");
   const [selectedExplainerJobId, setSelectedExplainerJobId] = useState<string | null>(null);
-  const [envTab, setEnvTab] = useState<EnvTabId>("overview");
+  const [envTab, setEnvTab] = useState<EnvTabId>(initialUrl.envTab);
   const [newsChannelModalOpen, setNewsChannelModalOpen] = useState(false);
   const [editingNewsChannel, setEditingNewsChannel] = useState<ChannelInfo | null>(null);
 
@@ -608,13 +621,15 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     const nextHash =
       view === "tasks"
         ? "#tasks" + (selectedTaskId ? "/" + selectedTaskId : "")
-        : view === "film"
-          ? newsSubtab === "program"
-            ? "#program"
-            : newsSubtab === "publish"
-              ? "#film"
-              : ""
-          : "#" + view;
+        : view === "environment"
+          ? "#environment" + (envTab && envTab !== "overview" ? "/" + envTab : "")
+          : view === "film"
+            ? newsSubtab === "program"
+              ? "#program"
+              : newsSubtab === "publish"
+                ? "#film"
+                : ""
+            : "#" + view;
     url.hash = nextHash;
     const targetUrl = url.pathname + url.search + url.hash;
     if (window.location.pathname + window.location.search + window.location.hash !== targetUrl) {
@@ -647,6 +662,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     view,
     workspace,
     newsSubtab,
+    envTab,
     activeChannel.id,
     activeChannel.label,
     currentChannel,
@@ -2149,8 +2165,14 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       if (suppressHashRef.current) return;
       const parsed = parseHash(window.location.hash);
       if (parsed.taskId) setSelectedTaskId(parsed.taskId);
+      if (parsed.view === "environment" && parsed.envTab) {
+        setEnvTab(parsed.envTab);
+      }
       if (parsed.view !== view) {
-        void navigateToView(parsed.view, { taskId: parsed.taskId });
+        void navigateToView(parsed.view, {
+          taskId: parsed.taskId,
+          envTab: parsed.envTab || undefined,
+        });
       }
     };
     window.addEventListener("hashchange", onHashChange);

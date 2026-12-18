@@ -20,6 +20,7 @@ export function NewsChannelModal() {
     newsChannelModalOpen,
     editingNewsChannel,
     closeNewsChannelModal,
+    view,
     channels,
     setChannels,
     currentChannel,
@@ -103,11 +104,13 @@ export function NewsChannelModal() {
 
       setChannels(res.channels || channels);
       closeNewsChannelModal();
-      await switchChannel(res.channel.id);
+      if (view !== "environment") {
+        await switchChannel(res.channel.id);
+      }
       notice(
         isEdit
           ? `已更新频道「${cleanLabel}」`
-          : `已创建频道「${cleanLabel}」，可前往信源配置添加 RSS / API 订阅`,
+          : `已创建频道「${cleanLabel}」，可直接配置 RSS / API 订阅`,
       );
     } catch (err) {
       notice(err instanceof Error ? err.message : "保存频道失败");
@@ -135,7 +138,7 @@ export function NewsChannelModal() {
       );
       setChannels(res.channels || channels);
       closeNewsChannelModal();
-      if (currentChannel === targetId) {
+      if (currentChannel === targetId && view !== "environment") {
         await switchChannel("ai");
       }
       notice(`已删除频道「${editingNewsChannel.label}」`);
