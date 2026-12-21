@@ -182,6 +182,7 @@ export function EnvironmentView() {
   const [sourcesDirty, setSourcesDirty] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [accountsRefreshSignal, setAccountsRefreshSignal] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
 
   const sourcesSaveRef = useRef<(() => Promise<boolean>) | null>(null);
@@ -311,6 +312,9 @@ export function EnvironmentView() {
         }
 
         await refreshEnvCards();
+        if (!subsetKeys || subsetKeys === SECTION_RUNTIME_KEYS.accounts) {
+          setAccountsRefreshSignal((n) => n + 1);
+        }
         notice(
           updated.restart_required
             ? "配置已保存（目录或 Web 监听改动需重启 ./studio-ui.sh restart 生效）"
@@ -769,6 +773,7 @@ export function EnvironmentView() {
                     setDraft={setDraft}
                     dirtyKeys={sectionDirtyMap.accounts || []}
                     saving={saving}
+                    refreshSignal={accountsRefreshSignal}
                     onSave={() =>
                       saveRuntimeKeys(SECTION_RUNTIME_KEYS.accounts, "YouTube OAuth 配置已保存")
                     }

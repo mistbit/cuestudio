@@ -28,6 +28,8 @@ class YouTubePublishTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         temp = Path(self.temp.name)
+        self.env_file = temp / ".env"
+        self.env_file.write_text("", encoding="utf-8")
         self.root = temp / "output"
         self.folder = self.root / "2026-12-08" / "012345abcdef"
         self.eid = "2026-12-08_012345abcdef"
@@ -44,6 +46,7 @@ class YouTubePublishTests(unittest.TestCase):
                 },
             )
         )
+        self.enterContext(patch("pipeline_tasks._sync_env_file", return_value=set()))
         brief = Brief.model_validate(
             {
                 "date": "2026-12-08",
@@ -118,7 +121,9 @@ class YouTubePublishTests(unittest.TestCase):
 
     def app_client(self):
         return TestClient(
-            create_app(self.root), base_url="http://127.0.0.1:8740", headers=HEADERS
+            create_app(self.root, env_file=self.env_file),
+            base_url="http://127.0.0.1:8740",
+            headers=HEADERS,
         )
 
     def transport(self, handler):
@@ -159,22 +164,41 @@ class YouTubePublishTests(unittest.TestCase):
             connect.assert_not_called()
 
             def google(request):
-                self.assertEqual(str(request.url), youtube.TOKEN_URL)
-                form = parse_qs(request.content.decode())
-                verifier = form["code_verifier"][0]
-                challenge = (
-                    base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
-                    .rstrip(b"=")
-                    .decode()
-                )
-                self.assertEqual(query["code_challenge"], [challenge])
-                self.assertEqual(form["client_secret"], ["fake-client-secret"])
+                if str(request.url) == youtube.TOKEN_URL:
+                    form = parse_qs(request.content.decode())
+                    verifier = form["code_verifier"][0]
+                    challenge = (
+                        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+                        .rstrip(b"=")
+                        .decode()
+                    )
+                    self.assertEqual(query["code_challenge"], [challenge])
+                    self.assertEqual(form["client_secret"], ["fake-client-secret"])
+                    return httpx.Response(
+                        200,
+                        json={
+                            "access_token": "fake-access",
+                            "refresh_token": "fake-refresh",
+                            "scope": youtube.SCOPE,
+                        },
+                    )
+                self.assertEqual(str(request.url).split("?", 1)[0], youtube.CHANNELS_URL)
+                self.assertEqual(request.headers["authorization"], "Bearer fake-access")
                 return httpx.Response(
                     200,
                     json={
-                        "access_token": "fake-access",
-                        "refresh_token": "fake-refresh",
-                        "scope": youtube.SCOPE,
+                        "items": [
+                            {
+                                "id": "UC1234567890",
+                                "snippet": {
+                                    "title": "CueStudio EN",
+                                    "customUrl": "@cuestudio",
+                                    "thumbnails": {
+                                        "default": {"url": "https://yt3.example/avatar.jpg"}
+                                    },
+                                },
+                            }
+                        ]
                     },
                 )
 
@@ -198,9 +222,20 @@ class YouTubePublishTests(unittest.TestCase):
             connect.assert_called_once()
         path = Path(os.environ["STUDIO_CACHE_DIR"]) / "youtube" / "oauth.json"
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        pending_path = Path(os.environ["STUDIO_CACHE_DIR"]) / "youtube" / "oauth_pending.json"
+        self.assertFalse(pending_path.exists())
         self.assertEqual(
             client.get("/api/youtube/status").json(),
-            {"configured": True, "connected": True},
+            {
+                "configured": True,
+                "connected": True,
+                "channel": {
+                    "id": "UC1234567890",
+                    "title": "CueStudio EN",
+                    "handle": "@cuestudio",
+                    "thumbnail_url": "https://yt3.example/avatar.jpg",
+                },
+            },
         )
         self.assertFalse(
             client.post("/api/youtube/oauth/disconnect").json()["connected"]
@@ -271,6 +306,8 @@ class YouTubePublishTests(unittest.TestCase):
         self.assertEqual({s["state"] for s in task["steps"].values()}, {"done"})
         receipt = task["result"]
         self.assertEqual(receipt["visibility"], "private")
+        self.assertEqual(receipt["privacy_status"], "private")
+        self.assertEqual(receipt["studio_url"], receipt["url"])
         self.assertIn("封面未上传", receipt["thumbnail_warning"])
         self.assertEqual(
             client.get(f"/api/edition/{self.eid}").json()["deliveries"]["youtube"][
@@ -400,3 +437,118 @@ class YouTubePublishTests(unittest.TestCase):
             self.assertRaisesRegex(youtube.YouTubePublishError, "续传地址"),
         ):
             youtube.publish(self.folder, self.version, self.payload)
+
+    def test_pending_oauth_survives_app_restart_and_maps_error_codes(self):
+        first_client = self.app_client()
+        start = first_client.post("/api/youtube/oauth/start")
+        self.assertEqual(start.status_code, 200, start.text)
+        state = parse_qs(urlsplit(start.json()["url"]).query)["state"][0]
+        cookie_val = first_client.cookies.get("studio_youtube_oauth")
+        self.assertEqual(cookie_val, state)
+        pending_path = Path(os.environ["STUDIO_CACHE_DIR"]) / "youtube" / "oauth_pending.json"
+        self.assertEqual(pending_path.stat().st_mode & 0o777, 0o600)
+
+        # Simulate a fresh app instance handling the callback
+        restarted_client = self.app_client()
+        restarted_client.cookies.set(
+            "studio_youtube_oauth", cookie_val, domain="127.0.0.1", path=youtube.CALLBACK_PATH
+        )
+
+        def google_invalid_client(request):
+            return httpx.Response(401, json={"error": "invalid_client"})
+
+        with self.transport(google_invalid_client):
+            cb = restarted_client.get(
+                youtube.CALLBACK_PATH,
+                params={"state": state, "code": "bad-code"},
+                follow_redirects=False,
+            )
+        self.assertEqual(
+            cb.headers["location"], "/api/youtube/oauth/result?status=invalid_client"
+        )
+        page = restarted_client.get(cb.headers["location"])
+        self.assertIn("Client ID", page.text)
+        self.assertIn("Client Secret", page.text)
+
+    def test_runtime_settings_validates_redirect_uri_and_dynamic_default(self):
+        with patch.dict(os.environ, {"STUDIO_UI_PORT": "9123"}):
+            client = self.app_client()
+            bad = client.put(
+                "/api/settings/runtime",
+                json={"youtube_redirect_uri": "http://127.0.0.1:8740"},
+            )
+            self.assertEqual(bad.status_code, 422, bad.text)
+            self.assertIn(youtube.CALLBACK_PATH, bad.text)
+            self.assertEqual(
+                youtube.default_redirect_uri(),
+                f"http://127.0.0.1:9123{youtube.CALLBACK_PATH}",
+            )
+
+    def test_refresh_channel_info_and_invalid_grant_message(self):
+        self.credentials()
+        client = self.app_client()
+
+        def google_channel(request):
+            if str(request.url) == youtube.TOKEN_URL:
+                return httpx.Response(200, json={"access_token": "fresh-access"})
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "id": "UC999",
+                            "snippet": {"title": "My Channel", "customUrl": "@mych"},
+                        }
+                    ]
+                },
+            )
+
+        with self.transport(google_channel):
+            res = client.post("/api/youtube/oauth/refresh")
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["channel"]["title"], "My Channel")
+        self.assertEqual(client.get("/api/youtube/status").json()["channel"]["id"], "UC999")
+
+        def google_expired(request):
+            return httpx.Response(400, json={"error": "invalid_grant"})
+
+        with self.transport(google_expired):
+            expired = client.post("/api/youtube/oauth/refresh")
+        self.assertEqual(expired.status_code, 422, expired.text)
+        self.assertIn("过期", expired.text)
+
+    def test_oversized_thumbnail_is_compressed_before_upload(self):
+        from PIL import Image
+
+        # Create a high-entropy 1920x1080 image saved at quality=100 (> 2MB)
+        noise = os.urandom(1920 * 1080 * 3)
+        img = Image.frombytes("RGB", (1920, 1080), noise)
+        cover_path = self.place / "cover.jpg"
+        img.save(cover_path, format="JPEG", quality=100, subsampling=0)
+        original_size = cover_path.stat().st_size
+        self.assertGreater(original_size, youtube.MAX_THUMBNAIL_BYTES)
+
+        compressed = youtube._prepare_thumbnail_bytes(cover_path)
+        self.assertLessEqual(len(compressed), youtube.MAX_THUMBNAIL_BYTES)
+        self.assertGreater(len(compressed), 0)
+        # Ensure original rendered file on disk was left untouched
+        self.assertEqual(cover_path.stat().st_size, original_size)
+
+        self.credentials()
+        uploaded = []
+
+        def google(request):
+            if str(request.url) == youtube.TOKEN_URL:
+                return httpx.Response(200, json={"access_token": "fake-access"})
+            if request.url.params.get("uploadType") == "resumable":
+                return httpx.Response(200, headers={"Location": SESSION})
+            if request.method == "PUT":
+                return httpx.Response(201, json={"id": VIDEO_ID})
+            uploaded.append(len(request.content))
+            return httpx.Response(200)
+
+        with self.transport(google):
+            receipt = youtube.publish(self.folder, self.version, self.payload)
+        self.assertEqual(receipt["thumbnail_warning"], "")
+        self.assertEqual(len(uploaded), 1)
+        self.assertLessEqual(uploaded[0], youtube.MAX_THUMBNAIL_BYTES)

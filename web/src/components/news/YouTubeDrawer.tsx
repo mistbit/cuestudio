@@ -25,8 +25,13 @@ export function YouTubeDrawer() {
 
   const film = edition?.deliveries?.youtube?.film || null;
 
-  const refreshAuth = useCallback(async () => {
-    const st = await newsApi<YouTubeStatus>("youtube/status", currentChannel);
+  const refreshAuth = useCallback(async (remote = false) => {
+    let st = await newsApi<YouTubeStatus>("youtube/status", currentChannel);
+    if (remote && st.connected) {
+      st = await newsApi<YouTubeStatus>("youtube/oauth/refresh", currentChannel, {
+        method: "POST",
+      });
+    }
     setAuth(st);
     return st;
   }, [currentChannel]);
@@ -149,7 +154,7 @@ export function YouTubeDrawer() {
         <Button
           size="sm"
           variant="secondary"
-          onClick={() => refreshAuth().catch((e) => setError(e.message))}
+          onClick={() => refreshAuth(true).catch((e) => setError(e.message))}
         >
           <RefreshCw className="h-3.5 w-3.5" />
           刷新状态
@@ -182,14 +187,35 @@ export function YouTubeDrawer() {
 
         <Subcard className="space-y-3 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="text-[13px] font-bold text-[var(--ink)]">Google 账号授权</div>
-              <p className="text-[12px] text-[var(--muted)]">
-                {auth?.message ||
-                  (connected
-                    ? "已完成 YouTube Data API v3 授权，可直接提交上传。"
-                    : "点击授权后将在新标签页打开 Google 登录授权。")}
-              </p>
+            <div className="flex min-w-0 items-center gap-2.5">
+              {connected && auth?.channel?.thumbnail_url && (
+                <img
+                  src={auth.channel.thumbnail_url}
+                  alt=""
+                  className="h-8 w-8 shrink-0 rounded-full border border-[var(--edge)] object-cover"
+                  referrerPolicy="no-referrer"
+                />
+              )}
+              <div className="min-w-0">
+                <div className="text-[13px] font-bold text-[var(--ink)]">
+                  {connected && auth?.channel?.title
+                    ? auth.channel.title
+                    : "Google 账号授权"}
+                  {connected && auth?.channel?.handle && (
+                    <span className="ml-1.5 font-mono text-[11px] font-normal text-[var(--muted)]">
+                      {auth.channel.handle}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[12px] text-[var(--muted)]">
+                  {auth?.message ||
+                    (connected
+                      ? auth?.channel?.id
+                        ? `频道 ID：${auth.channel.id} · 可直接提交私享上传。`
+                        : "已完成 YouTube Data API v3 授权，可直接提交上传。"
+                      : "点击授权后将在新标签页打开 Google 登录授权。")}
+                </p>
+              </div>
             </div>
             <div className="flex items-center gap-2">
               {!connected ? (

@@ -29,6 +29,7 @@ export function EnvAccountsSection({
   setDraft,
   dirtyKeys,
   saving,
+  refreshSignal = 0,
   onSave,
   onReset,
 }: {
@@ -37,6 +38,7 @@ export function EnvAccountsSection({
   setDraft: React.Dispatch<React.SetStateAction<RuntimeDraft | null>>;
   dirtyKeys: RuntimeKey[];
   saving: boolean;
+  refreshSignal?: number;
   onSave: () => Promise<boolean>;
   onReset: () => void;
 }) {
@@ -44,6 +46,7 @@ export function EnvAccountsSection({
 
   const [bili, setBili] = useState<BilibiliStatus | null>(null);
   const [ytStatus, setYtStatus] = useState<YouTubeStatus | null>(null);
+  const [ytAuthOpened, setYtAuthOpened] = useState(false);
   const [biliBusy, setBiliBusy] = useState(false);
   const [ytBusy, setYtBusy] = useState(false);
 
@@ -70,8 +73,28 @@ export function EnvAccountsSection({
 
   useEffect(() => {
     void loadAccounts();
+  }, [loadAccounts, refreshSignal]);
+
+  useEffect(() => {
     return () => stopQr();
-  }, [loadAccounts, stopQr]);
+  }, [stopQr]);
+
+  useEffect(() => {
+    if (!ytAuthOpened) return;
+    const onFocus = () => {
+      void rootApi<YouTubeStatus>("youtube/status")
+        .then((st) => {
+          setYtStatus(st);
+          if (st.connected) {
+            setYtAuthOpened(false);
+            void refreshEnvCards();
+          }
+        })
+        .catch(() => {});
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshEnvCards, ytAuthOpened]);
 
   const update = <K extends keyof RuntimeDraft>(key: K, value: RuntimeDraft[K]) => {
     setDraft((prev) => (prev ? { ...prev, [key]: value } : prev));
@@ -210,8 +233,9 @@ export function EnvAccountsSection({
       const res = await newsApi<{ url: string }>("youtube/oauth/start", currentChannel, {
         method: "POST",
       });
+      setYtAuthOpened(true);
       window.open(res.url, "_blank", "noopener,noreferrer");
-      notice("已打开 Google OAuth 授权页，授权完成后点击「刷新状态」核验");
+      notice("已打开 Google OAuth 授权页，授权完成后回到此页自动检测或点击「刷新状态」");
     } catch (err) {
       notice(err instanceof Error ? err.message : "启动 Google OAuth 失败");
     } finally {
@@ -222,10 +246,31 @@ export function EnvAccountsSection({
   const handleRefreshYoutube = async () => {
     setYtBusy(true);
     try {
-      const st = await rootApi<YouTubeStatus>("youtube/status");
+      let st = await rootApi<YouTubeStatus>("youtube/status");
+      if (st.connected) {
+        try {
+          st = await rootApi<YouTubeStatus>("youtube/oauth/refresh", {
+            method: "POST",
+          });
+        } catch (err) {
+          setYtStatus({
+            ...st,
+            message: err instanceof Error ? err.message : "校验 YouTube 授权状态失败",
+          });
+          await refreshEnvCards();
+          notice(err instanceof Error ? err.message : "校验 YouTube 授权状态失败");
+          return;
+        }
+      }
       setYtStatus(st);
+      if (st.connected) setYtAuthOpened(false);
       await refreshEnvCards();
-      notice(st.connected ? "YouTube 账号已连接" : st.message || "尚未完成 YouTube 授权");
+      const chLabel = st.channel?.title || st.channel?.handle;
+      notice(
+        st.connected
+          ? st.message || (chLabel ? `YouTube 已连接：${chLabel}` : "YouTube 账号已连接")
+          : st.message || "尚未完成 YouTube 授权",
+      );
     } finally {
       setYtBusy(false);
     }
@@ -382,7 +427,9 @@ export function EnvAccountsSection({
           >
             {ytStatus
               ? ytStatus.connected
-                ? "已授权连接"
+                ? ytStatus.channel?.title
+                  ? `已连接 · ${ytStatus.channel.title}`
+                  : "已授权连接"
                 : ytStatus.configured
                   ? "待授权登录"
                   : "未配置 OAuth"
@@ -445,6 +492,43 @@ export function EnvAccountsSection({
               />
             </Field>
           </div>
+
+          {ytStatus?.connected && (
+            <Subcard className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[12px]">
+              <div className="flex min-w-0 items-center gap-2.5">
+                {ytStatus.channel?.thumbnail_url && (
+                  <img
+                    src={ytStatus.channel.thumbnail_url}
+                    alt=""
+                    className="h-7 w-7 shrink-0 rounded-full border border-[var(--edge)] object-cover"
+                    referrerPolicy="no-referrer"
+                  />
+                )}
+                <div className="min-w-0">
+                  <div className="truncate font-semibold text-[var(--ink)]">
+                    {ytStatus.channel?.title || "已连接 Google 账号"}
+                    {ytStatus.channel?.handle && (
+                      <span className="ml-1.5 font-mono text-[11px] font-normal text-[var(--muted)]">
+                        {ytStatus.channel.handle}
+                      </span>
+                    )}
+                  </div>
+                  <div className="truncate text-[11.5px] text-[var(--muted)]">
+                    {ytStatus.message ||
+                      (ytStatus.channel?.id
+                        ? `频道 ID：${ytStatus.channel.id}`
+                        : "未读取频道名称，可点「刷新状态」或重新授权以显示频道信息。")}
+                  </div>
+                </div>
+              </div>
+            </Subcard>
+          )}
+
+          {!ytStatus?.connected && ytStatus?.message && ytStatus.configured && (
+            <div className="rounded-[10px] border border-[var(--amber)]/30 bg-[var(--amber-soft)] px-3 py-2 text-[12px] text-[var(--ink-2)]">
+              {ytStatus.message}
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-2 border-t border-[var(--edge)] pt-3">
             <Button

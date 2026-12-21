@@ -715,10 +715,21 @@ class RuntimeSettingsUpdate(BaseModel):
     def _validate_base_url(cls, value):
         return _clean_optional_url(value, label="LLM 网关地址", allow_empty=False)
 
-    @field_validator("hf_endpoint", "tts_base_url", "volc_tts_endpoint", "youtube_redirect_uri", mode="before")
+    @field_validator("hf_endpoint", "tts_base_url", "volc_tts_endpoint", mode="before")
     @classmethod
     def _validate_hf_or_tts_endpoint(cls, value):
         return _clean_optional_url(value, label="服务或镜像地址", allow_empty=True)
+
+    @field_validator("youtube_redirect_uri", mode="before")
+    @classmethod
+    def _validate_youtube_redirect_uri(cls, value):
+        cleaned = _clean_optional_url(value, label="YouTube OAuth 回调地址", allow_empty=True)
+        if not cleaned:
+            return cleaned
+        try:
+            return youtube_publish.validate_redirect_uri(cleaned)
+        except youtube_publish.YouTubePublishError as exc:
+            raise ValueError(str(exc)) from exc
 
     @field_validator("http_proxy", "https_proxy", mode="before")
     @classmethod
@@ -1849,13 +1860,21 @@ def create_app(
         }
 
     youtube_oauth_lock = threading.Lock()
-    youtube_auth: dict = {}
     youtube_cookie = "studio_youtube_oauth"
     oauth_headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
     @app.get("/api/youtube/status")
     def get_youtube_status():
+        _reload_env_if_changed()
         return youtube_publish.status()
+
+    @app.post("/api/youtube/oauth/refresh")
+    def refresh_youtube_channel():
+        _reload_env_if_changed()
+        try:
+            return youtube_publish.refresh_channel_info()
+        except youtube_publish.YouTubePublishError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.get("/api/youtube/preview/{eid}")
     def get_youtube_preview(eid: str, version: str, channel: str = DEFAULT_CHANNEL):
@@ -1867,6 +1886,7 @@ def create_app(
 
     @app.post("/api/youtube/oauth/start")
     def start_youtube_oauth(request: Request):
+        _reload_env_if_changed()
         try:
             config = youtube_publish.oauth_config()
         except youtube_publish.YouTubePublishError as exc:
@@ -1876,10 +1896,10 @@ def create_app(
             raise HTTPException(409, f"请先用 {redirect.scheme}://{redirect.netloc} 打开工作台，再连接 Google 账号。")
         state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
         with youtube_oauth_lock:
-            youtube_auth.update(state=state, verifier=verifier, config=config, expires=monotonic() + 600)
+            youtube_publish.save_pending_oauth(state, verifier, config)
         response = JSONResponse({"url": youtube_publish.authorization_url(config, state, verifier)}, headers=oauth_headers)
         response.set_cookie(
-            youtube_cookie, state, max_age=600, path=youtube_publish.CALLBACK_PATH,
+            youtube_cookie, state, max_age=youtube_publish.PENDING_TTL_SECONDS, path=youtube_publish.CALLBACK_PATH,
             httponly=True, secure=redirect.scheme == "https", samesite="lax",
         )
         return response
@@ -1888,24 +1908,42 @@ def create_app(
     def youtube_callback(request: Request, state: str = "", code: str = "", error: str = ""):
         # Uvicorn logs the request scope; never include the authorization code in it.
         request.scope["query_string"] = b""
+        _reload_env_if_changed()
         outcome, matched, secure = "expired", False, False
+        allowed_error_codes = {
+            "invalid_client",
+            "invalid_grant",
+            "redirect_uri_mismatch",
+            "network",
+            "missing_scope",
+            "failed",
+        }
         with youtube_oauth_lock:
-            candidate = youtube_auth.get("state", "")
-            cookie = request.cookies.get(youtube_cookie, "")
-            if state and state == candidate == cookie:
+            pending = youtube_publish.consume_pending_oauth(
+                state, request.cookies.get(youtube_cookie, "")
+            )
+            if pending is not None:
                 matched = True
-                config = youtube_auth["config"]
-                redirect = urlsplit(config.redirect_uri)
+                redirect = urlsplit(pending["redirect_uri"])
                 secure = redirect.scheme == "https"
-                verifier, expires = youtube_auth["verifier"], youtube_auth["expires"]
-                youtube_auth.clear()
-                if monotonic() <= expires and request.url.netloc == redirect.netloc:
+                if request.url.netloc == redirect.netloc:
                     if error or not code:
                         outcome = "denied"
                     else:
                         try:
-                            youtube_publish.connect(config, code, verifier)
-                            outcome = "connected"
+                            env_config = youtube_publish.oauth_config()
+                            if env_config.client_id != pending["client_id"]:
+                                outcome = "expired"
+                            else:
+                                config = youtube_publish.OAuthConfig(
+                                    env_config.client_id,
+                                    env_config.client_secret,
+                                    pending["redirect_uri"],
+                                )
+                                youtube_publish.connect(config, code, pending["verifier"])
+                                outcome = "connected"
+                        except youtube_publish.OAuthError as exc:
+                            outcome = exc.code if exc.code in allowed_error_codes else "failed"
                         except (youtube_publish.YouTubePublishError, OSError):
                             outcome = "failed"
         response = RedirectResponse(f"/api/youtube/oauth/result?status={outcome}", status_code=303, headers=oauth_headers)
@@ -1916,9 +1954,14 @@ def create_app(
     @app.get("/api/youtube/oauth/result", response_class=HTMLResponse)
     def youtube_oauth_result(status: str):
         messages = {
-            "connected": "YouTube 已连接。关闭此标签页，回到上传面板。",
+            "connected": "YouTube 已连接。关闭此标签页，回到工作台点击「刷新状态」即可。",
             "denied": "未授权 YouTube 上传。回到工作台后可以重新连接。",
-            "failed": "连接失败。请检查 Google OAuth 客户端配置和测试用户权限，再回到工作台重试。",
+            "invalid_client": "Google 拒绝了 OAuth 客户端，请核对工作台中的 Client ID 和 Client Secret。",
+            "invalid_grant": "授权码已过期或无效，请回到工作台重新发起授权。",
+            "redirect_uri_mismatch": "OAuth 回调地址与 Google Cloud 中配置的重定向 URI 不一致，请核对协议、主机、端口和路径。",
+            "network": "无法连接 Google 授权服务，请检查本机网络或代理配置后重试。",
+            "missing_scope": "Google 未授予 YouTube 上传权限，请在授权页勾选允许上传视频后重试。",
+            "failed": "连接失败。请检查 Google OAuth 客户端配置、测试用户权限和网络代理，再回到工作台重试。",
         }
         message = messages.get(status, "授权请求已过期或与浏览器不匹配。请返回工作台重新连接。")
         return HTMLResponse(
@@ -1930,7 +1973,6 @@ def create_app(
     @app.post("/api/youtube/oauth/disconnect")
     def disconnect_youtube():
         with youtube_oauth_lock:
-            youtube_auth.clear()
             youtube_publish.disconnect()
         return youtube_publish.status()
 
@@ -2325,7 +2367,7 @@ def create_app(
             "youtube_client_id": os.getenv("STUDIO_YOUTUBE_CLIENT_ID", "").strip(),
             "youtube_client_secret_configured": bool(os.getenv("STUDIO_YOUTUBE_CLIENT_SECRET", "").strip()),
             "youtube_redirect_uri": os.getenv("STUDIO_YOUTUBE_REDIRECT_URI", "").strip(),
-            "youtube_redirect_uri_effective": youtube_publish.DEFAULT_REDIRECT,
+            "youtube_redirect_uri_effective": youtube_publish.default_redirect_uri(),
 
             # Render, Capture & Worker
             "video_encoder": encoder,

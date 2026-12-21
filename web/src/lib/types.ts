@@ -100,14 +100,24 @@ export interface BilibiliPublishReceipt {
   section_id?: number | null;
 }
 
+export interface YouTubeChannelInfo {
+  id?: string;
+  title?: string;
+  handle?: string;
+  thumbnail_url?: string;
+}
+
 export interface YouTubePublishReceipt {
   video_id?: string;
   url?: string;
   studio_url?: string;
   title?: string;
+  visibility?: string;
   privacy_status?: string;
   uploaded_at?: string;
   thumbnail_warning?: string;
+  channel_id?: string;
+  channel_title?: string;
 }
 
 export interface DeliveryInfo {
@@ -567,6 +577,7 @@ export interface YouTubeStatus {
   configured: boolean;
   connected: boolean;
   message?: string;
+  channel?: YouTubeChannelInfo | null;
 }
 
 export interface YouTubePreview {
