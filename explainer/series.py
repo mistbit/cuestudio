@@ -62,6 +62,17 @@ BUILTIN_SERIES: tuple[ExplainerSeries, ...] = (
         builtin=True,
     ),
     ExplainerSeries(
+        id="ai-blackbox-en",
+        title="AI Blackbox Notes",
+        kind="general",
+        editorial_preset="default",
+        accent="#0ea5e9",
+        description="English edition of AI Blackbox Notes for YouTube",
+        default_duration_sec=180,
+        default_speaker="en_female_dacey_uranus_bigtts",
+        builtin=True,
+    ),
+    ExplainerSeries(
         id="counterintuitive-lab",
         title="反直觉科普",
         kind="general",

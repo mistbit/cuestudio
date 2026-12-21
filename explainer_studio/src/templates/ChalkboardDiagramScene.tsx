@@ -10,6 +10,7 @@ import {
 } from "remotion";
 import { ImpactStamp } from "../components/MotionPrimitives";
 import { NOTEBOOK_THEME } from "../theme";
+import { useStudioLang } from "../language";
 import type { TimelineScene } from "../types";
 
 type ChalkIconKind =
@@ -232,6 +233,7 @@ export const ChalkboardDiagramScene: React.FC<{ scene: TimelineScene }> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const isEn = useStudioLang() === "en";
   const p = (scene.props || {}) as ChalkboardDiagramProps;
 
   const hasCustomPointsOrIcons = Boolean(
@@ -723,8 +725,8 @@ export const ChalkboardDiagramScene: React.FC<{ scene: TimelineScene }> = ({
       <div
         style={{
           position: "absolute",
-          left: 140,
-          right: 330,
+          left: 265,
+          right: 265,
           bottom: 132,
           display: "flex",
           alignItems: "center",
@@ -735,15 +737,16 @@ export const ChalkboardDiagramScene: React.FC<{ scene: TimelineScene }> = ({
       >
         <div
           style={{
-            padding: "12px 28px",
+            padding: "12px 26px",
             borderRadius: 14,
             border: "2px dashed rgba(247, 243, 231, 0.42)",
             background: "rgba(18, 36, 29, 0.72)",
             color: "#FFF4D1",
             fontFamily: chalkFont,
-            fontSize: 28,
+            fontSize: isEn ? 23 : 28,
             fontWeight: 700,
-            letterSpacing: "0.04em",
+            letterSpacing: isEn ? "0.02em" : "0.04em",
+            textAlign: "center",
           }}
         >
           ✦ {bottomNote}

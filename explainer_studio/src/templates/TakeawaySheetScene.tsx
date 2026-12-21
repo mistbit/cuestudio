@@ -3,6 +3,7 @@ import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { HighlighterSweep, NoteStamp } from "../components/HandDrawn";
 import { NoteCard, StatusPill } from "../components/NotebookPrimitives";
 import { NOTEBOOK_THEME } from "../theme";
+import { useStudioLang } from "../language";
 import type { TimelineScene } from "../types";
 
 export interface TakeawayCardItem {
@@ -49,11 +50,12 @@ export const TakeawaySheetScene: React.FC<{
 }> = ({ scene, seriesTitle }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const isEn = useStudioLang() === "en";
   const p = (scene.props || {}) as TakeawaySheetProps;
 
   const cards = Array.isArray(p.cards) && p.cards.length > 0 ? p.cards : DEFAULT_CARDS;
-  const headline = p.headline ?? scene.title ?? "带走这几条核心工程直觉";
-  const stampText = p.stampText ?? "FIELD NOTES · 小结";
+  const headline = p.headline ?? scene.title ?? (isEn ? "Key Engineering Takeaways" : "带走这几条核心工程直觉");
+  const stampText = p.stampText ?? (isEn ? "FIELD NOTES · SUMMARY" : "FIELD NOTES · 小结");
   const footerText = (p.footerNote ?? p.nextEpisode ?? "").trim();
 
   const cueValues = Object.values(scene.cues || {}).sort((a, b) => a - b);
@@ -203,7 +205,7 @@ export const TakeawaySheetScene: React.FC<{
             {footerText}
           </span>
           <StatusPill tone="green" style={{ flexShrink: 0 }}>
-            FIELD NOTES · {(seriesTitle || "").trim() || "AI 黑盒手记"}
+            FIELD NOTES · {(seriesTitle || "").trim() || (isEn ? "AI Blackbox Notes" : "AI 黑盒手记")}
           </StatusPill>
         </NoteCard>
       ) : null}

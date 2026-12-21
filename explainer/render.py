@@ -638,7 +638,7 @@ def build_scene_render_props(
         "cues_abs": cues_local,
         "lines": normalized_lines,
     }
-    return {
+    result = {
         "episode_id": timeline["episode_id"],
         "series_title": timeline["series_title"],
         "episode_number": timeline["episode_number"],
@@ -651,6 +651,9 @@ def build_scene_render_props(
         "total_chapters": len(timeline.get("chapters") or []) or len(scenes),
         "scene": scene_local,
     }
+    if timeline.get("language") == "en":
+        result["language"] = "en"
+    return result
 
 
 def scene_cache_hash(
@@ -789,6 +792,8 @@ def cover_cache_hash(
         "source_repo": timeline.get("source_repo"),
         "repo_hero_highlights": (repo_hero_props or {}).get("highlights"),
     }
+    if timeline.get("language") == "en":
+        payload["language"] = "en"
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
 

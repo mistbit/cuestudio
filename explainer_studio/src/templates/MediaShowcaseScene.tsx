@@ -12,6 +12,7 @@ import {
 import { HandCircle, HighlighterSweep, NoteStamp } from "../components/HandDrawn";
 import { NoteCard, StatusPill } from "../components/NotebookPrimitives";
 import { NOTEBOOK_THEME, cardShadow, tileShadow } from "../theme";
+import { useStudioLang } from "../language";
 import type { TimelineScene } from "../types";
 
 interface FocusRegion {
@@ -57,9 +58,10 @@ function clampNum(val: unknown, fallback: number, min: number, max: number): num
 export const MediaShowcaseScene: React.FC<{ scene: TimelineScene }> = ({ scene }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const isEn = useStudioLang() === "en";
   const p = (scene.props || {}) as MediaShowcaseProps;
 
-  const badge = p.badge || "LIVE CAPTURE · 真实界面";
+  const badge = p.badge || (isEn ? "LIVE CAPTURE" : "LIVE CAPTURE · 真实界面");
   const imageFile = (p.imageFile || "").trim();
   const videoFile = (p.videoFile || "").trim();
   const hasVideo = videoFile.length > 0;
@@ -67,14 +69,17 @@ export const MediaShowcaseScene: React.FC<{ scene: TimelineScene }> = ({ scene }
   const hasMedia = hasVideo || hasImage;
 
   const browserUrl = p.browserUrl || "https://github.com/owner/repo";
-  const caption = p.caption || "真实网页效果与关键细节总览";
+  const caption = p.caption || (isEn ? "Live interface capture and key highlights" : "真实网页效果与关键细节总览");
   const sourceLabel = (p.sourceLabel || "").trim();
   const layout: "split" | "full" = p.layout === "full" ? "full" : "split";
   const kenBurnsEnabled = p.kenBurns !== false && !hasVideo;
 
-  const calloutTitle = p.calloutTitle || "核心交互亮点";
+  const calloutTitle = p.calloutTitle || (isEn ? "Key Highlight" : "核心交互亮点");
   const calloutBody =
-    p.calloutBody || "结合真实网页画面与结构化拆解，让技术原理与工程效果一目了然。";
+    p.calloutBody ||
+    (isEn
+      ? "Pairing primary source captures with structured breakdown makes architecture decisions clear."
+      : "结合真实网页画面与结构化拆解，让技术原理与工程效果一目了然。");
   const fallbackBullets =
     Array.isArray(p.fallbackBullets) && p.fallbackBullets.length > 0
       ? p.fallbackBullets.slice(0, 4)
@@ -400,7 +405,7 @@ export const MediaShowcaseScene: React.FC<{ scene: TimelineScene }> = ({ scene }
                 marginBottom: 4,
               }}
             >
-              KEY TAKEAWAY · 画面重点
+              {isEn ? "KEY TAKEAWAY" : "KEY TAKEAWAY · 画面重点"}
             </div>
             <div
               style={{
@@ -464,7 +469,7 @@ export const MediaShowcaseScene: React.FC<{ scene: TimelineScene }> = ({ scene }
                 flexShrink: 0,
               }}
             >
-              来源：{sourceLabel}
+              {isEn ? `Source: ${sourceLabel}` : `来源：${sourceLabel}`}
             </span>
           )}
         </div>
@@ -508,7 +513,7 @@ export const MediaShowcaseScene: React.FC<{ scene: TimelineScene }> = ({ scene }
               whiteSpace: "nowrap",
             }}
           >
-            {scene.title || "真机画面与证据演示"}
+            {scene.title || (isEn ? "Evidence & Live Demo" : "真机画面与证据演示")}
           </span>
         </div>
         {sourceLabel ? <StatusPill tone="neutral">{sourceLabel}</StatusPill> : null}
@@ -551,7 +556,7 @@ export const MediaShowcaseScene: React.FC<{ scene: TimelineScene }> = ({ scene }
               }}
             >
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <StatusPill tone="amber">核心亮点</StatusPill>
+                <StatusPill tone="amber">{isEn ? "Highlight" : "核心亮点"}</StatusPill>
                 <NoteStamp text={hasVideo ? "MOTION" : "EVIDENCE"} startFrame={focusDetailF} />
               </div>
 
@@ -601,7 +606,7 @@ export const MediaShowcaseScene: React.FC<{ scene: TimelineScene }> = ({ scene }
                   letterSpacing: "0.06em",
                 }}
               >
-                OBSERVATION NOTES · 拆解要点
+                {isEn ? "OBSERVATION NOTES" : "OBSERVATION NOTES · 拆解要点"}
               </div>
               {fallbackBullets.slice(0, 3).map((point, idx) => (
                 <div

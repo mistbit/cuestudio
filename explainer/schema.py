@@ -689,6 +689,7 @@ class ExplainerScript(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     episode_id: str = Field(min_length=1)
+    language: Literal["zh", "en"] = "zh"
     series_title: str = Field(default="AI 黑盒手记", min_length=1)
     episode_number: str = Field(default="01", min_length=1)
     title: str = Field(min_length=1)

@@ -37,6 +37,19 @@ from explainer.bilibili import (
     publish_explainer_to_bilibili,
     save_bilibili_config,
 )
+from explainer.localize import (
+    DEFAULT_EN_SERIES_TITLE,
+    DEFAULT_EN_VOLC_SPEAKER,
+    translate_episode_to_english,
+)
+from explainer.youtube import (
+    YouTubePublishError,
+    build_explainer_youtube_payload,
+    load_explainer_youtube_history,
+    preflight_explainer_youtube_upload,
+    publish_explainer_to_youtube,
+    youtube_status,
+)
 from explainer.github_ingest import (
     extract_github_repo_from_text,
     fetch_github_dossier,
@@ -1871,6 +1884,126 @@ def build_explainer_router(
         return jobs.submit(
             clean,
             "bilibili_publish",
+            _work,
+            meta={
+                "episode_number": script.episode_number,
+                "series_title": script.series_title,
+                "title": script.title,
+                "script_ready": True,
+            },
+        )
+
+    @router.post("/api/explainer/episodes/{episode_id}/translate-en")
+    def start_translate_english(episode_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        clean, _, script = _load_or_404(episode_id)
+        req = body or {}
+        target_id = str(req.get("episode_id") or f"{clean}-en").strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,80}", target_id):
+            raise HTTPException(422, "目标剧集 ID 仅支持字母、数字、连字符和下划线。")
+        series_title = str(req.get("series_title") or DEFAULT_EN_SERIES_TITLE).strip()
+        speaker = str(req.get("speaker") or DEFAULT_EN_VOLC_SPEAKER).strip()
+        speech_rate = int(req.get("speech_rate") if req.get("speech_rate") is not None else 0)
+
+        def _work(log_fn: Any, set_progress: Any, update_meta: Any) -> dict[str, Any]:
+            set_progress(0.1, "正在启动英文版改编…")
+            en_script = translate_episode_to_english(
+                script,
+                episode_id=target_id,
+                series_title=series_title,
+                speaker=speaker,
+                speech_rate=speech_rate,
+                on_log=log_fn,
+            )
+            report = check_script(en_script)
+            if not report["ok"]:
+                raise ValueError("英文剧本预检未通过：" + "; ".join(report["errors"]))
+            dest = ep_dir / f"{target_id.replace('-', '_')}.json"
+            dest.write_text(
+                json.dumps(en_script.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            set_progress(1.0, "英文剧本生成完成")
+            update_meta({"episode_id": target_id, "title": en_script.title, "script_ready": True})
+            return {"episode_id": target_id, "path": str(dest), "title": en_script.title}
+
+        return jobs.submit(
+            target_id,
+            "translate_en",
+            _work,
+            meta={
+                "episode_number": script.episode_number,
+                "series_title": series_title,
+                "title": f"[EN] {script.title}",
+                "script_ready": False,
+            },
+        )
+
+    @router.get("/api/explainer/episodes/{episode_id}/youtube/preview")
+    def youtube_preview_explainer(episode_id: str) -> dict[str, Any]:
+        clean, _, script = _load_or_404(episode_id)
+        ep_out = out_dir / clean
+        status = youtube_status()
+        history = load_explainer_youtube_history(ep_out)
+        preview: dict[str, Any] | None = None
+        missing_reason = ""
+        try:
+            preview = build_explainer_youtube_payload(script, ep_out)
+        except YouTubePublishError as exc:
+            missing_reason = str(exc)
+        return {
+            "status": status,
+            "ready_to_publish": bool(
+                status.get("configured") and status.get("connected") and preview is not None
+            ),
+            "missing_reason": missing_reason,
+            "preview": preview,
+            "history": history,
+        }
+
+    @router.post("/api/explainer/episodes/{episode_id}/youtube/publish")
+    def start_youtube_publish_explainer(
+        episode_id: str, body: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        clean, script_path, script = _load_or_404(episode_id)
+        ep_out = out_dir / clean
+        req = body or {}
+        title = str(req["title"]).strip() if req.get("title") is not None else None
+        description = str(req["description"]) if req.get("description") is not None else None
+        privacy_status = str(req.get("privacy_status") or "private").strip().lower()
+        if privacy_status not in ("private", "unlisted", "public"):
+            raise HTTPException(422, "privacy_status 仅支持 private / unlisted / public")
+        raw_tags = req.get("tags")
+        tags = (
+            [str(t).strip() for t in raw_tags if str(t).strip()]
+            if isinstance(raw_tags, list)
+            else None
+        )
+        try:
+            preflight_explainer_youtube_upload(
+                script, ep_out, title=title, description=description, tags=tags
+            )
+        except YouTubePublishError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+        def _work(log_fn: Any, set_progress: Any, update_meta: Any) -> dict[str, Any]:
+            del update_meta
+            fresh_script = load_script(script_path)
+            res = publish_explainer_to_youtube(
+                fresh_script,
+                ep_out,
+                title=title,
+                description=description,
+                tags=tags,
+                privacy_status=privacy_status,
+                on_log=log_fn,
+                on_progress=set_progress,
+            )
+            res["assets"] = _collect_episode_assets(ep_out, clean)
+            return res
+
+        return jobs.submit(
+            clean,
+            "youtube_publish",
             _work,
             meta={
                 "episode_number": script.episode_number,

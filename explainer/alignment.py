@@ -303,11 +303,17 @@ def check_script(script: ExplainerScript) -> dict[str, Any]:
                 )
 
             spoken_text, source = resolve_spoken_text(
-                line.text, line.spoken, script.pronunciation_map
+                line.text, line.spoken, script.pronunciation_map, language=script.language
             )
             spoken_norm = normalized(spoken_text)
             line_char_len = len(spoken_norm)
-            if line_char_len > 65:
+            if script.language == "en":
+                word_cnt = len(spoken_text.split())
+                if word_cnt > 38 or line_char_len > 240:
+                    warnings.append(
+                        f"台词 {scene.id}/{line.id} 偏长（{word_cnt} words），建议拆成两句以提升节奏感。"
+                    )
+            elif line_char_len > 65:
                 warnings.append(
                     f"台词 {scene.id}/{line.id} 偏长（{line_char_len} 字），建议拆成两句以提升节奏感。"
                 )
@@ -523,7 +529,10 @@ def align_and_assemble(
     def _frame_at(sample: int) -> int:
         return round(sample * fps / rate)
 
-    _, _, aligner_key = _resolve_aligner_spec()
+    lang = "en" if script.language == "en" else "zh"
+    aligner_language = "English" if lang == "en" else "Chinese"
+    _, _, base_aligner_key = _resolve_aligner_spec()
+    aligner_key = f"{base_aligner_key}:en" if lang == "en" else base_aligner_key
     aligner: Any = None
     aligner_loaded = False
     voice_chunks: list[np.ndarray] = []
@@ -583,10 +592,10 @@ def align_and_assemble(
                     sfx_events.append((line_start_sample, line.sfx_at_start, 0.50))
 
                 spoken_text, _ = resolve_spoken_text(
-                    line.text, line.spoken, script.pronunciation_map
+                    line.text, line.spoken, script.pronunciation_map, language=script.language
                 )
                 aligned_items: list[tuple[str, float, float]] = []
-                needs_alignment = bool(line.cues) or len(phrases(line.text, lang="zh")) > 1
+                needs_alignment = bool(line.cues) or len(phrases(line.text, lang=lang)) > 1
                 if needs_alignment:
                     cached_items = _load_cached_alignment(wav_path, spoken_text, aligner_key)
                     if cached_items is not None:
@@ -598,7 +607,7 @@ def align_and_assemble(
                         if aligner is not None:
                             try:
                                 res = aligner.generate(
-                                    str(wav_path), text=spoken_text, language="Chinese"
+                                    str(wav_path), text=spoken_text, language=aligner_language
                                 )
                                 aligned_items = [
                                     (item.text, float(item.start_time), float(item.end_time))
@@ -609,7 +618,7 @@ def align_and_assemble(
                                 print(f"  [Aligner] {line.id} 对齐回退：{exc}", flush=True)
 
                 caption_timings, offsets, spans = align_line_captions(
-                    line.text, spoken_text, aligned_items, dur_sec, lang="zh"
+                    line.text, spoken_text, aligned_items, dur_sec, lang=lang
                 )
 
                 search_char = 0
@@ -800,6 +809,8 @@ def align_and_assemble(
         "chapters": chapters_out,
         "scenes": scenes_out,
     }
+    if lang != "zh":
+        timeline["language"] = lang
     timeline_path = target_dir / "timeline.json"
     timeline_path.write_text(
         json.dumps(timeline, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

@@ -2,6 +2,7 @@ import React from "react";
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { CurvedArrow, HighlighterSweep, NoteStamp } from "../components/HandDrawn";
 import { NOTEBOOK_THEME, cardShadow, tileShadow } from "../theme";
+import { useStudioLang } from "../language";
 import type { TimelineScene } from "../types";
 
 interface DecimalItem {
@@ -24,6 +25,7 @@ interface TokenSplitProps {
 export const TokenSplitScene: React.FC<{ scene: TimelineScene }> = ({ scene }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const isEn = useStudioLang() === "en";
   const p = (scene.props || {}) as TokenSplitProps;
 
   const word = p.word ?? "strawberry";
@@ -123,7 +125,7 @@ export const TokenSplitScene: React.FC<{ scene: TimelineScene }> = ({ scene }) =
                 color: NOTEBOOK_THEME.colors.ink,
               }}
             >
-              实测切词流水线
+              {isEn ? "Tokenization Pipeline" : "实测切词流水线"}
             </span>
           </div>
           <span
@@ -273,7 +275,7 @@ export const TokenSplitScene: React.FC<{ scene: TimelineScene }> = ({ scene }) =
               TOKENIZER
             </span>
             <span style={{ fontSize: 22, fontWeight: 700, color: NOTEBOOK_THEME.colors.ink }}>
-              查表切词
+              {isEn ? "Vocab Lookup" : "查表切词"}
             </span>
             <span
               style={{
@@ -282,7 +284,7 @@ export const TokenSplitScene: React.FC<{ scene: TimelineScene }> = ({ scene }) =
                 color: NOTEBOOK_THEME.colors.muted,
               }}
             >
-              100K 词表
+              {isEn ? "100K Vocab" : "100K 词表"}
             </span>
           </div>
 
@@ -401,7 +403,9 @@ export const TokenSplitScene: React.FC<{ scene: TimelineScene }> = ({ scene }) =
                 }}
               />
             </div>
-            <span style={{ fontSize: 24, fontWeight: 700 }}>神经网络黑盒</span>
+            <span style={{ fontSize: 24, fontWeight: 700 }}>
+              {isEn ? "Neural Black Box" : "神经网络黑盒"}
+            </span>
             <span
               style={{
                 fontFamily: NOTEBOOK_THEME.fonts.mono,
@@ -456,13 +460,15 @@ export const TokenSplitScene: React.FC<{ scene: TimelineScene }> = ({ scene }) =
               <span style={{ fontSize: 24, fontWeight: 700, color: NOTEBOOK_THEME.colors.ink }}>
                 {p.lowerTitle ??
                   (isLegacyDecimal
-                    ? "为什么模型觉得 9.11 比 9.9 大？"
+                    ? isEn
+                      ? "Why does a model think 9.11 > 9.9?"
+                      : "为什么模型觉得 9.11 比 9.9 大？"
                     : scene.subtitle || scene.title || `"${leftDec.text}" vs "${rightDec.text}"`)}
               </span>
             </div>
 
             <NoteStamp
-              text={p.stampText ?? "TOKENIZER · 分词器"}
+              text={p.stampText ?? (isEn ? "TOKENIZER" : "TOKENIZER · 分词器")}
               startFrame={stampF}
               color={NOTEBOOK_THEME.colors.amber}
               rotateDeg={-3}
@@ -564,13 +570,27 @@ export const TokenSplitScene: React.FC<{ scene: TimelineScene }> = ({ scene }) =
             {isLegacyDecimal ? (
               <>
                 <div style={{ fontSize: 24, fontWeight: 600, color: NOTEBOOK_THEME.colors.ink }}>
-                  在整数语感里，模型看见末尾的{" "}
-                  <HighlighterSweep startFrame={cmpF} durationFrames={14}>
-                    <span style={{ fontFamily: NOTEBOOK_THEME.fonts.mono, fontWeight: 700 }}>
-                      11 vs 9
-                    </span>
-                  </HighlighterSweep>{" "}
-                  → 于是把版本号逻辑套进了小数比较
+                  {isEn ? (
+                    <>
+                      Seen as integers, the model compares{" "}
+                      <HighlighterSweep startFrame={cmpF} durationFrames={14}>
+                        <span style={{ fontFamily: NOTEBOOK_THEME.fonts.mono, fontWeight: 700 }}>
+                          11 vs 9
+                        </span>
+                      </HighlighterSweep>{" "}
+                      → treating decimals like version numbers
+                    </>
+                  ) : (
+                    <>
+                      在整数语感里，模型看见末尾的{" "}
+                      <HighlighterSweep startFrame={cmpF} durationFrames={14}>
+                        <span style={{ fontFamily: NOTEBOOK_THEME.fonts.mono, fontWeight: 700 }}>
+                          11 vs 9
+                        </span>
+                      </HighlighterSweep>{" "}
+                      → 于是把版本号逻辑套进了小数比较
+                    </>
+                  )}
                 </div>
                 <span
                   style={{
@@ -580,13 +600,13 @@ export const TokenSplitScene: React.FC<{ scene: TimelineScene }> = ({ scene }) =
                     color: NOTEBOOK_THEME.colors.amber,
                   }}
                 >
-                  {p.decimalNote ?? "11 > 9 ？ 语感错觉"}
+                  {p.decimalNote ?? (isEn ? "11 > 9 ? Token illusion" : "11 > 9 ？ 语感错觉")}
                 </span>
               </>
             ) : (
               <>
                 <div style={{ fontSize: 24, fontWeight: 600, color: NOTEBOOK_THEME.colors.ink }}>
-                  {p.decimalNote || scene.subtitle || "子词切分与编码映射对比"}
+                  {p.decimalNote || scene.subtitle || (isEn ? "Subword tokenization mapping" : "子词切分与编码映射对比")}
                 </div>
                 <span
                   style={{

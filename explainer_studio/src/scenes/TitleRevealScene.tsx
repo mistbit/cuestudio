@@ -2,6 +2,7 @@ import React from "react";
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { HighlighterSweep, NoteStamp } from "../components/HandDrawn";
 import { NOTEBOOK_THEME, cardShadow, tileShadow } from "../theme";
+import { useStudioLang } from "../language";
 import type { TimelineScene } from "../types";
 
 interface TitleRevealProps {
@@ -21,6 +22,7 @@ interface TitleRevealProps {
 export const TitleRevealScene: React.FC<{ scene: TimelineScene }> = ({ scene }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const isEn = useStudioLang() === "en";
   const p = (scene.props || {}) as TitleRevealProps;
 
   const word = p.word ?? "strawberry";
@@ -36,8 +38,8 @@ export const TitleRevealScene: React.FC<{ scene: TimelineScene }> = ({ scene }) 
     cutIndices.add(cutAcc - 1);
   }
 
-  const cTitle = p.coverTitle || scene.title || "核心拆解";
-  const cHigh = p.coverHighlight ?? (isLegacyWord ? "数不清" : "");
+  const cTitle = p.coverTitle || scene.title || (isEn ? "Deep Dive" : "核心拆解");
+  const cHigh = p.coverHighlight ?? (isLegacyWord ? (isEn ? "can't count" : "数不清") : "");
   const cIdx = cHigh ? cTitle.indexOf(cHigh) : -1;
   const cBefore = cIdx >= 0 ? cTitle.slice(0, cIdx) : cTitle;
   const cAfter = cIdx >= 0 ? cTitle.slice(cIdx + cHigh.length) : "";
@@ -102,7 +104,7 @@ export const TitleRevealScene: React.FC<{ scene: TimelineScene }> = ({ scene }) 
               letterSpacing: "0.04em",
             }}
           >
-            HUMAN VIEW · 人类眼中的逐字拼写
+            {isEn ? "HUMAN VIEW · Letter-by-letter spelling" : "HUMAN VIEW · 人类眼中的逐字拼写"}
           </div>
 
           {/* Row 1: 10 individual letter boxes */}
@@ -249,7 +251,16 @@ export const TitleRevealScene: React.FC<{ scene: TimelineScene }> = ({ scene }) 
                 }}
               >
                 <NoteStamp
-                  text={p.stampText ?? (isLegacyWord ? "字母压根没见过" : "子词切块视角")}
+                  text={
+                    p.stampText ??
+                    (isEn
+                      ? isLegacyWord
+                        ? "Never saw letters"
+                        : "Subword chunks"
+                      : isLegacyWord
+                        ? "字母压根没见过"
+                        : "子词切块视角")
+                  }
                   startFrame={neverSeenF + 4}
                   color={NOTEBOOK_THEME.colors.red}
                   rotateDeg={-2}
@@ -261,7 +272,10 @@ export const TitleRevealScene: React.FC<{ scene: TimelineScene }> = ({ scene }) 
                     color: NOTEBOOK_THEME.colors.inkSoft,
                   }}
                 >
-                  {p.marginNote ?? "AI 看到的不是字母，而是整数编号"}
+                  {p.marginNote ??
+                    (isEn
+                      ? "AI sees integer token IDs, not individual letters"
+                      : "AI 看到的不是字母，而是整数编号")}
                 </span>
               </div>
             </div>
@@ -312,7 +326,7 @@ export const TitleRevealScene: React.FC<{ scene: TimelineScene }> = ({ scene }) 
                   color: NOTEBOOK_THEME.colors.amber,
                 }}
               >
-                {p.coverEyebrow ?? "AI 黑盒手记 · EP01"}
+                {p.coverEyebrow ?? (isEn ? "AI Blackbox Notes · EP01" : "AI 黑盒手记 · EP01")}
               </span>
               <span
                 style={{
@@ -335,21 +349,39 @@ export const TitleRevealScene: React.FC<{ scene: TimelineScene }> = ({ scene }) 
               }}
             >
               {isLegacyWord && (!p.coverTitle || p.coverTitle.includes("strawberry")) ? (
-                <>
-                  为什么 AI{" "}
-                  <HighlighterSweep startFrame={openCoverF + 6} durationFrames={16}>
-                    {p.coverHighlight ?? "数不清"}
-                  </HighlighterSweep>{" "}
-                  <span
-                    style={{
-                      fontFamily: NOTEBOOK_THEME.fonts.mono,
-                      color: NOTEBOOK_THEME.colors.blue,
-                    }}
-                  >
-                    strawberry
-                  </span>
-                  ？
-                </>
+                isEn ? (
+                  <>
+                    Why AI{" "}
+                    <HighlighterSweep startFrame={openCoverF + 6} durationFrames={16}>
+                      {p.coverHighlight ?? "can't count"}
+                    </HighlighterSweep>{" "}
+                    <span
+                      style={{
+                        fontFamily: NOTEBOOK_THEME.fonts.mono,
+                        color: NOTEBOOK_THEME.colors.blue,
+                      }}
+                    >
+                      strawberry
+                    </span>
+                    ?
+                  </>
+                ) : (
+                  <>
+                    为什么 AI{" "}
+                    <HighlighterSweep startFrame={openCoverF + 6} durationFrames={16}>
+                      {p.coverHighlight ?? "数不清"}
+                    </HighlighterSweep>{" "}
+                    <span
+                      style={{
+                        fontFamily: NOTEBOOK_THEME.fonts.mono,
+                        color: NOTEBOOK_THEME.colors.blue,
+                      }}
+                    >
+                      strawberry
+                    </span>
+                    ？
+                  </>
+                )
               ) : (
                 <>
                   <span>{cBefore}</span>
@@ -370,7 +402,10 @@ export const TitleRevealScene: React.FC<{ scene: TimelineScene }> = ({ scene }) 
                 color: NOTEBOOK_THEME.colors.muted,
               }}
             >
-              {p.coverSubtitle ?? "拆解大模型的“眼睛”：Tokenizer 分词器"}
+              {p.coverSubtitle ??
+                (isEn
+                  ? "Inside the eyes of an LLM: the Tokenizer"
+                  : "拆解大模型的“眼睛”：Tokenizer 分词器")}
             </div>
 
             <div

@@ -116,6 +116,7 @@ export interface ExplainerTimelineProps extends Record<string, unknown> {
   speaker: string;
   visual_style?: "studio" | "classic" | string;
   studio_character?: string;
+  language?: "zh" | "en" | string;
   source_repo?: SourceRepoMeta | null;
   chapters: TimelineChapter[];
   scenes: TimelineScene[];
@@ -133,6 +134,7 @@ export interface ExplainerSceneInputProps extends Record<string, unknown> {
   scene_index: number;
   total_scenes: number;
   total_chapters: number;
+  language?: "zh" | "en" | string;
   scene: TimelineScene;
   preview_audio_file?: string;
 }

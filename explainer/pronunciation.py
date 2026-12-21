@@ -107,6 +107,8 @@ def _apply_glossary(text: str, glossary: Mapping[str, str]) -> str:
 def normalize_spoken_text(
     display_text: str,
     pronunciation_map: Mapping[str, str] | None = None,
+    *,
+    language: str = "zh",
 ) -> str:
     """Convert decimals, percentages, and custom glossary terms into natural TTS text."""
     text = display_text.strip()
@@ -115,6 +117,9 @@ def normalize_spoken_text(
 
     if pronunciation_map:
         text = _apply_glossary(text, pronunciation_map)
+
+    if str(language or "zh").strip().lower().startswith("en"):
+        return text
 
     changed = False
 
@@ -142,6 +147,8 @@ def resolve_spoken_text(
     display_text: str,
     explicit_spoken: str | None = None,
     pronunciation_map: Mapping[str, str] | None = None,
+    *,
+    language: str = "zh",
 ) -> tuple[str, str]:
     """Return `(spoken_text, source)` where explicit `spoken` always overrides automatic rules.
 
@@ -149,7 +156,9 @@ def resolve_spoken_text(
     """
     if explicit_spoken is not None and explicit_spoken.strip():
         return explicit_spoken.strip(), "explicit"
-    auto = normalize_spoken_text(display_text, pronunciation_map=pronunciation_map)
+    auto = normalize_spoken_text(
+        display_text, pronunciation_map=pronunciation_map, language=language
+    )
     if auto != display_text.strip():
         return auto, "auto"
     return display_text.strip(), "same"

@@ -64,6 +64,42 @@ VOLC_SPEAKER_CATALOG: list[dict[str, Any]] = [
         "recommended": False,
         "note": "经典 1.0 音色（不支持 context_texts 指令微调）。",
     },
+    {
+        "id": "en_male_tim_uranus_bigtts",
+        "name": "Tim 2.0 (EN)",
+        "resource": "seed-tts-2.0",
+        "tag": "英文男声 2.0",
+        "language": "en",
+        "recommended": False,
+        "note": "原生纯正英文 Seed-TTS 2.0 男声，沉稳清晰，适合硬核 AI 原理讲解与 YouTube 频道。",
+    },
+    {
+        "id": "en_female_dacey_uranus_bigtts",
+        "name": "Dacey 2.0 (EN)",
+        "resource": "seed-tts-2.0",
+        "tag": "推荐 · 英文女声",
+        "language": "en",
+        "recommended": True,
+        "note": "原生英文 Seed-TTS 2.0 女声，清脆明快，节奏干练，适合 YouTube 频道主讲。",
+    },
+    {
+        "id": "en_male_adam_mars_bigtts",
+        "name": "Adam 1.0 (EN)",
+        "resource": "seed-tts-1.0",
+        "tag": "英文男声 1.0",
+        "language": "en",
+        "recommended": False,
+        "note": "经典英文 1.0 男声（不支持 context_texts 指令微调）。",
+    },
+    {
+        "id": "en_female_sarah_mars_bigtts",
+        "name": "Sarah 1.0 (EN)",
+        "resource": "seed-tts-1.0",
+        "tag": "英文女声 1.0",
+        "language": "en",
+        "recommended": False,
+        "note": "经典英文 1.0 女声（不支持 context_texts 指令微调）。",
+    },
 ]
 
 MLX_SPEAKER_CATALOG: list[dict[str, Any]] = [

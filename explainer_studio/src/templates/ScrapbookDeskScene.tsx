@@ -18,6 +18,7 @@ import {
 } from "../components/MotionPrimitives";
 import { HighlighterSweep } from "../components/HandDrawn";
 import { NOTEBOOK_THEME } from "../theme";
+import { useStudioLang } from "../language";
 import type { TimelineScene } from "../types";
 
 export interface ScrapbookStop {
@@ -245,6 +246,7 @@ export const ScrapbookDeskScene: React.FC<{ scene: TimelineScene }> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const lang = useStudioLang();
   const p = (scene.props || {}) as ScrapbookDeskProps;
 
   const worldW = 3000;
@@ -345,7 +347,10 @@ export const ScrapbookDeskScene: React.FC<{ scene: TimelineScene }> = ({
             letterSpacing: "0.08em",
           }}
         >
-          {p.worldTitle || "TIMELINE ARCHIVE · MoE 架构演进档案"}
+          {p.worldTitle ||
+            (lang === "en"
+              ? "TIMELINE ARCHIVE"
+              : "TIMELINE ARCHIVE · MoE 架构演进档案")}
         </div>
 
         {/* Hand-drawn dashed ink connector lines between chronological stops */}
@@ -535,7 +540,9 @@ export const ScrapbookDeskScene: React.FC<{ scene: TimelineScene }> = ({
                             opacity: 0.72,
                           }}
                         >
-                          ORIGINAL SOURCE EXCERPT · 原文信源摘录
+                          {lang === "en"
+                            ? "ORIGINAL SOURCE EXCERPT"
+                            : "ORIGINAL SOURCE EXCERPT · 原文信源摘录"}
                         </div>
                         <Img
                           src={staticFile(st.imageFile!)}

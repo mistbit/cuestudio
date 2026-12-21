@@ -12,6 +12,7 @@ import { wipe } from "@remotion/transitions/wipe";
 import { flip } from "@remotion/transitions/flip";
 import { PaperCanvas } from "./components/PaperCanvas";
 import { StageCanvas } from "./components/StageCanvas";
+import { LanguageProvider } from "./language";
 import { ChatBugScene } from "./scenes/ChatBugScene";
 import { TitleRevealScene } from "./scenes/TitleRevealScene";
 import { TokenSplitScene } from "./scenes/TokenSplitScene";
@@ -133,9 +134,17 @@ export const ExplainerScene: React.FC<ExplainerSceneInputProps> = (props) => {
     </>
   );
   if (useStage) {
-    return <StageCanvas sceneProps={props}>{content}</StageCanvas>;
+    return (
+      <LanguageProvider language={props.language}>
+        <StageCanvas sceneProps={props}>{content}</StageCanvas>
+      </LanguageProvider>
+    );
   }
-  return <PaperCanvas sceneProps={props}>{content}</PaperCanvas>;
+  return (
+    <LanguageProvider language={props.language}>
+      <PaperCanvas sceneProps={props}>{content}</PaperCanvas>
+    </LanguageProvider>
+  );
 };
 
 export const ExplainerVideo: React.FC<ExplainerTimelineProps> = (props) => {
@@ -149,7 +158,7 @@ export const ExplainerVideo: React.FC<ExplainerTimelineProps> = (props) => {
   if (hasStageScenes || hasTransitions) {
     const TRANSITION_FRAMES = 12;
     return (
-      <>
+      <LanguageProvider language={props.language}>
         {isStudio && props.preview_audio_file ? (
           <Audio src={staticFile(props.preview_audio_file)} />
         ) : null}
@@ -193,6 +202,7 @@ export const ExplainerVideo: React.FC<ExplainerTimelineProps> = (props) => {
               scene_index: idx,
               total_scenes: props.scenes.length,
               total_chapters: props.chapters.length || props.scenes.length,
+              language: props.language,
               scene: localScene,
             };
 
@@ -232,24 +242,26 @@ export const ExplainerVideo: React.FC<ExplainerTimelineProps> = (props) => {
             );
           })}
         </TransitionSeries>
-      </>
+      </LanguageProvider>
     );
   }
 
   return (
-    <PaperCanvas timeline={props}>
-      {isStudio && props.preview_audio_file ? (
-        <Audio src={staticFile(props.preview_audio_file)} />
-      ) : null}
-      {props.scenes.map((scene) => (
-        <Sequence
-          key={scene.id}
-          from={scene.start_frame}
-          durationInFrames={Math.max(1, scene.duration_frames)}
-        >
-          <SceneRenderer scene={scene} seriesTitle={props.series_title} />
-        </Sequence>
-      ))}
-    </PaperCanvas>
+    <LanguageProvider language={props.language}>
+      <PaperCanvas timeline={props}>
+        {isStudio && props.preview_audio_file ? (
+          <Audio src={staticFile(props.preview_audio_file)} />
+        ) : null}
+        {props.scenes.map((scene) => (
+          <Sequence
+            key={scene.id}
+            from={scene.start_frame}
+            durationInFrames={Math.max(1, scene.duration_frames)}
+          >
+            <SceneRenderer scene={scene} seriesTitle={props.series_title} />
+          </Sequence>
+        ))}
+      </PaperCanvas>
+    </LanguageProvider>
   );
 };

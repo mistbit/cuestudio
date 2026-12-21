@@ -22,6 +22,7 @@ import {
   solveHostRigMotion,
 } from "../characters/momoRig";
 import { NOTEBOOK_THEME } from "../theme";
+import { useStudioLang } from "../language";
 import type { TimelineScene } from "../types";
 
 interface HostStatCard {
@@ -69,8 +70,20 @@ function resolveMoodPose(mood?: string): HostPose | null {
 /** Infer subtle natural gesture poses from punctuation/keywords only when a line has no explicit mood. */
 function inferLineGesturePose(text: string, lineIdx: number, totalLines: number): HostPose | null {
   const t = String(text || "").trim();
+  const lower = t.toLowerCase();
   if (!t) return null;
-  if (t.includes("？") || t.includes("?") || t.startsWith("为什么") || t.startsWith("可是") || t.startsWith("但是")) {
+  if (
+    t.includes("？") ||
+    t.includes("?") ||
+    t.startsWith("为什么") ||
+    t.startsWith("可是") ||
+    t.startsWith("但是") ||
+    lower.startsWith("why ") ||
+    lower.startsWith("how ") ||
+    lower.startsWith("what ") ||
+    lower.startsWith("wait") ||
+    lower.startsWith("but ")
+  ) {
     return "think";
   }
   if (
@@ -80,6 +93,10 @@ function inferLineGesturePose(text: string, lineIdx: number, totalLines: number)
     t.includes("核心") ||
     t.includes("关键") ||
     t.includes("真正") ||
+    lower.includes("actually") ||
+    lower.includes("the key") ||
+    lower.includes("core idea") ||
+    lower.includes("secret") ||
     (totalLines >= 3 && lineIdx === totalLines - 1)
   ) {
     return "excited";
@@ -129,11 +146,12 @@ function buildPoseKeyframes(scene: TimelineScene, p: TalkingHostProps): PoseKeyf
 export const TalkingHostScene: React.FC<{ scene: TimelineScene }> = ({ scene }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const isEn = useStudioLang() === "en";
   const p = (scene.props || {}) as TalkingHostProps;
 
   const character = p.character || "momo";
-  const eyebrow = p.eyebrow || "AI 黑盒手记 · LIVE STUDIO";
-  const headline = p.headline || scene.title || "万亿参数的开关魔术";
+  const eyebrow = p.eyebrow || (isEn ? "AI BLACKBOX NOTES · LIVE STUDIO" : "AI 黑盒手记 · LIVE STUDIO");
+  const headline = p.headline || scene.title || (isEn ? "Inside the Black Box" : "万亿参数的开关魔术");
   const subhead = p.subhead || scene.subtitle || "";
   const stats = Array.isArray(p.stats) ? p.stats.slice(0, 2) : [];
   const bullets = Array.isArray(p.bullets)

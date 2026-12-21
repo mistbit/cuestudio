@@ -15,6 +15,16 @@ from explainer.bilibili import (
     BilibiliUploadRequest,
     publish_explainer_to_bilibili,
 )
+from explainer.localize import (
+    DEFAULT_EN_SERIES_TITLE,
+    DEFAULT_EN_VOLC_SPEAKER,
+    translate_episode_to_english,
+)
+from explainer.youtube import (
+    YouTubePublishError,
+    build_explainer_youtube_payload,
+    publish_explainer_to_youtube,
+)
 from explainer.github_ingest import fetch_github_dossier, parse_github_repo_url
 from explainer.planner import (
     DEFAULT_GITHUB_DURATION_SEC,
@@ -183,6 +193,69 @@ def cmd_publish_bilibili(args: argparse.Namespace) -> int:
             f"投稿完成：{res.get('bvid') or res.get('aid') or 'OK'} {res.get('url') or ''}",
             flush=True,
         )
+    return 0
+
+
+def cmd_translate_en(args: argparse.Namespace) -> int:
+    source: ExplainerScript = load_script(args.script)
+    target_id = args.episode_id or f"{source.episode_id}-en"
+    en_script = translate_episode_to_english(
+        source,
+        episode_id=target_id,
+        series_title=args.series_title,
+        speaker=args.speaker,
+        speech_rate=args.speech_rate,
+        on_log=lambda msg: print(msg, flush=True),
+    )
+    report = check_script(en_script)
+    for warn in report["warnings"]:
+        print(f"  [WARN] {warn}", flush=True)
+    if not report["ok"]:
+        for err in report["errors"]:
+            print(f"  [ERR]  {err}", flush=True)
+        return 1
+    out_path = (
+        Path(args.out)
+        if args.out
+        else (args.script.parent / f"{target_id.replace('-', '_')}.json")
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(
+        json.dumps(en_script.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(f"英文剧本已保存：{out_path}", flush=True)
+    return 0
+
+
+def cmd_publish_youtube(args: argparse.Namespace) -> int:
+    script: ExplainerScript = load_script(args.script)
+    out_dir = (
+        Path(args.out_dir)
+        if args.out_dir
+        else ROOT / "output" / "explainer" / script.episode_id
+    ).resolve()
+    tags = [t.strip() for t in args.tags.split(",") if t.strip()] if args.tags else None
+    try:
+        if args.dry_run:
+            preview = build_explainer_youtube_payload(
+                script, out_dir, title=args.title, description=args.desc, tags=tags
+            )
+            print(json.dumps(preview, ensure_ascii=False, indent=2), flush=True)
+            return 0
+        receipt = publish_explainer_to_youtube(
+            script,
+            out_dir,
+            title=args.title,
+            description=args.desc,
+            tags=tags,
+            privacy_status=args.privacy,
+            on_log=lambda msg: print(msg, flush=True),
+        )
+    except YouTubePublishError as exc:
+        print(f"[ERR] {exc}", file=sys.stderr, flush=True)
+        return 1
+    print(json.dumps(receipt, ensure_ascii=False, indent=2), flush=True)
     return 0
 
 
@@ -406,6 +479,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_bili.add_argument("--force", action="store_true", help="强制重复投稿当前版本")
     p_bili.add_argument("--dry-run", action="store_true", help="仅预演投稿命令不实际上传")
     p_bili.set_defaults(func=cmd_publish_bilibili)
+
+    p_tr = sub.add_parser("translate-en", help="将现有中文科普剧本结构化改编为英文版（保留原中文剧集）")
+    p_tr.add_argument("script", type=Path, help="源中文脚本 JSON 路径")
+    p_tr.add_argument("--episode-id", type=str, default=None, help="目标英文剧集 ID（默认 <id>-en）")
+    p_tr.add_argument("--series-title", type=str, default=DEFAULT_EN_SERIES_TITLE, help="英文系列名")
+    p_tr.add_argument("--speaker", type=str, default=DEFAULT_EN_VOLC_SPEAKER, help="英文音色 ID")
+    p_tr.add_argument("--speech-rate", type=int, default=0, help="语速微调（-50~100）")
+    p_tr.add_argument("--out", type=Path, default=None, help="输出 JSON 路径")
+    p_tr.set_defaults(func=cmd_translate_en)
+
+    p_yt = sub.add_parser("publish-youtube", help="将科普动画成片私密上传至 YouTube Studio")
+    p_yt.add_argument("script", type=Path, help="脚本 JSON 路径")
+    p_yt.add_argument("--out-dir", type=Path, default=None, help="成片目录")
+    p_yt.add_argument("--title", type=str, default=None, help="自定义英文标题")
+    p_yt.add_argument("--desc", type=str, default=None, help="自定义简介正文")
+    p_yt.add_argument("--tags", type=str, default=None, help="逗号分隔标签")
+    p_yt.add_argument(
+        "--privacy",
+        choices=("private", "unlisted", "public"),
+        default="private",
+        help="视频可见性（默认 private；如需直接公开传 --privacy public）",
+    )
+    p_yt.add_argument("--dry-run", action="store_true", help="仅预览上传元数据，不实际上传")
+    p_yt.set_defaults(func=cmd_publish_youtube)
 
     p_plan = sub.add_parser("plan", help="通过一句话提示词由 AI 自动编排并生成视频剧本")
     p_plan.add_argument("prompt", type=str, help="视频主题或详细指令提示词")

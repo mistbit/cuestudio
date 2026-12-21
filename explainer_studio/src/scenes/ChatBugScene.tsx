@@ -2,6 +2,7 @@ import React from "react";
 import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { HandCircle } from "../components/HandDrawn";
 import { NOTEBOOK_THEME, cardShadow, tileShadow } from "../theme";
+import { useStudioLang } from "../language";
 import type { TimelineScene } from "../types";
 
 interface ChatBugProps {
@@ -58,6 +59,7 @@ function renderCodeLine(line: string): React.ReactNode {
 export const ChatBugScene: React.FC<{ scene: TimelineScene }> = ({ scene }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const isEn = useStudioLang() === "en";
   const p = (scene.props || {}) as ChatBugProps;
 
   const codeLines = p.codeLines ?? DEFAULT_CODE;
@@ -67,12 +69,28 @@ export const ChatBugScene: React.FC<{ scene: TimelineScene }> = ({ scene }) => {
     p.codeFooterLeft ?? (isLegacyCode ? "pytest tests/test_quicksort.py" : `run ${codeTitleVal}`);
   const footerRight = p.codeFooterRight ?? (isLegacyCode ? "12/12 passed" : "✓ ready");
 
-  const q1HighlightText = p.q1AnswerWrong ?? "2 个 r";
-  const isLegacyQ1 = !p.q1AnswerWrong || p.q1AnswerWrong === "2 个 r";
+  const q1HighlightText = p.q1AnswerWrong ?? (isEn ? "2 r's" : "2 个 r");
+  const isLegacyQ1 = !p.q1AnswerWrong || p.q1AnswerWrong === "2 个 r" || p.q1AnswerWrong === "2 r's";
   const isLegacyQ2 = !p.q2Answer || p.q2Answer === "9.11 > 9.9";
-  const chatBadge = p.chatBadge ?? (isLegacyQ1 ? "翻车实录" : "现场对比");
-  const q1Tag = p.q1Tag !== undefined ? p.q1Tag : isLegacyQ1 ? "? 实际 3 个" : "";
-  const q2Tag = p.q2Tag !== undefined ? p.q2Tag : isLegacyQ2 ? "✗ 数学翻车" : "";
+  const chatBadge =
+    p.chatBadge ??
+    (isEn ? (isLegacyQ1 ? "EPIC FAIL" : "LIVE COMPARE") : isLegacyQ1 ? "翻车实录" : "现场对比");
+  const q1Tag =
+    p.q1Tag !== undefined
+      ? p.q1Tag
+      : isLegacyQ1
+        ? isEn
+          ? "? Actually 3"
+          : "? 实际 3 个"
+        : "";
+  const q2Tag =
+    p.q2Tag !== undefined
+      ? p.q2Tag
+      : isLegacyQ2
+        ? isEn
+          ? "✗ Math Fail"
+          : "✗ 数学翻车"
+        : "";
   const showQ2Strike =
     p.q2Strike !== undefined ? p.q2Strike : isLegacyQ2 || q2Tag.startsWith("✗");
   const cjkLen = (q1HighlightText.match(/[\u4e00-\u9fff]/g) || []).length;
@@ -202,7 +220,7 @@ export const ChatBugScene: React.FC<{ scene: TimelineScene }> = ({ scene }) => {
                   opacity: codeDoneSpr,
                 }}
               >
-                ✓ {p.codeBadge ?? "3.1s · 全部通过"}
+                ✓ {p.codeBadge ?? (isEn ? "3.1s · All Passed" : "3.1s · 全部通过")}
               </div>
             ) : (
               <div
@@ -216,7 +234,7 @@ export const ChatBugScene: React.FC<{ scene: TimelineScene }> = ({ scene }) => {
                   fontWeight: 600,
                 }}
               >
-                生成代码中…
+                {isEn ? "Generating code…" : "生成代码中…"}
               </div>
             )}
           </div>
@@ -324,7 +342,7 @@ export const ChatBugScene: React.FC<{ scene: TimelineScene }> = ({ scene }) => {
                 color: NOTEBOOK_THEME.colors.ink,
               }}
             >
-              {p.chatTitle ?? "LLM 对话现场"}
+              {p.chatTitle ?? (isEn ? "LLM Live Chat" : "LLM 对话现场")}
             </span>
             <span
               style={{
@@ -379,7 +397,7 @@ export const ChatBugScene: React.FC<{ scene: TimelineScene }> = ({ scene }) => {
                     fontWeight: 600,
                   }}
                 >
-                  {p.q1Prompt ?? "strawberry 里有几个 r？"}
+                  {p.q1Prompt ?? (isEn ? "How many r's in strawberry?" : "strawberry 里有几个 r？")}
                 </div>
               </div>
 
@@ -400,7 +418,7 @@ export const ChatBugScene: React.FC<{ scene: TimelineScene }> = ({ scene }) => {
                     gap: 10,
                   }}
                 >
-                  <span>{p.q1AnswerPrefix ?? "一共有"}</span>
+                  <span>{p.q1AnswerPrefix ?? (isEn ? "There are" : "一共有")}</span>
                   <span style={{ position: "relative", display: "inline-block", padding: "2px 10px" }}>
                     <span
                       style={{
@@ -475,7 +493,7 @@ export const ChatBugScene: React.FC<{ scene: TimelineScene }> = ({ scene }) => {
                     fontWeight: 600,
                   }}
                 >
-                  {p.q2Prompt ?? "9.11 和 9.9 哪个大？"}
+                  {p.q2Prompt ?? (isEn ? "Which is larger: 9.11 or 9.9?" : "9.11 和 9.9 哪个大？")}
                 </div>
               </div>
 

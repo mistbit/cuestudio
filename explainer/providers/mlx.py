@@ -37,6 +37,7 @@ def synthesize_custom_voice_lines(
     cache_dir: Path | None = None,
     *,
     seed: int = 31,
+    language: str = "zh",
     engine: Any = None,
 ) -> list[Path]:
     """Synthesize (text, direction) tuples with Qwen3-TTS CustomVoice and cache per-line WAVs."""
@@ -44,15 +45,16 @@ def synthesize_custom_voice_lines(
     target_cache.mkdir(parents=True, exist_ok=True)
     speaker_clean = speaker.strip()
     speaker_key = speaker_clean.lower()
+    lang_norm = "en" if str(language).lower().startswith("en") else "zh"
+    lang_code = "english" if lang_norm == "en" else "chinese"
     model_repo, model_rev = resolve_explainer_mlx_model()
     model_key = model_rev or model_repo
 
     paths: list[Path] = []
     missing_indices: list[int] = []
     for idx, (text, direction) in enumerate(lines):
-        digest_key = "\0".join(
-            ["explainer-cv-v1", model_key, speaker_key, direction, text]
-        )
+        ver_tag = "explainer-cv-v1-en" if lang_norm == "en" else "explainer-cv-v1"
+        digest_key = "\0".join([ver_tag, model_key, speaker_key, direction, text])
         wav_path = target_cache / (
             hashlib.sha256(digest_key.encode("utf-8")).hexdigest() + ".wav"
         )
@@ -100,7 +102,7 @@ def synthesize_custom_voice_lines(
                 text=text,
                 voice=speaker_clean,
                 instruct=direction,
-                lang_code="chinese",
+                lang_code=lang_code,
                 temperature=0.7,
                 top_p=0.9,
                 top_k=40,

@@ -68,15 +68,23 @@ def synthesize_script_lines(
     if eff_provider not in ("volc", "mlx"):
         raise ValueError(f"不支持的配音后端：{eff_provider}（支持 volc / mlx）")
 
+    eff_lang = "en" if script.language == "en" else "zh"
     eff_speaker = (speaker or "").strip()
     if not eff_speaker:
-        eff_speaker = "Uncle_Fu" if eff_provider == "mlx" else script.default_speaker
+        if eff_provider == "mlx":
+            eff_speaker = "Vivian" if eff_lang == "en" else "Uncle_Fu"
+        else:
+            eff_speaker = (
+                "en_female_dacey_uranus_bigtts" if eff_lang == "en" else script.default_speaker
+            )
     eff_rate = int(script.speech_rate if speech_rate is None else speech_rate)
     eff_context = script.tts_context if tts_context is None else tts_context
 
     tts_inputs = [
         (
-            resolve_spoken_text(line.text, line.spoken, script.pronunciation_map)[0],
+            resolve_spoken_text(
+                line.text, line.spoken, script.pronunciation_map, language=script.language
+            )[0],
             line.direction,
         )
         for _, line in collect_script_lines(script)
@@ -90,7 +98,9 @@ def synthesize_script_lines(
             tts_context=eff_context,
         )
     else:
-        wavs = synthesize_custom_voice_lines(tts_inputs, eff_speaker, cache_dir=cache_dir)
+        wavs = synthesize_custom_voice_lines(
+            tts_inputs, eff_speaker, cache_dir=cache_dir, language=eff_lang
+        )
     return wavs, eff_provider, eff_speaker
 
 
@@ -121,7 +131,9 @@ def generate_voice_auditions(
 
     tts_inputs = [
         (
-            resolve_spoken_text(line.text, line.spoken, script.pronunciation_map)[0],
+            resolve_spoken_text(
+                line.text, line.spoken, script.pronunciation_map, language=script.language
+            )[0],
             line.direction,
         )
         for _, line in flat_lines
@@ -160,6 +172,7 @@ def generate_voice_auditions(
                     tts_inputs,
                     speaker,
                     cache_dir=cache_dir,
+                    language=script.language,
                     engine=shared_mlx_engine,
                 )
 

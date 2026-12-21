@@ -24,8 +24,8 @@ function formatCoverStarCount(count: number): string {
   return String(n);
 }
 
-function formatEpisodeTag(seriesTitle: string, epNum?: string): string {
-  const s = String(seriesTitle || "AI 黑盒手记").trim();
+function formatEpisodeTag(seriesTitle: string, epNum?: string, isEn = false): string {
+  const s = String(seriesTitle || (isEn ? "AI Blackbox Notes" : "AI 黑盒手记")).trim();
   const n = String(epNum || "").trim();
   if (!n) return s;
   if (/^\d{1,3}$/.test(n)) return `${s} · EP${n.padStart(2, "0")}`;
@@ -143,11 +143,12 @@ function extractStudioMetrics(props: ExplainerTimelineProps, scenes: TimelineSce
 }
 
 const StudioCoverStill: React.FC<ExplainerTimelineProps> = (props) => {
+  const isEn = String(props.language || "").toLowerCase().startsWith("en");
   const scenes = Array.isArray(props.scenes) ? props.scenes : [];
-  const headline = (props.cover_headline || props.title || "AI 原理解析").trim();
+  const headline = (props.cover_headline || props.title || (isEn ? "AI Architecture Deep Dive" : "AI 原理解析")).trim();
   const highlight = String(props.cover_highlight || "").trim();
   const badgeRaw = String(props.cover_badge || "").trim();
-  const seriesTag = formatEpisodeTag(props.series_title, props.episode_number);
+  const seriesTag = formatEpisodeTag(props.series_title, props.episode_number, isEn);
 
   const hostScene = scenes.find((s) => s.component === "TalkingHostScene");
   const character = String(
@@ -184,15 +185,25 @@ const StudioCoverStill: React.FC<ExplainerTimelineProps> = (props) => {
 
   const stackHighlightLine =
     idx === 0 && effHighlight.length >= 5 && after.trim().length >= 5 && headline.length >= 13;
-  const headlineFontSize = stackHighlightLine
-    ? 104
-    : headline.length <= 10
-      ? 124
-      : headline.length <= 15
-        ? 106
-        : headline.length <= 21
-          ? 92
-          : 78;
+  const headlineFontSize = isEn
+    ? stackHighlightLine
+      ? 86
+      : headline.length <= 22
+        ? 100
+        : headline.length <= 32
+          ? 86
+          : headline.length <= 44
+            ? 74
+            : 64
+    : stackHighlightLine
+      ? 104
+      : headline.length <= 10
+        ? 124
+        : headline.length <= 15
+          ? 106
+          : headline.length <= 21
+            ? 92
+            : 78;
 
   const { prefix: badgePrefix, chips: badgeChips, plainDeck } = parseBadgeKeywords(
     badgeRaw,
@@ -207,7 +218,13 @@ const StudioCoverStill: React.FC<ExplainerTimelineProps> = (props) => {
   const metrics = extractStudioMetrics(props, scenes);
   const stampText =
     String(hostScene?.props?.stampText || "").trim() ||
-    (props.source_repo ? "3 分钟看懂" : "硬核动画拆解");
+    (isEn
+      ? props.source_repo
+        ? "3-Min Deep Dive"
+        : "Visual Breakdown"
+      : props.source_repo
+        ? "3 分钟看懂"
+        : "硬核动画拆解");
 
   // Compact chapter pills fallback when neither metrics nor bullets exist
   const chapterPills = scenes
@@ -482,7 +499,9 @@ const StudioCoverStill: React.FC<ExplainerTimelineProps> = (props) => {
               fontWeight: 700,
             }}
           >
-            {scenes.length} 幕动画 · {formatCoverDuration(props.duration_sec)}
+            {isEn
+              ? `${scenes.length} Scenes · ${formatCoverDuration(props.duration_sec)}`
+              : `${scenes.length} 幕动画 · ${formatCoverDuration(props.duration_sec)}`}
           </span>
           {props.source_repo ? (
             <span
@@ -767,7 +786,8 @@ export const CoverStill: React.FC<ExplainerTimelineProps> = (props) => {
   }
 
   // Classic Light Paper Notebook Cover (preserved cleanly for visual_style="classic" & EP01)
-  const headline = props.cover_headline || props.title || "AI 原理解析";
+  const isEn = String(props.language || "").toLowerCase().startsWith("en");
+  const headline = props.cover_headline || props.title || (isEn ? "AI Architecture Deep Dive" : "AI 原理解析");
   const highlight = props.cover_highlight || "";
   const badge = props.cover_badge || props.series_title;
 
@@ -836,11 +856,17 @@ export const CoverStill: React.FC<ExplainerTimelineProps> = (props) => {
         : []
   ).slice(0, 3);
 
-  const stampLabel = sourceRepo
-    ? "3 分钟看懂"
-    : hasTokenHero
-      ? "AI 的眼睛长这样"
-      : `${scenes.length} 幕动画 · ${formatCoverDuration(props.duration_sec)}`;
+  const stampLabel = isEn
+    ? sourceRepo
+      ? "3-Min Breakdown"
+      : hasTokenHero
+        ? "How AI Sees Text"
+        : `${scenes.length} Scenes · ${formatCoverDuration(props.duration_sec)}`
+    : sourceRepo
+      ? "3 分钟看懂"
+      : hasTokenHero
+        ? "AI 的眼睛长这样"
+        : `${scenes.length} 幕动画 · ${formatCoverDuration(props.duration_sec)}`;
 
   return (
     <AbsoluteFill
@@ -1124,7 +1150,7 @@ export const CoverStill: React.FC<ExplainerTimelineProps> = (props) => {
                     fontWeight: 800,
                   }}
                 >
-                  2 个 r ?
+                  {isEn ? "2 r's ?" : "2 个 r ?"}
                 </span>
               )}
             </div>
@@ -1192,7 +1218,8 @@ export const CoverStill: React.FC<ExplainerTimelineProps> = (props) => {
         >
           {roadmapScenes.map(({ index: stepNo, scene }, idxPos) => {
             const tone = cardTones[idxPos % cardTones.length];
-            const chLabel = cleanChapterLabel(scene.chapter) || `第 ${stepNo} 幕`;
+            const chLabel =
+              cleanChapterLabel(scene.chapter) || (isEn ? `Part ${stepNo}` : `第 ${stepNo} 幕`);
             return (
               <React.Fragment key={scene.id || stepNo}>
                 <div

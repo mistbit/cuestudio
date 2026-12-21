@@ -3,6 +3,7 @@ import { interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { HighlighterSweep, NoteStamp } from "../components/HandDrawn";
 import { NoteCard, StatusPill } from "../components/NotebookPrimitives";
 import { NOTEBOOK_THEME } from "../theme";
+import { useStudioLang } from "../language";
 import type { TimelineScene } from "../types";
 
 export interface CompareRowItem {
@@ -49,17 +50,22 @@ const DEFAULT_ROWS: CompareRowItem[] = [
 export const CompareMatrixScene: React.FC<{ scene: TimelineScene }> = ({ scene }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const isEn = useStudioLang() === "en";
   const p = (scene.props || {}) as CompareMatrixProps;
 
-  const badge = p.badge || "COMPARE · 选型对比";
-  const leftLabel = p.leftLabel || "本项目方案";
-  const rightLabel = p.rightLabel || "传统方案";
+  const badge = p.badge || (isEn ? "COMPARE" : "COMPARE · 选型对比");
+  const leftLabel = p.leftLabel || (isEn ? "This Approach" : "本项目方案");
+  const rightLabel = p.rightLabel || (isEn ? "Baseline" : "传统方案");
   const rows = Array.isArray(p.rows) && p.rows.length > 0 ? p.rows.slice(0, 4) : DEFAULT_ROWS;
-  const caveatTitle = p.caveatTitle || "真实局限与注意事项";
+  const caveatTitle = p.caveatTitle || (isEn ? "Trade-offs & Limits" : "真实局限与注意事项");
   const caveatPoints =
     Array.isArray(p.caveatPoints) && p.caveatPoints.length > 0
       ? p.caveatPoints.slice(0, 3)
-      : ["版本迭代较快，接入生产前建议固定版本号并跑完回归检查"];
+      : [
+          isEn
+            ? "Pin versions and run regression checks before production rollout."
+            : "版本迭代较快，接入生产前建议固定版本号并跑完回归检查",
+        ];
 
   const cueVals = Object.values(scene.cues || {}).sort((a, b) => a - b);
   const rowTriggers = rows.map((row, idx) => {
@@ -113,7 +119,7 @@ export const CompareMatrixScene: React.FC<{ scene: TimelineScene }> = ({ scene }
               color: NOTEBOOK_THEME.colors.ink,
             }}
           >
-            {scene.title || "横向对比与真实工程边界"}
+            {scene.title || (isEn ? "Side-by-Side Comparison" : "横向对比与真实工程边界")}
           </h2>
         </div>
         <NoteStamp text="HONEST REVIEW" startFrame={caveatF} rotateDeg={-2.5} />
@@ -270,7 +276,7 @@ export const CompareMatrixScene: React.FC<{ scene: TimelineScene }> = ({ scene }
       >
         <div style={{ flexShrink: 0 }}>
           <StatusPill tone="amber" style={{ marginBottom: 6 }}>
-            工程实话
+            {isEn ? "REAL TALK" : "工程实话"}
           </StatusPill>
           <div
             style={{
