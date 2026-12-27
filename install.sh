@@ -92,7 +92,7 @@ resolve_abs_path() {
     p="$PWD/$p"
   fi
   if command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$p"
+    python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$p"
   else
     printf '%s' "${p%/}"
   fi

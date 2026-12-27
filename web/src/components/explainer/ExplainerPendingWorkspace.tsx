@@ -8,6 +8,7 @@ import {
   Loader2,
   RotateCcw,
   Sparkles,
+  StopCircle,
   Trash2,
 } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
@@ -167,6 +168,7 @@ export function ExplainerPendingWorkspace({
     selectExplainerEpisode,
     triggerExplainerPrompt,
     dismissExplainerJob,
+    cancelExplainerJob,
     navigateToView,
   } = useStudio();
 
@@ -174,7 +176,7 @@ export function ExplainerPendingWorkspace({
 
   const job = item.active_job || item.failed_job;
   const isLive = isExplainerJobLive(job);
-  const isFailed = job?.state === "failed";
+  const isFailed = job?.state === "failed" || job?.state === "cancelled";
   const stageKey = job?.progress?.stage || job?.state || "starting";
   const stageLabel = EXPLAINER_STAGE_NAMES[stageKey] || "后台执行中";
   const pct = job ? getExplainerJobPercent(job) : null;
@@ -224,8 +226,26 @@ export function ExplainerPendingWorkspace({
             {isLive && (
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
             )}
-            <span>{isFailed ? "任务失败" : stageLabel}</span>
+            <span>
+              {job?.state === "cancelled"
+                ? "已取消"
+                : isFailed
+                  ? "任务失败"
+                  : stageLabel}
+            </span>
           </StatusPill>
+
+          {isLive && job && (
+            <Button
+              size="sm"
+              variant="danger"
+              pill
+              onClick={() => void cancelExplainerJob(job.job_id)}
+            >
+              <StopCircle className="h-3.5 w-3.5" />
+              取消生成
+            </Button>
+          )}
 
           {isFailed && job && (
             <>

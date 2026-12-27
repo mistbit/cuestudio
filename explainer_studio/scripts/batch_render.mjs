@@ -33,6 +33,113 @@ function logInfo(msg) {
   process.stdout.write(`${msg}\n`);
 }
 
+function ensurePublicLink(bundleDir, publicDir) {
+  if (!fs.existsSync(publicDir) || process.platform === "win32") {
+    return true;
+  }
+  const linkPath = path.join(bundleDir, "public");
+  try {
+    const targetReal = fs.realpathSync(publicDir);
+    if (fs.existsSync(linkPath) && fs.realpathSync(linkPath) === targetReal) {
+      return true;
+    }
+  } catch {
+    // Broken link or moved directory; recreate symlink below
+  }
+  try {
+    fs.rmSync(linkPath, { recursive: true, force: true });
+    fs.symlinkSync(publicDir, linkPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function pruneOldBundles(cacheRoot, keepDirName, maxKeep = 2) {
+  try {
+    const entries = fs
+      .readdirSync(cacheRoot, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && d.name.startsWith("bundle_") && d.name !== keepDirName)
+      .map((d) => {
+        const full = path.join(cacheRoot, d.name);
+        let mtimeMs = 0;
+        try {
+          mtimeMs = fs.statSync(full).mtimeMs;
+        } catch {
+          // ignore
+        }
+        return { name: d.name, full, mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const old of entries.slice(Math.max(0, maxKeep - 1))) {
+      fs.rmSync(old.full, { recursive: true, force: true });
+    }
+  } catch {
+    // Non-fatal cache pruning
+  }
+}
+
+async function resolveOrBuildBundle({ entryPoint, publicDir, bundleCacheDir, jobCount }) {
+  const tBundle0 = performance.now();
+  if (bundleCacheDir) {
+    const resolvedCache = path.resolve(bundleCacheDir);
+    const hasJs = fs.existsSync(path.join(resolvedCache, "bundle.js"));
+    const hasHtml = fs.existsSync(path.join(resolvedCache, "index.html"));
+    if (hasJs && hasHtml && ensurePublicLink(resolvedCache, publicDir)) {
+      logInfo(
+        `[BatchWorker] Reusing cached bundle (${path.basename(resolvedCache)}) for ${jobCount} job(s) in ${(
+          (performance.now() - tBundle0) /
+          1000
+        ).toFixed(2)}s`
+      );
+      return resolvedCache;
+    }
+
+    const cacheRoot = path.dirname(resolvedCache);
+    fs.mkdirSync(cacheRoot, { recursive: true });
+    const stagingDir = path.join(
+      cacheRoot,
+      `.staging_${process.pid}_${Date.now().toString(36)}`
+    );
+    logInfo(
+      `[BatchWorker] Bundling ${path.relative(STUDIO_DIR, entryPoint)} into disk cache (${path.basename(resolvedCache)}) for ${jobCount} job(s)...`
+    );
+    try {
+      await bundle({
+        entryPoint,
+        publicDir,
+        outDir: stagingDir,
+        symlinkPublicDir: true,
+        enableCaching: true,
+      });
+      if (fs.existsSync(resolvedCache)) {
+        fs.rmSync(resolvedCache, { recursive: true, force: true });
+      }
+      fs.renameSync(stagingDir, resolvedCache);
+      pruneOldBundles(cacheRoot, path.basename(resolvedCache), 2);
+      logInfo(
+        `[BatchWorker] Bundle cached in ${((performance.now() - tBundle0) / 1000).toFixed(2)}s`
+      );
+      return resolvedCache;
+    } catch (err) {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+      throw err;
+    }
+  }
+
+  logInfo(
+    `[BatchWorker] Bundling ${path.relative(STUDIO_DIR, entryPoint)} once for ${jobCount} job(s)...`
+  );
+  const serveUrl = await bundle({
+    entryPoint,
+    publicDir,
+    symlinkPublicDir: true,
+    enableCaching: true,
+  });
+  logInfo(`[BatchWorker] Bundle ready in ${((performance.now() - tBundle0) / 1000).toFixed(2)}s`);
+  return serveUrl;
+}
+
 async function main() {
   const manifestPath = process.argv[2];
   if (!manifestPath) {
@@ -47,20 +154,18 @@ async function main() {
 
   const entryPoint = path.resolve(STUDIO_DIR, manifest.entryPoint || "src/index.ts");
   const publicDir = path.resolve(STUDIO_DIR, manifest.publicDir || "public");
+  const bundleCacheDir = manifest.bundleCacheDir ? String(manifest.bundleCacheDir) : null;
   const concurrency = Math.max(1, Number(manifest.concurrency || 4));
   const timeoutInMilliseconds = Math.max(15000, Number(manifest.timeoutInMilliseconds || 90000));
   const browserExecutable = manifest.browserExecutable || null;
   const videoOpts = manifest.videoOptions || {};
 
-  const tBundle0 = performance.now();
-  logInfo(`[BatchWorker] Bundling ${path.relative(STUDIO_DIR, entryPoint)} once for ${jobs.length} job(s)...`);
-  const serveUrl = await bundle({
+  const serveUrl = await resolveOrBuildBundle({
     entryPoint,
     publicDir,
-    symlinkPublicDir: true,
-    enableCaching: true,
+    bundleCacheDir,
+    jobCount: jobs.length,
   });
-  logInfo(`[BatchWorker] Bundle ready in ${((performance.now() - tBundle0) / 1000).toFixed(2)}s`);
 
   const tBrowser0 = performance.now();
   const browserOpts = browserExecutable

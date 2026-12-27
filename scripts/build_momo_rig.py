@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+
 import cv2
 import numpy as np
 from PIL import Image
@@ -556,7 +557,6 @@ def save_cropped_rgba(bgr: np.ndarray, alpha: np.ndarray, out_path: Path, pad: i
     # Clean zero-alpha RGB premultiplication hygiene (prevent dark halos on CSS scaling)
     # Dilate foreground RGB into transparent 2px margin
     fg_bin = (crop_a > 128).astype(np.uint8)
-    inv_fg = (1 - fg_bin) * 255
     # Only inpaint 3px margin outside alpha
     margin = cv2.dilate(fg_bin, np.ones((7, 7), np.uint8)) & (1 - fg_bin)
     if np.count_nonzero(margin) > 0:

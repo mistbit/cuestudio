@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -76,7 +77,10 @@ def _copy_atomic(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dst.parent) as tmp:
         tmp_f = Path(tmp) / src.name
-        shutil.copy2(src, tmp_f)
+        try:
+            os.link(src, tmp_f)
+        except OSError:
+            shutil.copy2(src, tmp_f)
         tmp_f.replace(dst)
 
 

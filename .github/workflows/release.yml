@@ -41,7 +41,10 @@ jobs:
           npm --prefix web ci
           npm --prefix web run typecheck
           npm --prefix web run build
+          npm --prefix explainer_studio ci
+          npm --prefix explainer_studio run typecheck
           node --check hex_evidence.cjs
+          node --check explainer_studio/scripts/batch_render.mjs
           sh -n studio
           bash -n studio-ui.sh
           bash -n studio-schedule.sh
@@ -49,8 +52,7 @@ jobs:
 
       - name: Run unit tests
         run: |
-          mkdir -p .cache/tmp
-          TMPDIR="$PWD/.cache/tmp" uv run python -m unittest discover -s tests -v
+          uv run pytest -v --basetemp=/tmp/cuestudio-pytest
 
   github-release:
     needs: verify

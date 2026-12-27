@@ -18,6 +18,8 @@ from youtube_publish import (
     load_connection,
     oauth_config,
     publish_video_file,
+)
+from youtube_publish import (
     status as youtube_status,
 )
 

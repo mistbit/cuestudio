@@ -3,8 +3,19 @@ import { ChevronDown, Plus, SlidersHorizontal, Trash2, Volume2 } from "lucide-re
 import { useStudio } from "../../context/StudioContext";
 import { explainerApi } from "../../lib/api";
 import { cn } from "../../lib/format";
-import type { ExplainerJob } from "../../lib/types";
+import type { ExplainerJob, ExplainerMeta, ExplainerSpeaker, ExplainerTtsProvider } from "../../lib/types";
 import { Button, Card, Field, Subcard, Switch } from "../ui/Primitives";
+
+function speakersForProvider(
+  meta: ExplainerMeta | null | undefined,
+  provider?: ExplainerTtsProvider,
+): ExplainerSpeaker[] {
+  if (provider === "mlx") return meta?.mlx_speakers || [];
+  if (provider === "edge") return meta?.edge_speakers || [];
+  if (provider === "openai") return meta?.openai_speakers || [];
+  if (provider === "http") return meta?.http_speakers || [];
+  return meta?.volc_speakers || [];
+}
 
 function renderHighlightedHeadline(
   headline: string,
@@ -86,10 +97,7 @@ export function ExplainerVoiceCover() {
   const [showAudition, setShowAudition] = useState(auditions.length > 0);
   const [showAdvancedVoice, setShowAdvancedVoice] = useState(false);
 
-  const speakers =
-    explainerScript?.tts_provider === "mlx"
-      ? explainerMeta?.mlx_speakers || []
-      : explainerMeta?.volc_speakers || [];
+  const speakers = speakersForProvider(explainerMeta, explainerScript?.tts_provider);
   const studioCharacters = explainerMeta?.studio_characters?.length
     ? explainerMeta.studio_characters
     : [
@@ -775,11 +783,8 @@ export function ExplainerVoiceCover() {
               <select
                 value={explainerScript.tts_provider}
                 onChange={(e) => {
-                  const nextProv = e.target.value as "volc" | "mlx";
-                  const nextList =
-                    nextProv === "mlx"
-                      ? explainerMeta?.mlx_speakers || []
-                      : explainerMeta?.volc_speakers || [];
+                  const nextProv = e.target.value as ExplainerTtsProvider;
+                  const nextList = speakersForProvider(explainerMeta, nextProv);
                   updateExplainerScript((prev) => ({
                     ...prev,
                     tts_provider: nextProv,
@@ -788,8 +793,11 @@ export function ExplainerVoiceCover() {
                 }}
                 className="apple-input w-full"
               >
-                <option value="volc">火山引擎豆包语音 (volc)</option>
-                <option value="mlx">本机 Apple Silicon Qwen3-TTS (mlx)</option>
+                <option value="volc">火山引擎豆包语音 Seed-TTS V3 (volc)</option>
+                <option value="edge">微软 Edge 在线神经语音 · 免 Key 词级对齐 (edge)</option>
+                <option value="mlx">本机 Apple Silicon Qwen3-TTS 离线 (mlx)</option>
+                <option value="openai">OpenAI / 兼容语音网关 (openai)</option>
+                <option value="http">自定义本地 / 私有 HTTP 语音服务 (http)</option>
               </select>
             </Field>
 

@@ -344,11 +344,12 @@ class OpenSourceConfigTests(unittest.TestCase):
                 openai_cls=RecoverClient,
             )
             self.assertEqual(text, '{"recovered":true}')
-            self.assertEqual(len(seen_recover), 3)
+            self.assertEqual(len(seen_recover), 4)
             self.assertNotIn("reasoning_effort", seen_recover[0])
             self.assertNotIn("extra_body", seen_recover[0])
-            self.assertEqual(seen_recover[1].get("extra_body"), {"thinking": {"type": "disabled"}})
-            self.assertEqual(seen_recover[2].get("reasoning_effort"), "none")
+            self.assertEqual(seen_recover[1].get("extra_body"), {"enable_thinking": False})
+            self.assertEqual(seen_recover[2].get("extra_body"), {"thinking": {"type": "disabled"}})
+            self.assertEqual(seen_recover[3].get("reasoning_effort"), "none")
 
         # 3. Medium reasoning hitting length boosts max_tokens, and raises LLMError if still empty.
         seen_boost: list[dict] = []

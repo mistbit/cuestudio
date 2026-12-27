@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { FolderPlus, GitBranch, Paperclip, Settings2, Sparkles, X } from "lucide-react";
+import { FolderPlus, GitBranch, Paperclip, Radar, Settings2, Sparkles, X } from "lucide-react";
 import { useStudio } from "../../context/StudioContext";
 import { explainerApi, explainerUploadMedia } from "../../lib/api";
 import {
@@ -12,8 +12,10 @@ import type {
   ExplainerDetail,
   ExplainerEditorialPreset,
   ExplainerJob,
+  ExplainerTopicItem,
 } from "../../lib/types";
 import { Button, Switch } from "../ui/Primitives";
+import { ExplainerTopicDrawer } from "./ExplainerTopicDrawer";
 
 const AUTO_BUILD_STORAGE_KEY = "cuestudio_explainer_auto_build";
 
@@ -169,7 +171,15 @@ function formatDurShort(sec: number): string {
   return Number.isInteger(mins) ? `${mins}m` : `${mins.toFixed(1)}m`;
 }
 
-export function ExplainerDirector() {
+interface ExplainerDirectorProps {
+  topicDrawerOpen?: boolean;
+  onTopicDrawerOpenChange?: (open: boolean) => void;
+}
+
+export function ExplainerDirector({
+  topicDrawerOpen,
+  onTopicDrawerOpenChange,
+}: ExplainerDirectorProps = {}) {
   const {
     explainerMeta,
     activeExplainerSeries,
@@ -235,6 +245,18 @@ export function ExplainerDirector() {
   }, []);
   const [focused, setFocused] = useState(false);
   const [optsOpen, setOptsOpen] = useState(false);
+  const [internalTopicOpen, setInternalTopicOpen] = useState(false);
+  const topicOpen = topicDrawerOpen ?? internalTopicOpen;
+  const setTopicOpen = useCallback(
+    (next: boolean) => {
+      if (onTopicDrawerOpenChange) {
+        onTopicDrawerOpenChange(next);
+      } else {
+        setInternalTopicOpen(next);
+      }
+    },
+    [onTopicDrawerOpenChange],
+  );
 
   const dockRef = useRef<HTMLDivElement | null>(null);
   const repoInputRef = useRef<HTMLInputElement | null>(null);
@@ -510,6 +532,96 @@ export function ExplainerDirector() {
       setSubmitting(false);
     }
   };
+
+  const handleSelectTopic = useCallback(
+    (topic: ExplainerTopicItem) => {
+      const willShowRepoBar =
+        activeExplainerSeries.kind === "github_repo" || activePreset === "oss_alt";
+      setPromptMode("new");
+      if (topic.repo_url && willShowRepoBar) {
+        setRepoInput(topic.repo_url);
+        setPromptText(topic.prompt);
+      } else if (topic.repo_url) {
+        setRepoInput("");
+        setPromptText(
+          topic.prompt.includes(topic.repo_url)
+            ? topic.prompt
+            : `${topic.prompt}\n参考仓库：${topic.repo_url}`,
+        );
+      } else {
+        if (willShowRepoBar) setRepoInput("");
+        setPromptText(topic.prompt);
+      }
+      if (topic.recommended_duration_sec) {
+        setDurationSec(topic.recommended_duration_sec);
+      }
+      setTopicOpen(false);
+      setFocused(true);
+      notice(`已填入选题「${topic.title}」（已切换为新建一集，可直接微调或发送）`);
+      window.requestAnimationFrame(() => {
+        const ta = textareaRef.current;
+        if (ta) {
+          ta.focus();
+          const len = ta.value.length;
+          ta.setSelectionRange(len, len);
+        }
+      });
+    },
+    [activeExplainerSeries.kind, activePreset, notice, setTopicOpen],
+  );
+
+  const handleDirectGenerateTopic = useCallback(
+    async (topic: ExplainerTopicItem) => {
+      try {
+        const parsedTopicRepo = topic.repo_url ? parseGithubRepoInput(topic.repo_url) : null;
+        const job = await explainerApi<ExplainerJob>("generate", {
+          method: "POST",
+          body: {
+            prompt: topic.prompt || topic.title,
+            mode: "new",
+            repo_url: parsedTopicRepo ? parsedTopicRepo.url : null,
+            series_id: activeExplainerSeries.id,
+            series_title: activeExplainerSeries.title,
+            editorial_preset: activePreset,
+            target_duration_sec: topic.recommended_duration_sec || durationSec,
+            speaker: speaker || null,
+            visual_style: visualStyle,
+            studio_character: studioCharacter,
+            studio_mascot: studioMascot,
+            studio_transitions: studioTransitions,
+            auto_source_media: autoSourceMedia,
+            auto_build: autoBuild,
+          },
+        });
+        setTopicOpen(false);
+        trackExplainerJob(job, { focusEpisode: true });
+        const epNum = extractEpisodeNumber(job.episode_id, job.episode_number);
+        notice(
+          autoBuild
+            ? `已根据推荐选题启动 EP${epNum}（${activeExplainerSeries.title}）AI 配料并渲染成片`
+            : `已根据推荐选题启动 EP${epNum}（${activeExplainerSeries.title}）AI 编排剧本`,
+        );
+      } catch (err) {
+        notice(err instanceof Error ? err.message : "启动选题生成失败");
+      }
+    },
+    [
+      activeExplainerSeries.id,
+      activeExplainerSeries.title,
+      activePreset,
+      autoBuild,
+      autoSourceMedia,
+      durationSec,
+      notice,
+      setTopicOpen,
+      speaker,
+      studioCharacter,
+      studioMascot,
+      studioTransitions,
+      trackExplainerJob,
+      visualStyle,
+    ],
+  );
 
   const showQuickChips =
     focused && (showRepoBar ? !repoInput.trim() && !promptText.trim() : !promptText.trim());
@@ -1037,6 +1149,23 @@ export function ExplainerDirector() {
                   </span>
                 </button>
               )}
+
+              <button
+                type="button"
+                id="exp-topic-radar-btn"
+                onClick={() => {
+                  setOptsOpen(false);
+                  setTopicOpen(true);
+                }}
+                title="结合实时热点分析，让 AI 推荐爆款选题并评分"
+                className={cn(
+                  "inline-flex h-7 items-center gap-1 rounded-full border border-[var(--edge)] bg-[var(--surface)]/85 px-2.5 text-[11px] font-semibold text-[var(--accent-text)] transition hover:border-[var(--accent)] hover:bg-[var(--accent-soft)]",
+                  topicOpen && "border-[var(--accent)] bg-[var(--accent-soft)]",
+                )}
+              >
+                <Radar className="h-3.5 w-3.5" />
+                <span>AI 选题</span>
+              </button>
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
@@ -1081,6 +1210,22 @@ export function ExplainerDirector() {
           </div>
         </div>
       </div>
+
+      <ExplainerTopicDrawer
+        open={topicOpen}
+        onClose={() => setTopicOpen(false)}
+        series={activeExplainerSeries}
+        llmReady={Boolean(llm?.ready)}
+        llmModel={rawModel}
+        autoBuild={autoBuild}
+        onOpenLlmSettings={() => {
+          setTopicOpen(false);
+          navigateToView("environment", { envTab: "llm" });
+        }}
+        onSelectTopic={handleSelectTopic}
+        onDirectGenerateTopic={handleDirectGenerateTopic}
+        onNotice={notice}
+      />
     </div>
   );
 }

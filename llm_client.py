@@ -330,9 +330,9 @@ def _openai_complete_with_recovery(
     if finish_reason != "length" and not has_reasoning:
         return (content, effective_req) if return_effective else content
 
-    # Recovery 1: when reasoning_effort is off (or hidden thinking ate tokens), explicitly disable thinking
+    # Recovery 1: when reasoning_effort is off (yet hidden thinking ate tokens), explicitly disable thinking
     # across all major OpenAI-compatible gateway conventions (vLLM/SGLang/OpenKodo/DeepSeek/OpenAI).
-    if effort == "off" or has_reasoning:
+    if effort == "off":
         cur_eb = effective_req.get("extra_body") if isinstance(effective_req.get("extra_body"), dict) else {}
         disable_candidates: list[dict[str, Any]] = []
         if "enable_thinking" not in cur_eb:
@@ -544,8 +544,10 @@ def resolve_llm_config() -> dict[str, Any]:
     )
     try:
         max_tokens = max(1024, min(32768, int(raw_max))) if raw_max else 4096
+        max_tokens_configured = bool(raw_max)
     except ValueError:
         max_tokens = 4096
+        max_tokens_configured = False
 
     is_local = is_local_endpoint(base_url)
     key_configured = bool(api_key)
@@ -558,6 +560,7 @@ def resolve_llm_config() -> dict[str, Any]:
         "model": model,
         "reasoning_effort": effort,
         "max_tokens": max_tokens,
+        "max_tokens_configured": max_tokens_configured,
         "is_local": is_local,
         "key_configured": key_configured,
         "ready": ready,
@@ -602,7 +605,11 @@ def complete_json(
     if provider == "openai":
         cls = openai_cls or OpenAI
         req_key = api_key or "ollama"
-        eff_max_tokens = max(int(max_tokens), int(cfg.get("max_tokens") or 0))
+        eff_max_tokens = (
+            max(int(max_tokens), int(cfg.get("max_tokens") or 0))
+            if cfg.get("max_tokens_configured")
+            else int(max_tokens)
+        )
         kwargs: dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -612,12 +619,16 @@ def complete_json(
         if effort in ("low", "medium", "high"):
             kwargs["reasoning_effort"] = effort
         elif effort == "off" and _prefers_explicit_thinking_disabled(model):
-            # Send both DeepSeek-native and vLLM/OpenKodo/Qwen3 thinking-disable flags;
-            # `_openai_create_with_fallback` degrades gracefully if a strict gateway rejects either.
-            kwargs["extra_body"] = {
-                "thinking": {"type": "disabled"},
-                "enable_thinking": False,
-            }
+            host_low = (urlsplit(base_url).hostname or "").lower()
+            if host_low == "api.deepseek.com" or host_low.endswith(".deepseek.com"):
+                kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+            else:
+                # Third-party gateways (vLLM/OpenKodo/Qwen3/SiliconFlow): send both flags;
+                # `_openai_create_with_fallback` degrades gracefully if a strict gateway rejects either.
+                kwargs["extra_body"] = {
+                    "thinking": {"type": "disabled"},
+                    "enable_thinking": False,
+                }
         use_pool = openai_cls is None and cls is _REAL_OPENAI_CLS
         cap_key = (base_url, model, effort) if use_pool else None
         req_kwargs = _apply_cached_openai_caps(kwargs, cap_key)

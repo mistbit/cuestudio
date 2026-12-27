@@ -1,5 +1,6 @@
 """Local editorial workspace for Hex2077 issues and their production assets."""
 
+import asyncio
 import base64
 import fcntl
 import hashlib
@@ -13,12 +14,12 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 import wave
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
-from time import monotonic
 from typing import Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -27,7 +28,13 @@ import httpx
 import numpy as np
 from dotenv import dotenv_values
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -3112,6 +3119,96 @@ def create_app(
         auto_spawn_worker=auto_spawn_batch_worker,
     )
 
+    explainer_router = build_explainer_router(
+        episodes_dir=explainer_episodes_dir,
+        output_dir=explainer_output_dir,
+    )
+    explainer_jobs = explainer_router.explainer_jobs  # type: ignore[attr-defined]
+
+    def _sqlite_wal_sig(db_path: Path) -> tuple[int, int, int, int]:
+        try:
+            st = db_path.stat()
+            d_m, d_s = st.st_mtime_ns, st.st_size
+        except OSError:
+            d_m, d_s = 0, 0
+        wal_path = Path(f"{db_path}-wal")
+        try:
+            wst = wal_path.stat()
+            w_m, w_s = wst.st_mtime_ns, wst.st_size
+        except OSError:
+            w_m, w_s = 0, 0
+        return (d_m, d_s, w_m, w_s)
+
+    def _all_news_wal_sigs() -> tuple[tuple[str, tuple[int, int, int, int]], ...]:
+        items: list[tuple[str, tuple[int, int, int, int]]] = []
+        for cid, croot in sorted(all_channel_roots_map().items()):
+            items.append((cid, _sqlite_wal_sig(croot / ".tasks" / "history.sqlite3")))
+        return tuple(items)
+
+    @app.get("/api/events")
+    async def live_events_stream(
+        request: Request,
+        channel: str = DEFAULT_CHANNEL,
+        once: bool = False,
+    ):
+        ch_obj, _, ch_store = ctx(channel)
+
+        async def _stream():
+            last_news_sig: object = None
+            last_batch_sig: object = None
+            last_exp_seq: int | None = None
+            last_heartbeat = time.monotonic()
+
+            while True:
+                if not once and await request.is_disconnected():
+                    break
+                cur_news_sig = (ch_obj.id, _all_news_wal_sigs())
+                cur_batch_sig = _sqlite_wal_sig(batch_store.db)
+                cur_exp_seq = explainer_jobs.change_seq()
+
+                payload: dict[str, object] = {"channel": ch_obj.id}
+                changed = False
+
+                if cur_news_sig != last_news_sig:
+                    last_news_sig = cur_news_sig
+                    payload["tasks"] = ch_store.history()
+                    payload["channel_active"] = channel_active_counts()
+                    changed = True
+
+                if cur_batch_sig != last_batch_sig:
+                    last_batch_sig = cur_batch_sig
+                    payload["batch_active_counts"] = batch_store.active_counts()
+                    payload["batch_pinned_plans"] = [
+                        p for p in batch_store.list_plans() if p.get("pinned")
+                    ]
+                    changed = True
+
+                if cur_exp_seq != last_exp_seq:
+                    last_exp_seq = cur_exp_seq
+                    payload["explainer_jobs"] = explainer_jobs.list_jobs()
+                    changed = True
+
+                if changed:
+                    last_heartbeat = time.monotonic()
+                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                    if once:
+                        break
+                elif (time.monotonic() - last_heartbeat) >= 15.0:
+                    last_heartbeat = time.monotonic()
+                    yield ": keepalive\n\n"
+
+                await asyncio.sleep(0.85)
+
+        return StreamingResponse(
+            _stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     @app.post("/api/maintenance/cleanup")
     def maintenance_cleanup(body: CleanupRequest | None = None, channel: str = DEFAULT_CHANNEL):
         ch_obj, ch_root, _ = ctx(channel)
@@ -3121,6 +3218,10 @@ def create_app(
         other_busy = (
             bool(active_counts)
             or batch_store.active_counts()["total"] > 0
+            or any(
+                j.get("state") in ("queued", "running")
+                for j in explainer_jobs.list_jobs()
+            )
             or bilibili_publish.is_biliup_installing()
             or model_hub.is_model_downloading()
         )
@@ -3135,12 +3236,7 @@ def create_app(
         )
 
     app.include_router(batch_router)
-    app.include_router(
-        build_explainer_router(
-            episodes_dir=explainer_episodes_dir,
-            output_dir=explainer_output_dir,
-        )
-    )
+    app.include_router(explainer_router)
     static_dir = WEB_DIST if (WEB_DIST / "index.html").is_file() else WEB
     app.mount("/", StaticFiles(directory=static_dir, html=True), name="editor")
     return app

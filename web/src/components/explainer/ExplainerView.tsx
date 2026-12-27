@@ -5,6 +5,7 @@ import {
   Loader2,
   Play,
   Plus,
+  Radar,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -162,6 +163,7 @@ export function ExplainerView() {
   const [autoCasting, setAutoCasting] = useState(false);
   const [mediaPickerSceneId, setMediaPickerSceneId] = useState<string | null>(null);
   const [mediaCountOverride, setMediaCountOverride] = useState<number | null>(null);
+  const [topicDrawerOpen, setTopicDrawerOpen] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
@@ -202,6 +204,9 @@ export function ExplainerView() {
     const all = [
       ...(explainerMeta?.volc_speakers || []),
       ...(explainerMeta?.mlx_speakers || []),
+      ...(explainerMeta?.edge_speakers || []),
+      ...(explainerMeta?.openai_speakers || []),
+      ...(explainerMeta?.http_speakers || []),
     ];
     return all.find((s) => s.id === speakerId)?.name || speakerId;
   };
@@ -618,7 +623,10 @@ export function ExplainerView() {
           </div>
 
           {/* Floating Centered Bottom AI Command Bar */}
-          <ExplainerDirector />
+          <ExplainerDirector
+            topicDrawerOpen={topicDrawerOpen}
+            onTopicDrawerOpenChange={setTopicDrawerOpen}
+          />
 
           <ExplainerAdvancedDrawer
             expandedScenes={expandedScenes}
@@ -660,7 +668,10 @@ export function ExplainerView() {
       ) : currentPendingItem ? (
         <>
           <ExplainerPendingWorkspace item={currentPendingItem} />
-          <ExplainerDirector />
+          <ExplainerDirector
+            topicDrawerOpen={topicDrawerOpen}
+            onTopicDrawerOpenChange={setTopicDrawerOpen}
+          />
         </>
       ) : (
         <div className="mx-auto max-w-[820px] space-y-6 pb-8">
@@ -725,7 +736,15 @@ export function ExplainerView() {
                 </button>
               ))}
             </div>
-            <div className="mt-4 flex justify-center gap-2">
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              <Button
+                variant="primary"
+                pill
+                onClick={() => setTopicDrawerOpen(true)}
+              >
+                <Radar className="h-3.5 w-3.5" />
+                AI 热点推荐选题
+              </Button>
               <Button
                 variant="secondary"
                 pill
@@ -736,7 +755,10 @@ export function ExplainerView() {
               </Button>
             </div>
           </Card>
-          <ExplainerDirector />
+          <ExplainerDirector
+            topicDrawerOpen={topicDrawerOpen}
+            onTopicDrawerOpenChange={setTopicDrawerOpen}
+          />
         </div>
       )}
     </div>

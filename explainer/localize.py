@@ -75,7 +75,7 @@ def _extract_json_object(raw: str) -> dict[str, Any]:
         start = text.find("{")
         end = text.rfind("}")
         if start < 0 or end <= start:
-            raise ValueError(f"LLM 未返回有效 JSON：{text[:200]}")
+            raise ValueError(f"LLM 未返回有效 JSON：{text[:200]}") from None
         parsed = json.loads(text[start : end + 1])
     if not isinstance(parsed, dict):
         raise ValueError("LLM 翻译结果不是 JSON 对象")

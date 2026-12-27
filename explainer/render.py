@@ -14,9 +14,16 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from broadcast import _supports_videotoolbox, parse_loudness_stderr, video_encoder_args
+from broadcast import _supports_videotoolbox, video_encoder_args
 from explainer.alignment import format_bilibili_chapters
-from media_utils import resolve_ffmpeg, resolve_ffprobe
+from media_utils import (
+    check_job_cancelled,
+    heavy_compute_lock,
+    resolve_cache_dir,
+    resolve_ffmpeg,
+    resolve_ffprobe,
+    track_job_subprocess,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 STUDIO_DIR = ROOT / "explainer_studio"
@@ -205,27 +212,31 @@ def run_remotion(
     cmd = [npx, "remotion", *args, *browser_executable_args(studio_dir=target_studio)]
     _emit_log(f"  [Remotion] {' '.join(cmd)}", log_fn)
 
-    proc = subprocess.Popen(
-        cmd,
-        cwd=target_studio,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
-    tail: list[str] = []
-    if proc.stdout is not None:
-        for raw_line in proc.stdout:
-            line = raw_line.rstrip("\r\n")
-            if line:
-                tail.append(line)
-                if len(tail) > 25:
-                    tail.pop(0)
-                _emit_log(f"    {line}", log_fn)
-    rc = proc.wait()
-    if rc != 0:
-        detail = "\n".join(tail[-8:])
-        raise RuntimeError(f"Remotion 命令失败（退出码 {rc}）：{detail}")
+    with heavy_compute_lock("remotion"):
+        proc = subprocess.Popen(
+            cmd,
+            cwd=target_studio,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        tail: list[str] = []
+        with track_job_subprocess(proc):
+            if proc.stdout is not None:
+                for raw_line in proc.stdout:
+                    check_job_cancelled()
+                    line = raw_line.rstrip("\r\n")
+                    if line:
+                        tail.append(line)
+                        if len(tail) > 25:
+                            tail.pop(0)
+                        _emit_log(f"    {line}", log_fn)
+            rc = proc.wait()
+        check_job_cancelled()
+        if rc != 0:
+            detail = "\n".join(tail[-8:])
+            raise RuntimeError(f"Remotion 命令失败（退出码 {rc}）：{detail}")
 
 
 _ORIGINAL_RUN_REMOTION = run_remotion
@@ -316,16 +327,29 @@ def run_remotion_batch(
             f"未检测到 {target_studio / 'node_modules'}，请先在 explainer_studio/ 执行 npm install。"
         )
 
+    bundle_cache_dir: str | None = None
+    if os.getenv("STUDIO_DISABLE_BUNDLE_CACHE", "").strip().lower() not in ("1", "true", "yes"):
+        src_digest = compute_studio_source_digest(studio_dir=target_studio)
+        pkg_file = target_studio / "package.json"
+        pkg_hash = (
+            hashlib.sha256(pkg_file.read_bytes()).hexdigest()[:8]
+            if pkg_file.is_file()
+            else "nopkg"
+        )
+        bundle_root = resolve_cache_dir(ROOT) / "remotion_bundle"
+        bundle_cache_dir = str(bundle_root / f"bundle_{src_digest}_{pkg_hash}")
+
     manifest = {
         "entryPoint": "src/index.ts",
         "publicDir": "public",
+        "bundleCacheDir": bundle_cache_dir,
         "browserExecutable": resolve_remotion_browser_executable(studio_dir=target_studio),
         "concurrency": concurrency,
         "timeoutInMilliseconds": 90000,
         "videoOptions": _remotion_encode_options(),
         "jobs": jobs,
     }
-    with tempfile.TemporaryDirectory() as tmp:
+    with heavy_compute_lock("remotion_batch"), tempfile.TemporaryDirectory() as tmp:
         manifest_path = Path(tmp) / "remotion_batch_manifest.json"
         manifest_path.write_text(
             json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
@@ -344,24 +368,27 @@ def run_remotion_batch(
             bufsize=1,
         )
         tail: list[str] = []
-        if proc.stdout is not None:
-            for raw_line in proc.stdout:
-                line = raw_line.rstrip("\r\n")
-                if not line:
-                    continue
-                if line.startswith("@@REMOTION_EVENT "):
-                    try:
-                        evt = json.loads(line[len("@@REMOTION_EVENT ") :])
-                        if on_job_event and isinstance(evt, dict):
-                            on_job_event(evt)
-                    except ValueError:
-                        pass
-                    continue
-                tail.append(line)
-                if len(tail) > 25:
-                    tail.pop(0)
-                _emit_log(f"    {line}", log_fn)
-        rc = proc.wait()
+        with track_job_subprocess(proc):
+            if proc.stdout is not None:
+                for raw_line in proc.stdout:
+                    check_job_cancelled()
+                    line = raw_line.rstrip("\r\n")
+                    if not line:
+                        continue
+                    if line.startswith("@@REMOTION_EVENT "):
+                        try:
+                            evt = json.loads(line[len("@@REMOTION_EVENT ") :])
+                            if on_job_event and isinstance(evt, dict):
+                                on_job_event(evt)
+                        except ValueError:
+                            pass
+                        continue
+                    tail.append(line)
+                    if len(tail) > 25:
+                        tail.pop(0)
+                    _emit_log(f"    {line}", log_fn)
+            rc = proc.wait()
+        check_job_cancelled()
         if rc != 0:
             detail = "\n".join(tail[-10:])
             raise RuntimeError(f"Remotion 批量渲染失败（退出码 {rc}）：{detail}")
@@ -427,9 +454,12 @@ def _copy_file_atomic(src: Path, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         tmp_file = Path(tmp) / src.name
-        with src.open("rb") as sf, tmp_file.open("wb") as df:
-            for chunk in iter(lambda: sf.read(1024 * 1024), b""):
-                df.write(chunk)
+        try:
+            os.link(src, tmp_file)
+        except OSError:
+            with src.open("rb") as sf, tmp_file.open("wb") as df:
+                for chunk in iter(lambda: sf.read(1024 * 1024), b""):
+                    df.write(chunk)
         tmp_file.replace(dest)
 
 
@@ -918,39 +948,7 @@ def concat_scene_mp4s_with_transitions(
         tmp_out.replace(out_mp4)
 
 
-def explainer_master_filter(ff: str, wav: Path, *, target_lufs: float = -13.0) -> str:
-    """Stereo-preserving broadcast mastering targeting -13 LUFS with gentle compression."""
-    pre_chain = (
-        "aresample=48000,"
-        "highpass=f=70,"
-        "equalizer=f=3400:t=q:w=1.2:g=1.4,"
-        "acompressor=threshold=-18dB:ratio=2.0:attack=8:release=120:makeup=1.5"
-    )
-    probe = subprocess.run(
-        [
-            ff,
-            "-nostats",
-            "-i",
-            str(wav),
-            "-af",
-            f"{pre_chain},ebur128=peak=true:framelog=quiet",
-            "-f",
-            "null",
-            "-",
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    gain = 0.0
-    input_i, _ = parse_loudness_stderr(probe.stderr)
-    if input_i is not None:
-        gain = max(-12.0, min(14.0, target_lufs - input_i))
-    return (
-        f"{pre_chain},"
-        f"volume={gain:.3f}dB,"
-        "alimiter=limit=0.8912:attack=5:release=60:level=0:latency=1"
-    )
+from cuestudio_sdk.mastering import explainer_master_filter  # noqa: F401
 
 
 def mux_video_and_audio(

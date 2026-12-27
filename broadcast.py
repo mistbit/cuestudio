@@ -8,11 +8,9 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import wave
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -20,7 +18,6 @@ import numpy as np
 from huggingface_hub import try_to_load_from_cache
 from scipy.signal import resample_poly
 
-from artwork import spaced_text
 from editorial import Beat
 from hexmedia import aligner_model_id, resolve_hf_cache_dir
 from job_progress import report, stage
@@ -31,158 +28,23 @@ from studio import H, Shot, W, envelope, text_bitmap
 FPS = 30
 
 
-@lru_cache(maxsize=8)
-def _supports_videotoolbox(ff: str) -> bool:
-    if sys.platform != "darwin":
-        return False
-    try:
-        out = subprocess.check_output(
-            [ff, "-hide_banner", "-encoders"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=5,
-        )
-        return "h264_videotoolbox" in out
-    except Exception:
-        return False
+from cuestudio_sdk import audio_utils as _sdk_audio
+from cuestudio_sdk.audio_utils import (  # noqa: F401
+    display_caption,
+    normalized,
+    parse_loudness_stderr,
+    phrases,
+)
+from cuestudio_sdk.audio_utils import (
+    level_voice_clip as _level_voice_clip,
+)
+from cuestudio_sdk.audio_utils import (
+    supports_videotoolbox as _supports_videotoolbox,
+)
 
 
 def video_encoder_args(ff: str, *, crf: str = "17") -> list[str]:
-    """Return FFmpeg H.264 encoder flags with explicit BT.709 HD color signaling."""
-    color_flags = [
-        "-colorspace",
-        "bt709",
-        "-color_primaries",
-        "bt709",
-        "-color_trc",
-        "bt709",
-        "-color_range",
-        "tv",
-    ]
-    choice = os.getenv("STUDIO_VIDEO_ENCODER", "auto").strip().lower()
-    if choice in ("auto", "videotoolbox", "h264_videotoolbox") and _supports_videotoolbox(ff):
-        quality = os.getenv("STUDIO_VT_QUALITY", "76").strip() or "76"
-        return [
-            "-c:v",
-            "h264_videotoolbox",
-            "-profile:v",
-            "high",
-            "-q:v",
-            quality,
-            "-pix_fmt",
-            "yuv420p",
-            *color_flags,
-        ]
-    return [
-        "-c:v",
-        "libx264",
-        "-profile:v",
-        "high",
-        "-preset",
-        "veryfast",
-        "-crf",
-        crf,
-        "-pix_fmt",
-        "yuv420p",
-        *color_flags,
-    ]
-
-
-def display_caption(text: str, lang: str = "zh") -> str:
-    """Strip trailing non-expressive punctuation and add clean optical spacing."""
-    s = (text or "").strip()
-    if not s:
-        return s
-    if lang == "en":
-        s = re.sub(r"[,;:\s]+$", "", s)
-        return re.sub(r"\s{2,}", " ", s).strip()
-    # Keep ？ and !, strip trailing commas, periods, semicolons, colons, enumeration commas.
-    s = re.sub(r"[，。；：、]+$", "", s)
-    s = re.sub(r"[，。；：、]+([”’」』])$", r"\1", s)
-    return spaced_text(s)
-
-
-def _split_long_en_clause(clause: str, limit: int = 56) -> list[str]:
-    words = clause.split()
-    if len(clause) <= limit or len(words) <= 2:
-        return [clause]
-    chunks, cur = [], ""
-    for w in words:
-        cand = f"{cur} {w}".strip()
-        if cur and len(cand) > limit:
-            chunks.append(cur)
-            cur = w
-        else:
-            cur = cand
-    if cur:
-        chunks.append(cur)
-    # Rebalance last tiny fragment if possible
-    if len(chunks) >= 2 and len(chunks[-1]) < 16:
-        prev_words = chunks[-2].split()
-        if len(prev_words) >= 4:
-            moved = prev_words.pop()
-            chunks[-2] = " ".join(prev_words)
-            chunks[-1] = f"{moved} {chunks[-1]}"
-    return chunks
-
-
-def phrases(line, lang: str = "zh"):
-    """Segment narration cleanly on clause boundaries."""
-    text = (line or "").strip()
-    if not text:
-        return [text]
-    if lang == "en":
-        raw_clauses = [
-            c.strip()
-            for c in re.split(r"(?<=[.!?;])\s+|(?<=,)\s+|(?<=—)\s*", text)
-            if c.strip()
-        ] or [text]
-        parts = []
-        for clause in raw_clauses:
-            parts.extend(_split_long_en_clause(clause, limit=56))
-        merged = []
-        for part in parts:
-            if (
-                merged
-                and len(merged[-1]) + 1 + len(part) <= 56
-                and not merged[-1].endswith((".", "!", "?", '."', '!"', '?"'))
-            ):
-                merged[-1] = f"{merged[-1]} {part}"
-            else:
-                merged.append(part)
-        result = []
-        for part in merged:
-            if result and len(part) < 18 and len(result[-1]) + 1 + len(part) <= 66:
-                result[-1] = f"{result[-1]} {part}"
-            else:
-                result.append(part)
-        if len(result) > 1 and len(result[0]) < 18 and len(result[0]) + 1 + len(result[1]) <= 66:
-            result[1] = f"{result[0]} {result[1]}"
-            result.pop(0)
-        return result
-    matches = re.findall(r".+?(?:[。！？；，]+[”’」』]?|$)", text)
-    parts = [m.strip() for m in matches if m.strip()] or [text]
-    merged = []
-    for part in parts:
-        if (
-            merged
-            and len(merged[-1]) + len(part) <= 23
-            and not merged[-1].endswith(("。", "？", "！", "。”", "？”", "！”"))
-        ):
-            merged[-1] += part
-        else:
-            merged.append(part)
-    # Prevent awkward tiny fragments (< 8 chars) from flashing alone on screen.
-    result = []
-    for part in merged:
-        if result and len(part) < 8 and len(result[-1]) + len(part) <= 28:
-            result[-1] += part
-        else:
-            result.append(part)
-    if len(result) > 1 and len(result[0]) < 8 and len(result[0]) + len(result[1]) <= 28:
-        result[1] = result[0] + result[1]
-        result.pop(0)
-    return result
+    return _sdk_audio.video_encoder_args(ff, crf=crf, supports_vt_fn=_supports_videotoolbox)
 
 
 def _stretch_wav(ff: str, src: Path, dst: Path, speed: float) -> Path:
@@ -220,10 +82,6 @@ def _stretch_wav(ff: str, src: Path, dst: Path, speed: float) -> Path:
     )
     tmp_path.replace(out_path)
     return out_path
-
-
-def normalized(text):
-    return "".join(ch.lower() for ch in text if ch.isalnum())
 
 
 def _news_align_cache_load(path: Path, line: str, lang: str, aligner_key: str) -> list[tuple[str, float]] | None:
@@ -349,24 +207,6 @@ def chapter_sound(length, rate):
     )
 
 
-def _level_voice_clip(samples: np.ndarray, target_rms: float = 0.096) -> np.ndarray:
-    """Normalize per-sentence voice loudness to eliminate TTS take-to-take volume jumps."""
-    if len(samples) == 0:
-        return samples
-    active = samples[np.abs(samples) > 0.012]
-    if len(active) < 64:
-        return samples
-    cur_rms = float(np.sqrt(np.mean(active * active)))
-    if cur_rms < 0.004:
-        return samples
-    gain = float(np.clip(target_rms / cur_rms, 0.42, 3.2))
-    leveled = samples * gain
-    peak = float(np.max(np.abs(leveled)))
-    if peak > 0.89:
-        leveled = np.tanh(leveled / 0.85) * 0.85
-    return leveled.astype(np.float32, copy=False)
-
-
 def _opening_toc_sfx(duration_samples: int, rate: int, card_count: int) -> np.ndarray:
     """Subtle crystalline UI cascade ticks + smooth zoom-through sub-whoosh for the opening TOC wall."""
     out = np.zeros(duration_samples, dtype=np.float32)
@@ -418,44 +258,6 @@ def internal_quiet(samples, rate):
         return None
     start, end = max(candidates, key=lambda interval: interval[1] - interval[0])
     return [round(int(n) * step / rate, 3) for n in (start, end)]
-
-
-_EBUR128_I_RE = re.compile(r"Integrated loudness:\s*I:\s*([-+]?\d+(?:\.\d+)?)\s*LUFS", re.S)
-_EBUR128_TP_RE = re.compile(r"True peak:\s*Peak:\s*([-+]?\d+(?:\.\d+)?)\s*dBFS", re.S)
-
-
-def parse_loudness_stderr(stderr: str) -> tuple[float | None, float | None]:
-    """Parse integrated loudness (LUFS) and true peak (dBFS) from FFmpeg ebur128 or loudnorm output."""
-    text = stderr or ""
-    # Fast path: ebur128=peak=true Summary block (5-7x faster than loudnorm 192kHz pass)
-    summary_pos = text.rfind("Summary:")
-    if summary_pos >= 0:
-        summary = text[summary_pos:]
-        m_i = _EBUR128_I_RE.search(summary)
-        m_tp = _EBUR128_TP_RE.search(summary)
-        if m_i:
-            try:
-                val_i = float(m_i.group(1))
-                val_tp = float(m_tp.group(1)) if m_tp else None
-                return (
-                    val_i if math.isfinite(val_i) else None,
-                    val_tp if (val_tp is not None and math.isfinite(val_tp)) else None,
-                )
-            except ValueError:
-                pass
-    # Compatibility fallback: loudnorm=print_format=json output (used by legacy callers/tests)
-    if "{" in text:
-        try:
-            measurement, _ = json.JSONDecoder().raw_decode(text[text.rindex("{") :])
-            raw_i = float(measurement["input_i"])
-            raw_tp = float(measurement["input_tp"]) if "input_tp" in measurement else None
-            return (
-                raw_i if math.isfinite(raw_i) else None,
-                raw_tp if (raw_tp is not None and math.isfinite(raw_tp)) else None,
-            )
-        except (ValueError, KeyError, TypeError):
-            pass
-    return None, None
 
 
 def master_filter(ff, wav, *, portrait: bool = False):

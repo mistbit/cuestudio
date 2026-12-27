@@ -454,6 +454,7 @@ name = "cuestudio"
 version = "0.2.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "cuestudio-sdk" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "huggingface-hub" },
@@ -485,6 +486,7 @@ mlx = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cuestudio-sdk", git = "https://github.com/mistbit/cuestudio-skill.git?tag=v0.2.1" },
     { name = "edge-tts", marker = "extra == 'edge-tts'", specifier = ">=6.1.12" },
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "httpx", specifier = ">=0.27.0" },
@@ -504,6 +506,19 @@ requires-dist = [
     { name = "yt-dlp", marker = "extra == 'media'", specifier = ">=2025.1.0" },
 ]
 provides-extras = ["mlx", "edge-tts", "media", "dev"]
+
+[[package]]
+name = "cuestudio-sdk"
+version = "0.2.1"
+source = { git = "https://github.com/mistbit/cuestudio-skill.git?tag=v0.2.1#a84c43d48010c7ef7e8bc792b49b89c10cc111a8" }
+dependencies = [
+    { name = "httpx" },
+    { name = "numpy" },
+    { name = "pillow" },
+    { name = "pydantic" },
+    { name = "python-dotenv" },
+    { name = "scipy" },
+]
 
 [[package]]
 name = "edge-tts"

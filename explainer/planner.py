@@ -16,8 +16,10 @@ from broadcast import normalized
 from explainer.alignment import check_script
 from explainer.github_ingest import dossier_to_source_repo_meta, format_star_count
 from explainer.pronunciation import resolve_spoken_text
+from explainer.providers.base import default_speaker_for_provider
 from explainer.schema import (
     REGISTERED_COMPONENTS,
+    VALID_EXPLAINER_TTS_PROVIDERS,
     ExplainerScript,
     SourceRepoMeta,
     load_script,
@@ -1114,7 +1116,7 @@ def _sanitize_script_payload(
         "fps": 30,
         "width": 1920,
         "height": 1080,
-        "tts_provider": tts_provider if tts_provider in ("volc", "mlx") else "volc",
+        "tts_provider": tts_provider if tts_provider in VALID_EXPLAINER_TTS_PROVIDERS else "volc",
         "default_speaker": default_speaker,
         "speech_rate": int(speech_rate),
         "tts_context": tts_context,
@@ -1432,9 +1434,11 @@ def generate_script_from_prompt(
         raise ValueError("请输入至少 2 个字符的视频提示词。")
 
     load_dotenv(ROOT / ".env", override=False)
-    eff_provider = tts_provider if tts_provider in ("volc", "mlx") else "volc"
+    eff_provider = tts_provider if tts_provider in VALID_EXPLAINER_TTS_PROVIDERS else "volc"
     eff_speaker = (speaker or "").strip() or (
-        "Vivian" if eff_provider == "mlx" else "zh_female_tianmeixiaoyuan_uranus_bigtts"
+        "Vivian"
+        if eff_provider == "mlx"
+        else default_speaker_for_provider(eff_provider, language="zh")
     )
     eff_ctx = DEFAULT_TTS_CONTEXT if tts_context is None else tts_context
     ep_id = episode_id or _slugify_episode_id(clean_prompt, episode_number)
@@ -1716,9 +1720,11 @@ def generate_github_repo_script(
         raise ValueError("repo_dossier 缺少有效的 repo.full_name。")
 
     load_dotenv(ROOT / ".env", override=False)
-    eff_provider = tts_provider if tts_provider in ("volc", "mlx") else "volc"
+    eff_provider = tts_provider if tts_provider in VALID_EXPLAINER_TTS_PROVIDERS else "volc"
     eff_speaker = (speaker or "").strip() or (
-        "Vivian" if eff_provider == "mlx" else "zh_female_tianmeixiaoyuan_uranus_bigtts"
+        "Vivian"
+        if eff_provider == "mlx"
+        else default_speaker_for_provider(eff_provider, language="zh")
     )
     eff_ctx = DEFAULT_TTS_CONTEXT if tts_context is None else tts_context
     ep_id = episode_id or _slugify_episode_id(full_name, episode_number, id_prefix="gh")

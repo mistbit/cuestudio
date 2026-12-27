@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -37,23 +41,15 @@ from explainer.bilibili import (
     publish_explainer_to_bilibili,
     save_bilibili_config,
 )
-from explainer.localize import (
-    DEFAULT_EN_SERIES_TITLE,
-    DEFAULT_EN_VOLC_SPEAKER,
-    translate_episode_to_english,
-)
-from explainer.youtube import (
-    YouTubePublishError,
-    build_explainer_youtube_payload,
-    load_explainer_youtube_history,
-    preflight_explainer_youtube_upload,
-    publish_explainer_to_youtube,
-    youtube_status,
-)
 from explainer.github_ingest import (
     extract_github_repo_from_text,
     fetch_github_dossier,
     parse_github_repo_url,
+)
+from explainer.localize import (
+    DEFAULT_EN_SERIES_TITLE,
+    DEFAULT_EN_VOLC_SPEAKER,
+    translate_episode_to_english,
 )
 from explainer.media_assets import (
     capture_web_media,
@@ -87,14 +83,24 @@ from explainer.planner import (
     revise_script_with_prompt,
 )
 from explainer.providers import (
+    EDGE_SPEAKER_CATALOG,
+    HTTP_SPEAKER_CATALOG,
     MLX_SPEAKER_CATALOG,
+    OPENAI_SPEAKER_CATALOG,
     VOLC_SPEAKER_CATALOG,
     generate_voice_auditions,
+    is_edge_tts_available,
     is_volc_configured,
     synthesize_script_lines,
 )
 from explainer.render import list_studio_characters, render_episode_incremental
-from explainer.schema import REGISTERED_COMPONENTS, ExplainerScript, load_script
+from explainer.schema import (
+    REGISTERED_COMPONENTS,
+    VALID_EXPLAINER_TTS_PROVIDERS,
+    ExplainerScript,
+    ExplainerTTSProvider,
+    load_script,
+)
 from explainer.series import (
     EditorialPreset,
     create_series,
@@ -105,6 +111,21 @@ from explainer.series import (
     update_series,
 )
 from explainer.sfx import SUPPORTED_SFX
+from explainer.topics import (
+    TopicStrategy,
+    fetch_hot_signals,
+    load_cached_topic_recommendation,
+    recommend_topics,
+)
+from explainer.youtube import (
+    YouTubePublishError,
+    build_explainer_youtube_payload,
+    load_explainer_youtube_history,
+    preflight_explainer_youtube_upload,
+    publish_explainer_to_youtube,
+    youtube_status,
+)
+from media_utils import JobCancelledError, bind_job_cancellation
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_EPISODES_DIR = ROOT / "explainer" / "episodes"
@@ -264,18 +285,69 @@ def _collect_episode_assets(ep_out: Path, episode_id: str) -> dict[str, Any]:
     return assets
 
 
+_SCRIPT_CACHE_LOCK = threading.Lock()
+_SCRIPT_PARSE_CACHE: dict[str, tuple[int, int, ExplainerScript]] = {}
+_TIMELINE_DUR_CACHE: dict[str, tuple[int, int, float | None]] = {}
+
+
+def _load_script_cached(path: Path) -> ExplainerScript:
+    st = path.stat()
+    key = str(path)
+    with _SCRIPT_CACHE_LOCK:
+        hit = _SCRIPT_PARSE_CACHE.get(key)
+        if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            return hit[2]
+    script = load_script(path)
+    with _SCRIPT_CACHE_LOCK:
+        if len(_SCRIPT_PARSE_CACHE) > 256:
+            _SCRIPT_PARSE_CACHE.clear()
+        _SCRIPT_PARSE_CACHE[key] = (st.st_mtime_ns, st.st_size, script)
+    return script
+
+
+def _load_timeline_duration_cached(tl_path: Path) -> float | None:
+    try:
+        st = tl_path.stat()
+    except OSError:
+        return None
+    key = str(tl_path)
+    with _SCRIPT_CACHE_LOCK:
+        hit = _TIMELINE_DUR_CACHE.get(key)
+        if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            return hit[2]
+    try:
+        tl = json.loads(tl_path.read_text(encoding="utf-8"))
+        dur = float(tl.get("duration_sec")) if tl.get("duration_sec") is not None else None
+    except Exception:
+        dur = None
+    with _SCRIPT_CACHE_LOCK:
+        if len(_TIMELINE_DUR_CACHE) > 256:
+            _TIMELINE_DUR_CACHE.clear()
+        _TIMELINE_DUR_CACHE[key] = (st.st_mtime_ns, st.st_size, dur)
+    return dur
+
+
+def _resolve_default_explainer_provider(explicit: str | None = None) -> ExplainerTTSProvider:
+    if explicit and explicit in VALID_EXPLAINER_TTS_PROVIDERS:
+        return explicit  # type: ignore[return-value]
+    if is_volc_configured():
+        return "volc"
+    env_prov = os.getenv("STUDIO_TTS_PROVIDER", "").strip().lower()
+    if env_prov in ("edge", "openai", "http"):
+        return env_prov  # type: ignore[return-value]
+    return "volc"
+
+
 def _build_episode_summary(
     script_path: Path, script: ExplainerScript, output_dir: Path
 ) -> dict[str, Any]:
     ep_out = output_dir / script.episode_id
     assets = _collect_episode_assets(ep_out, script.episode_id)
-    duration_sec: float | None = None
-    if assets["has_timeline"]:
-        try:
-            tl = json.loads((ep_out / "timeline.json").read_text(encoding="utf-8"))
-            duration_sec = float(tl.get("duration_sec")) if tl.get("duration_sec") is not None else None
-        except Exception:
-            duration_sec = None
+    duration_sec: float | None = (
+        _load_timeline_duration_cached(ep_out / "timeline.json")
+        if assets["has_timeline"]
+        else None
+    )
 
     assets["media_count"] = len(
         list_episode_media(script.episode_id, output_root=output_dir)
@@ -378,7 +450,7 @@ class GenerateEpisodeRequest(BaseModel):
     editorial_preset: EditorialPreset | None = None
     target_duration_sec: int = Field(default=60, ge=20, le=600)
     speaker: str | None = None
-    tts_provider: Literal["volc", "mlx"] | None = None
+    tts_provider: ExplainerTTSProvider | None = None
     capture_screenshot: bool = True
     auto_source_media: bool = True
     overwrite_draft: bool = False
@@ -437,6 +509,15 @@ class UpdateSeriesRequest(BaseModel):
     default_studio_character: str | None = Field(default=None, min_length=1, max_length=64)
     default_studio_mascot: bool | None = None
     default_studio_transitions: bool | None = None
+
+
+class RecommendTopicsRequest(BaseModel):
+    series_id: str | None = Field(default=None, max_length=64)
+    focus: str = Field(default="", max_length=200)
+    strategy: TopicStrategy = "balanced"
+    count: int = Field(default=6, ge=3, le=8)
+    exclude_titles: list[str] = Field(default_factory=list)
+    force_refresh: bool = False
 
 
 def _default_starter_script(req: CreateEpisodeRequest) -> dict[str, Any]:
@@ -535,7 +616,7 @@ def _default_starter_script(req: CreateEpisodeRequest) -> dict[str, Any]:
 
 
 class ExplainerJobManager:
-    """In-memory background job runner for explainer builds and voice auditions."""
+    """SQLite-backed background job runner for explainer builds, auditions, and AI plans."""
 
     _CORE_KEYS = frozenset(
         {
@@ -549,18 +630,109 @@ class ExplainerJobManager:
             "error",
             "created_at",
             "updated_at",
+            "finished_at",
         }
     )
 
-    def __init__(self, *, max_jobs: int = 40) -> None:
+    def __init__(self, *, max_jobs: int = 40, db_path: Path | None = None) -> None:
         self._lock = threading.RLock()
         self._jobs: dict[str, dict[str, Any]] = {}
         self._order: list[str] = []
         self._max_jobs = max_jobs
+        self._db_path = db_path.resolve() if db_path is not None else None
+        self._cancel_events: dict[str, threading.Event] = {}
+        self._active_procs: dict[str, set[subprocess.Popen[Any]]] = {}
+        self._last_db_flush: dict[str, float] = {}
+        self._seq = 0
+        self._change_seq = 0
+        if self._db_path is not None:
+            self._init_db()
+
+    def _init_db(self) -> None:
+        assert self._db_path is not None
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self._db_path, timeout=15)) as db, db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=NORMAL")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS explainer_jobs ("
+                "job_id TEXT PRIMARY KEY, "
+                "seq INTEGER NOT NULL, "
+                "document TEXT NOT NULL)"
+            )
+            rows = db.execute(
+                "SELECT job_id, seq, document FROM explainer_jobs ORDER BY seq ASC"
+            ).fetchall()
+            now_str = _now_iso()
+            for jid, seq, doc_str in rows[-self._max_jobs :]:
+                try:
+                    job = json.loads(doc_str)
+                except Exception:
+                    continue
+                if not isinstance(job, dict):
+                    continue
+                self._seq = max(self._seq, int(seq or 0))
+                if job.get("state") in ("queued", "running"):
+                    job["state"] = "failed"
+                    job["error"] = "服务重启导致后台任务中断，请点击重试继续构建。"
+                    job["progress"] = {"stage": "failed", "current": 0, "total": 1}
+                    job["finished_at"] = now_str
+                    job["updated_at"] = now_str
+                    logs = job.setdefault("logs", [])
+                    if isinstance(logs, list):
+                        logs.append(f"[{now_str}] [WARN] 服务重启，中断未完成任务")
+                    db.execute(
+                        "UPDATE explainer_jobs SET document=? WHERE job_id=?",
+                        (json.dumps(job, ensure_ascii=False), jid),
+                    )
+                self._jobs[jid] = job
+                self._order.append(jid)
+
+    def _persist_locked(self, job_id: str, *, force: bool = True) -> None:
+        self._change_seq += 1
+        if self._db_path is None:
+            return
+        job = self._jobs.get(job_id)
+        if job is None:
+            return
+        now_mono = time.monotonic()
+        if not force and (now_mono - self._last_db_flush.get(job_id, 0.0)) < 0.45:
+            return
+        self._last_db_flush[job_id] = now_mono
+        seq = int(job.get("_seq") or 0)
+        if seq <= 0:
+            self._seq += 1
+            seq = self._seq
+            job["_seq"] = seq
+        snap = {k: v for k, v in job.items() if k != "_seq"}
+        try:
+            with closing(sqlite3.connect(self._db_path, timeout=15)) as db, db:
+                db.execute(
+                    "INSERT INTO explainer_jobs(job_id, seq, document) VALUES (?, ?, ?) "
+                    "ON CONFLICT(job_id) DO UPDATE SET document=excluded.document",
+                    (job_id, seq, json.dumps(snap, ensure_ascii=False)),
+                )
+        except sqlite3.Error:
+            pass
+
+    def _delete_from_db_locked(self, job_id: str) -> None:
+        self._change_seq += 1
+        self._last_db_flush.pop(job_id, None)
+        if self._db_path is None:
+            return
+        try:
+            with closing(sqlite3.connect(self._db_path, timeout=15)) as db, db:
+                db.execute("DELETE FROM explainer_jobs WHERE job_id=?", (job_id,))
+        except sqlite3.Error:
+            pass
+
+    def change_seq(self) -> int:
+        with self._lock:
+            return self._change_seq
 
     @staticmethod
     def _snapshot(job: dict[str, Any]) -> dict[str, Any]:
-        snap = dict(job)
+        snap = {k: v for k, v in job.items() if k != "_seq"}
         if isinstance(job.get("progress"), dict):
             snap["progress"] = dict(job["progress"])
         if isinstance(job.get("logs"), list):
@@ -613,6 +785,50 @@ class ExplainerJobManager:
                 for j in self._jobs.values()
             )
 
+    def cancel_job(self, job_id: str) -> dict[str, Any]:
+        procs_to_stop: list[subprocess.Popen[Any]] = []
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                raise HTTPException(404, f"找不到任务 '{job_id}'")
+            if job.get("state") not in ("queued", "running"):
+                return self._snapshot(job)
+            evt = self._cancel_events.get(job_id)
+            if evt is not None:
+                evt.set()
+            procs_to_stop = list(self._active_procs.get(job_id) or ())
+            now_str = _now_iso()
+            job["state"] = "cancelled"
+            job["error"] = "已手动取消"
+            job["progress"] = {"stage": "cancelled", "current": 0, "total": 1}
+            job["finished_at"] = now_str
+            job["updated_at"] = now_str
+            job["logs"].append(f"[{now_str}] 任务已由用户手动取消")
+            self._persist_locked(job_id, force=True)
+            snap = self._snapshot(job)
+
+        for proc in procs_to_stop:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+            except OSError:
+                pass
+        return snap
+
+    def delete_job(self, job_id: str) -> dict[str, Any]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                raise HTTPException(404, f"找不到任务 '{job_id}'")
+            if job.get("state") in ("queued", "running"):
+                raise HTTPException(409, "任务仍在执行中，请先取消任务后再删除。")
+            self._jobs.pop(job_id, None)
+            self._cancel_events.pop(job_id, None)
+            self._active_procs.pop(job_id, None)
+            self._order = [jid for jid in self._order if jid != job_id]
+            self._delete_from_db_locked(job_id)
+            return {"deleted": job_id}
+
     def submit(
         self,
         episode_id: str,
@@ -621,84 +837,149 @@ class ExplainerJobManager:
         *,
         meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        cancel_evt = threading.Event()
         with self._lock:
             if self.has_active_job(episode_id):
                 raise HTTPException(
                     409, f"剧集 '{episode_id}' 已有进行中的后台任务，请等待其完成。"
                 )
             job_id = f"exp_{uuid.uuid4().hex[:10]}"
+            self._seq += 1
+            now_str = _now_iso()
             job: dict[str, Any] = {
+                "_seq": self._seq,
                 "job_id": job_id,
                 "episode_id": episode_id,
                 "kind": kind,
                 "state": "running",
                 "progress": {"stage": "starting", "current": 0, "total": 1},
-                "logs": [f"[{_now_iso()}] 启动 {kind} 任务：{episode_id}"],
+                "logs": [f"[{now_str}] 启动 {kind} 任务：{episode_id}"],
                 "result": None,
                 "error": None,
-                "created_at": _now_iso(),
-                "updated_at": _now_iso(),
+                "created_at": now_str,
+                "updated_at": now_str,
+                "finished_at": None,
             }
             if meta:
                 for key, val in meta.items():
-                    if key not in self._CORE_KEYS:
+                    if key not in self._CORE_KEYS and key != "_seq":
                         job[key] = val
             self._jobs[job_id] = job
+            self._cancel_events[job_id] = cancel_evt
+            self._active_procs[job_id] = set()
             self._order.append(job_id)
             while len(self._order) > self._max_jobs:
                 oldest = self._order.pop(0)
                 self._jobs.pop(oldest, None)
+                self._cancel_events.pop(oldest, None)
+                self._active_procs.pop(oldest, None)
+                self._delete_from_db_locked(oldest)
+            self._persist_locked(job_id, force=True)
             initial_snap = self._snapshot(job)
 
+        def _register_proc(proc: subprocess.Popen[Any]) -> None:
+            if cancel_evt.is_set():
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+                raise JobCancelledError("任务已手动取消")
+            with self._lock:
+                bucket = self._active_procs.get(job_id)
+                if bucket is not None:
+                    bucket.add(proc)
+
+        def _unregister_proc(proc: subprocess.Popen[Any]) -> None:
+            with self._lock:
+                bucket = self._active_procs.get(job_id)
+                if bucket is not None:
+                    bucket.discard(proc)
+
         def append_log(msg: str) -> None:
+            if cancel_evt.is_set():
+                raise JobCancelledError("任务已手动取消")
             with self._lock:
                 target = self._jobs.get(job_id)
-                if not target:
+                if not target or target.get("state") == "cancelled":
                     return
                 lines = target["logs"]
                 lines.append(msg)
                 if len(lines) > 300:
                     del lines[: len(lines) - 300]
                 target["updated_at"] = _now_iso()
+                self._persist_locked(job_id, force=False)
 
         def set_progress(prog: dict[str, Any]) -> None:
+            if cancel_evt.is_set():
+                raise JobCancelledError("任务已手动取消")
             with self._lock:
                 target = self._jobs.get(job_id)
-                if not target:
+                if not target or target.get("state") == "cancelled":
                     return
-                target["progress"] = dict(prog)
+                prev_stage = (target.get("progress") or {}).get("stage")
+                next_prog = dict(prog)
+                target["progress"] = next_prog
                 target["updated_at"] = _now_iso()
+                self._persist_locked(
+                    job_id, force=bool(next_prog.get("stage") != prev_stage)
+                )
 
         def update_meta(patch: dict[str, Any]) -> None:
+            if cancel_evt.is_set():
+                raise JobCancelledError("任务已手动取消")
             with self._lock:
                 target = self._jobs.get(job_id)
-                if not target:
+                if not target or target.get("state") == "cancelled":
                     return
                 for key, val in patch.items():
-                    if key not in self._CORE_KEYS:
+                    if key not in self._CORE_KEYS and key != "_seq":
                         target[key] = val
                 target["updated_at"] = _now_iso()
+                self._persist_locked(job_id, force=True)
 
         def _runner() -> None:
             try:
-                result = fn(append_log, set_progress, update_meta)
+                with bind_job_cancellation(cancel_evt, _register_proc, _unregister_proc):
+                    result = fn(append_log, set_progress, update_meta)
                 with self._lock:
                     target = self._jobs.get(job_id)
-                    if target:
+                    if target and target.get("state") != "cancelled" and not cancel_evt.is_set():
+                        now_done = _now_iso()
                         target["state"] = "done"
                         target["result"] = result
                         target["progress"] = {"stage": "done", "current": 1, "total": 1}
-                        target["logs"].append(f"[{_now_iso()}] 任务完成")
-                        target["updated_at"] = _now_iso()
+                        target["logs"].append(f"[{now_done}] 任务完成")
+                        target["finished_at"] = now_done
+                        target["updated_at"] = now_done
+                        self._persist_locked(job_id, force=True)
+            except JobCancelledError:
+                with self._lock:
+                    target = self._jobs.get(job_id)
+                    if target and target.get("state") != "cancelled":
+                        now_c = _now_iso()
+                        target["state"] = "cancelled"
+                        target["error"] = "已手动取消"
+                        target["progress"] = {"stage": "cancelled", "current": 0, "total": 1}
+                        target["finished_at"] = now_c
+                        target["updated_at"] = now_c
+                        target["logs"].append(f"[{now_c}] 任务已取消")
+                        self._persist_locked(job_id, force=True)
             except Exception as exc:
                 with self._lock:
                     target = self._jobs.get(job_id)
-                    if target:
+                    if target and target.get("state") != "cancelled" and not cancel_evt.is_set():
+                        now_f = _now_iso()
                         target["state"] = "failed"
                         target["error"] = str(exc)
                         target["progress"] = {"stage": "failed", "current": 0, "total": 1}
-                        target["logs"].append(f"[{_now_iso()}] [ERROR] {exc}")
-                        target["updated_at"] = _now_iso()
+                        target["logs"].append(f"[{now_f}] [ERROR] {exc}")
+                        target["finished_at"] = now_f
+                        target["updated_at"] = now_f
+                        self._persist_locked(job_id, force=True)
+            finally:
+                with self._lock:
+                    self._cancel_events.pop(job_id, None)
+                    self._active_procs.pop(job_id, None)
 
         t = threading.Thread(target=_runner, daemon=True, name=f"explainer-{job_id}")
         t.start()
@@ -709,12 +990,14 @@ def build_explainer_router(
     *,
     episodes_dir: Path | None = None,
     output_dir: Path | None = None,
+    job_manager: ExplainerJobManager | None = None,
 ) -> APIRouter:
     """Create the FastAPI APIRouter for the 科普动画工坊 studio endpoints."""
     ep_dir = (episodes_dir or DEFAULT_EPISODES_DIR).resolve()
     out_dir = (output_dir or DEFAULT_EXPLAINER_OUTPUT_DIR).resolve()
-    jobs = ExplainerJobManager()
+    jobs = job_manager or ExplainerJobManager(db_path=out_dir / ".jobs.sqlite3")
     router = APIRouter()
+    router.explainer_jobs = jobs  # type: ignore[attr-defined]
 
     @router.get("/api/explainer/meta")
     def explainer_meta() -> dict[str, Any]:
@@ -726,8 +1009,13 @@ def build_explainer_router(
             ],
             "volc_speakers": VOLC_SPEAKER_CATALOG,
             "mlx_speakers": MLX_SPEAKER_CATALOG,
+            "edge_speakers": EDGE_SPEAKER_CATALOG,
+            "openai_speakers": OPENAI_SPEAKER_CATALOG,
+            "http_speakers": HTTP_SPEAKER_CATALOG,
             "studio_characters": list_studio_characters(),
             "volc_configured": is_volc_configured(),
+            "edge_available": is_edge_tts_available(),
+            "default_tts_provider": _resolve_default_explainer_provider(),
             "default_tts_context": DEFAULT_TTS_CONTEXT,
             "llm": llm_status(),
             "media_providers": media_provider_status(),
@@ -739,7 +1027,7 @@ def build_explainer_router(
         items: list[dict[str, Any]] = []
         for path in sorted(ep_dir.glob("*.json")):
             try:
-                script = load_script(path)
+                script = _load_script_cached(path)
                 items.append(_build_episode_summary(path, script, out_dir))
             except Exception:
                 continue
@@ -852,6 +1140,68 @@ def build_explainer_router(
             "script": script.model_dump(),
             "check": check_script(script),
         }
+
+    @router.get("/api/explainer/topics/signals")
+    async def get_topic_signals(
+        series_id: str | None = Query(default=None, max_length=64),
+        refresh: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        target_series = None
+        if series_id and series_id.strip():
+            catalog = load_series_catalog(ep_dir, out_dir)
+            target_series = find_series(catalog, series_id=series_id)
+            if target_series is None:
+                raise HTTPException(404, f"找不到栏目 '{series_id}'。")
+        return await run_in_threadpool(
+            fetch_hot_signals, target_series, force_refresh=refresh
+        )
+
+    @router.get("/api/explainer/topics/cached")
+    def get_cached_topics(
+        series_id: str | None = None,
+        strategy: TopicStrategy = "balanced",
+    ) -> dict[str, Any]:
+        target_series = None
+        if series_id and series_id.strip():
+            catalog = load_series_catalog(ep_dir, out_dir)
+            target_series = find_series(catalog, series_id=series_id)
+            if target_series is None:
+                raise HTTPException(404, f"找不到栏目 '{series_id}'。")
+        cached = load_cached_topic_recommendation(
+            episodes_dir=ep_dir,
+            series=target_series,
+            strategy=strategy,
+        )
+        return {"cached": cached}
+
+    @router.post("/api/explainer/topics/recommend")
+    async def recommend_explainer_topics(body: RecommendTopicsRequest) -> dict[str, Any]:
+        if not llm_status()["ready"]:
+            raise HTTPException(
+                422,
+                "尚未配置文稿大模型 API Key，请先到左侧「设置与环境 → 文稿大模型」或 .env 中配置。",
+            )
+        target_series = None
+        if body.series_id and body.series_id.strip():
+            catalog = load_series_catalog(ep_dir, out_dir)
+            target_series = find_series(catalog, series_id=body.series_id)
+            if target_series is None:
+                raise HTTPException(404, f"找不到栏目 '{body.series_id}'。")
+        try:
+            return await run_in_threadpool(
+                recommend_topics,
+                episodes_dir=ep_dir,
+                series=target_series,
+                focus=body.focus,
+                strategy=body.strategy,
+                count=body.count,
+                exclude_titles=body.exclude_titles,
+                force_refresh=body.force_refresh,
+            )
+        except ValueError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, f"AI 选题分析失败：{exc}") from exc
 
     @router.post("/api/explainer/generate")
     def generate_episode_by_prompt(body: GenerateEpisodeRequest) -> dict[str, Any]:
@@ -1095,7 +1445,7 @@ def build_explainer_router(
                         editorial_preset=eff_preset,
                         target_duration_sec=body.target_duration_sec,
                         speaker=body.speaker,
-                        tts_provider=body.tts_provider or "volc",
+                        tts_provider=_resolve_default_explainer_provider(body.tts_provider),
                         visual_style=eff_vstyle,
                         studio_character=eff_char,
                         studio_mascot=eff_mascot,
@@ -1147,7 +1497,7 @@ def build_explainer_router(
                         editorial_preset=eff_preset,
                         target_duration_sec=body.target_duration_sec,
                         speaker=body.speaker,
-                        tts_provider=body.tts_provider or "volc",
+                        tts_provider=_resolve_default_explainer_provider(body.tts_provider),
                         visual_style=eff_vstyle,
                         studio_character=eff_char,
                         studio_mascot=eff_mascot,
@@ -2023,6 +2373,15 @@ def build_explainer_router(
         if job is None:
             raise HTTPException(404, f"找不到任务 '{job_id}'")
         return job
+
+    @router.post("/api/explainer/jobs/{job_id}/cancel")
+    def cancel_explainer_job(job_id: str) -> dict[str, Any]:
+        return jobs.cancel_job(job_id)
+
+    @router.delete("/api/explainer/jobs/{job_id}")
+    def delete_explainer_job(job_id: str) -> dict[str, Any]:
+        res = jobs.delete_job(job_id)
+        return {**res, "jobs": jobs.list_jobs()}
 
     @router.get("/media/explainer/{episode_id}/{asset_path:path}")
     def get_explainer_media(episode_id: str, asset_path: str) -> FileResponse:

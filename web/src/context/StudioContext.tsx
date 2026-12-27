@@ -132,10 +132,6 @@ function isNewsView(v: ViewId): v is NewsViewId {
   return v === "film" || v === "edit" || v === "program";
 }
 
-function isLiveTask(t: TaskItem): boolean {
-  return t.state === "queued" || t.state === "running";
-}
-
 export interface ExplainerPromptIntent {
   mode: "new" | "revise";
   text?: string;
@@ -265,6 +261,8 @@ interface StudioContextValue {
   explainerJobs: ExplainerJob[];
   explainerSidebarItems: ExplainerSidebarItem[];
   dismissExplainerJob: (jobId: string) => void;
+  cancelExplainerJob: (jobId: string) => Promise<void>;
+  deleteExplainerJob: (jobId: string) => Promise<boolean>;
   explainerPromptIntent: ExplainerPromptIntent | null;
   triggerExplainerPrompt: (opts: {
     mode: "new" | "revise";
@@ -983,8 +981,14 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       newsApi<TaskItem[]>("tasks", ch),
       rootApi<Record<string, number>>("channels/activity").catch(() => null),
     ]);
-    setTasks(taskList);
-    if (activity) setChannelActive(activity);
+    setTasks((prev) =>
+      JSON.stringify(prev) === JSON.stringify(taskList) ? prev : taskList,
+    );
+    if (activity) {
+      setChannelActive((prev) =>
+        JSON.stringify(prev) === JSON.stringify(activity) ? prev : activity,
+      );
+    }
     return taskList;
   }, []);
 
@@ -996,8 +1000,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await explainerApi<{ jobs: ExplainerJob[] }>("jobs");
       const nextJobs = res.jobs || [];
-      explainerJobsRef.current = nextJobs;
-      setExplainerJobs(nextJobs);
+      if (JSON.stringify(explainerJobsRef.current) !== JSON.stringify(nextJobs)) {
+        explainerJobsRef.current = nextJobs;
+        setExplainerJobs(nextJobs);
+      }
     } catch {
       // non-fatal
     }
@@ -1853,55 +1859,338 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         plans: BatchPlan[];
         active_counts: BatchActiveCounts;
       }>("plans");
-      setBatchActiveCounts(
-        res.active_counts || { queued: 0, running: 0, paused: 0, total: 0 },
+      const nextCounts = res.active_counts || {
+        queued: 0,
+        running: 0,
+        paused: 0,
+        total: 0,
+      };
+      const nextPinned = (res.plans || []).filter((p) => p.pinned);
+      setBatchActiveCounts((prev) =>
+        JSON.stringify(prev) === JSON.stringify(nextCounts) ? prev : nextCounts,
       );
-      setBatchPinnedPlans((res.plans || []).filter((p) => p.pinned));
+      setBatchPinnedPlans((prev) =>
+        JSON.stringify(prev) === JSON.stringify(nextPinned) ? prev : nextPinned,
+      );
     } catch {
       // ignore transient errors
     }
   }, []);
 
-  // Poll News tasks + Explainer jobs + Batch overview smoothly
-  const hasLiveNews = useMemo(() => tasks.some(isLiveTask), [tasks]);
+  const reconcileExplainerJobs = useCallback(
+    async (nextJobs: ExplainerJob[]) => {
+      const prevById = new Map(explainerJobsRef.current.map((j) => [j.job_id, j]));
+      if (JSON.stringify(explainerJobsRef.current) !== JSON.stringify(nextJobs)) {
+        explainerJobsRef.current = nextJobs;
+        setExplainerJobs(nextJobs);
+      }
+
+      let shouldRefreshList = false;
+      let loadTargetId: string | null = null;
+      let loadPreserveScript = false;
+
+      for (const job of nextJobs) {
+        const prev = prevById.get(job.job_id);
+        const wasLive = isExplainerJobLive(prev);
+        const isLive = isExplainerJobLive(job);
+        const isPersisted = explainerEpisodesRef.current.some(
+          (e) => e.episode_id === job.episode_id,
+        );
+        const scriptJustReady =
+          job.kind === "ai_generate" && isLive && isExplainerScriptReady(job);
+
+        if (scriptJustReady && !isPersisted) {
+          shouldRefreshList = true;
+          if (
+            explainerCurrentIdRef.current === job.episode_id &&
+            !explainerScriptRef.current
+          ) {
+            loadTargetId = job.episode_id;
+            loadPreserveScript = false;
+          }
+        }
+
+        if (
+          job.timeline_ready &&
+          !prev?.timeline_ready &&
+          isLive &&
+          explainerCurrentIdRef.current === job.episode_id &&
+          !explainerDirtyRef.current
+        ) {
+          shouldRefreshList = true;
+          loadTargetId = job.episode_id;
+          loadPreserveScript = false;
+        }
+
+        if (wasLive && job.state === "done") {
+          const msg =
+            job.kind === "audition"
+              ? "音色试听对比已生成"
+              : job.kind === "bilibili_publish"
+                ? `B 站投稿完成：${job.result?.bvid || job.result?.aid || "已提交"}`
+                : job.kind === "ai_generate"
+                  ? `提示词创作完成：${job.result?.episode_id || job.episode_id}`
+                  : "科普动画渲染与混音完成";
+          notice(msg);
+          shouldRefreshList = true;
+          const targetId = job.result?.episode_id || job.episode_id;
+          if (
+            targetId === explainerCurrentIdRef.current ||
+            !explainerCurrentIdRef.current
+          ) {
+            loadTargetId = targetId;
+            loadPreserveScript =
+              Boolean(explainerScriptRef.current) && explainerDirtyRef.current;
+          }
+        }
+
+        if (wasLive && job.state === "failed") {
+          notice(`科普任务失败：${job.error || "请展开日志查看原因"}`);
+          if (isExplainerScriptReady(job) && !isPersisted) {
+            shouldRefreshList = true;
+            if (explainerCurrentIdRef.current === job.episode_id) {
+              loadTargetId = job.episode_id;
+              loadPreserveScript = false;
+            }
+          }
+        }
+
+        if (wasLive && job.state === "cancelled") {
+          notice(`已取消科普任务：${job.episode_id}`);
+          if (isExplainerScriptReady(job) && !isPersisted) {
+            shouldRefreshList = true;
+          }
+        }
+      }
+
+      if (shouldRefreshList) {
+        try {
+          const list = await explainerApi<{
+            episodes: ExplainerEpisodeSummary[];
+            jobs: ExplainerJob[];
+            series?: ExplainerSeries[];
+          }>("episodes");
+          if (mountedRef.current) {
+            const nextEpisodes = list.episodes || [];
+            explainerEpisodesRef.current = nextEpisodes;
+            setExplainerEpisodes(nextEpisodes);
+            if (list.series && list.series.length > 0) {
+              setExplainerSeries(list.series);
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      if (
+        loadTargetId &&
+        mountedRef.current &&
+        (!explainerCurrentIdRef.current ||
+          explainerCurrentIdRef.current === loadTargetId)
+      ) {
+        try {
+          await loadExplainerEpisode(loadTargetId, {
+            preserveScript: loadPreserveScript,
+          });
+        } catch {
+          // Mid-flight transient errors are retried on subsequent updates
+        }
+      }
+    },
+    [loadExplainerEpisode, notice],
+  );
+
+  const cancelExplainerJob = useCallback(
+    async (jobId: string) => {
+      try {
+        const updated = await explainerApi<ExplainerJob>(
+          `jobs/${encodeURIComponent(jobId)}/cancel`,
+          { method: "POST" },
+        );
+        const merged = explainerJobsRef.current.some((j) => j.job_id === updated.job_id)
+          ? explainerJobsRef.current.map((j) =>
+              j.job_id === updated.job_id ? updated : j,
+            )
+          : [updated, ...explainerJobsRef.current];
+        await reconcileExplainerJobs(merged);
+      } catch (err) {
+        notice(err instanceof Error ? err.message : "取消科普任务失败");
+      }
+    },
+    [notice, reconcileExplainerJobs],
+  );
+
+  const deleteExplainerJob = useCallback(
+    async (jobId: string): Promise<boolean> => {
+      const ok = await confirm({
+        title: "删除这条科普任务记录？",
+        description: "仅移除任务历史记录，不会删除已生成的剧集剧本与成片文件。",
+        confirmLabel: "删除记录",
+        destructive: true,
+      });
+      if (!ok) return false;
+      try {
+        const res = await explainerApi<{ deleted: string; jobs: ExplainerJob[] }>(
+          `jobs/${encodeURIComponent(jobId)}`,
+          { method: "DELETE" },
+        );
+        const nextJobs = res.jobs || [];
+        explainerJobsRef.current = nextJobs;
+        setExplainerJobs(nextJobs);
+        if (selectedExplainerJobId === jobId) {
+          setSelectedExplainerJobId(null);
+        }
+        notice("已删除科普任务记录");
+        return true;
+      } catch (err) {
+        notice(err instanceof Error ? err.message : "删除科普任务记录失败");
+        return false;
+      }
+    },
+    [confirm, notice, selectedExplainerJobId],
+  );
+
+  // Unified SSE stream (`/api/events`) replacing 3 independent polling loops,
+  // with automatic pause on hidden tabs and graceful low-rate HTTP fallback.
   useEffect(() => {
     void syncBatchOverview();
   }, [syncBatchOverview]);
+
   useEffect(() => {
-    let timer: number | null = null;
-    const poll = async () => {
-      if (document.hidden) return;
+    let closed = false;
+    let es: EventSource | null = null;
+    let fallbackTimer: number | null = null;
+    let reconnectTimer: number | null = null;
+
+    const clearTimers = () => {
+      if (fallbackTimer) {
+        window.clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      if (reconnectTimer) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const closeStream = () => {
+      if (es) {
+        es.close();
+        es = null;
+      }
+    };
+
+    const pollFallbackOnce = async () => {
+      if (closed || document.hidden) return;
       try {
-        await Promise.all([syncNewsTasks(), syncBatchOverview()]);
+        const [, , expRes] = await Promise.all([
+          syncNewsTasks(),
+          syncBatchOverview(),
+          explainerApi<{ jobs: ExplainerJob[] }>("jobs").catch(() => null),
+        ]);
+        if (!closed && expRes?.jobs) {
+          await reconcileExplainerJobs(expRes.jobs);
+        }
       } catch {
         // ignore transient network glitches
       }
-      if (!document.hidden) {
-        const delay =
-          hasLiveNews || batchActiveCounts.total > 0 || view === "tasks" || view === "batch"
-            ? 1400
-            : 4000;
-        timer = window.setTimeout(poll, delay);
+    };
+
+    const connect = () => {
+      if (closed || document.hidden) return;
+      clearTimers();
+      closeStream();
+      if (typeof EventSource === "undefined") {
+        fallbackTimer = window.setTimeout(function tick() {
+          void pollFallbackOnce().finally(() => {
+            if (!closed && !document.hidden) {
+              fallbackTimer = window.setTimeout(tick, 3500);
+            }
+          });
+        }, 1500);
+        return;
+      }
+
+      const streamUrl = `/api/events?channel=${encodeURIComponent(currentChannel || "ai")}`;
+      const source = new EventSource(streamUrl);
+      es = source;
+
+      source.onmessage = (evt) => {
+        if (closed || es !== source) return;
+        try {
+          const data = JSON.parse(evt.data) as {
+            channel?: string;
+            tasks?: TaskItem[];
+            channel_active?: Record<string, number>;
+            batch_active_counts?: BatchActiveCounts;
+            batch_pinned_plans?: BatchPlan[];
+            explainer_jobs?: ExplainerJob[];
+          };
+          if (
+            Array.isArray(data.tasks) &&
+            (!data.channel || data.channel === currentChannelRef.current)
+          ) {
+            const nextTasks = data.tasks;
+            setTasks((prev) =>
+              JSON.stringify(prev) === JSON.stringify(nextTasks) ? prev : nextTasks,
+            );
+          }
+          if (data.channel_active) {
+            const nextAct = data.channel_active;
+            setChannelActive((prev) =>
+              JSON.stringify(prev) === JSON.stringify(nextAct) ? prev : nextAct,
+            );
+          }
+          if (data.batch_active_counts) {
+            const nextCounts = data.batch_active_counts;
+            setBatchActiveCounts((prev) =>
+              JSON.stringify(prev) === JSON.stringify(nextCounts) ? prev : nextCounts,
+            );
+          }
+          if (Array.isArray(data.batch_pinned_plans)) {
+            const nextPlans = data.batch_pinned_plans;
+            setBatchPinnedPlans((prev) =>
+              JSON.stringify(prev) === JSON.stringify(nextPlans) ? prev : nextPlans,
+            );
+          }
+          if (Array.isArray(data.explainer_jobs)) {
+            void reconcileExplainerJobs(data.explainer_jobs);
+          }
+        } catch {
+          // ignore malformed event frames
+        }
+      };
+
+      source.onerror = () => {
+        if (closed || es !== source) return;
+        closeStream();
+        void pollFallbackOnce();
+        if (!closed && !document.hidden) {
+          reconnectTimer = window.setTimeout(connect, 3200);
+        }
+      };
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        clearTimers();
+        closeStream();
+      } else {
+        connect();
       }
     };
-    const onVis = () => {
-      if (!document.hidden) {
-        if (timer) window.clearTimeout(timer);
-        void poll();
-      }
-    };
-    document.addEventListener("visibilitychange", onVis);
-    timer = window.setTimeout(
-      poll,
-      hasLiveNews || batchActiveCounts.total > 0 || view === "tasks" || view === "batch"
-        ? 1400
-        : 4000,
-    );
+
+    document.addEventListener("visibilitychange", onVisibility);
+    connect();
+
     return () => {
-      if (timer) window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVis);
+      closed = true;
+      clearTimers();
+      closeStream();
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [batchActiveCounts.total, hasLiveNews, syncBatchOverview, syncNewsTasks, view]);
+  }, [currentChannel, reconcileExplainerJobs, syncBatchOverview, syncNewsTasks]);
 
   // Refresh library & auto-graduate pending editions when any news task finishes or materializes an edition
   const prevNewsTaskStatesRef = useRef<Map<string, string>>(new Map());
@@ -1992,179 +2281,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     }
   }, [currentChannel, currentLang, edition, library, loadEditionWithChannel, notice, tasks]);
 
-  // Poll active Explainer jobs smoothly & graduate pending episodes mid-flight
-  const liveExpJobIdsKey = useMemo(
-    () =>
-      explainerJobs
-        .filter(isExplainerJobLive)
-        .map((j) => j.job_id)
-        .sort()
-        .join(","),
-    [explainerJobs],
-  );
-
-  useEffect(() => {
-    if (!liveExpJobIdsKey) return;
-    let cancelled = false;
-    let inFlight = false;
-    let timer: number | null = null;
-
-    const schedule = (delay: number) => {
-      if (cancelled) return;
-      if (timer) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        timer = null;
-        void poll();
-      }, delay);
-    };
-
-    const poll = async () => {
-      if (cancelled || inFlight) return;
-      inFlight = true;
-      let shouldKeepPolling = true;
-      let pollDelay = 1100;
-      try {
-        const res = await explainerApi<{ jobs: ExplainerJob[] }>("jobs");
-        if (cancelled) return;
-        const prevById = new Map(explainerJobsRef.current.map((j) => [j.job_id, j]));
-        const nextJobs = res.jobs || [];
-        explainerJobsRef.current = nextJobs;
-        setExplainerJobs(nextJobs);
-        shouldKeepPolling = nextJobs.some(isExplainerJobLive);
-
-        let shouldRefreshList = false;
-        let loadTargetId: string | null = null;
-        let loadPreserveScript = false;
-
-        for (const job of nextJobs) {
-          const prev = prevById.get(job.job_id);
-          const wasLive = isExplainerJobLive(prev);
-          const isLive = isExplainerJobLive(job);
-          const isPersisted = explainerEpisodesRef.current.some(
-            (e) => e.episode_id === job.episode_id,
-          );
-          const scriptJustReady =
-            job.kind === "ai_generate" && isLive && isExplainerScriptReady(job);
-
-          if (scriptJustReady && !isPersisted) {
-            shouldRefreshList = true;
-            if (
-              explainerCurrentIdRef.current === job.episode_id &&
-              !explainerScriptRef.current
-            ) {
-              loadTargetId = job.episode_id;
-              loadPreserveScript = false;
-            }
-          }
-
-          if (
-            job.timeline_ready &&
-            !prev?.timeline_ready &&
-            isLive &&
-            explainerCurrentIdRef.current === job.episode_id &&
-            !explainerDirtyRef.current
-          ) {
-            shouldRefreshList = true;
-            loadTargetId = job.episode_id;
-            loadPreserveScript = false;
-          }
-
-          if (wasLive && job.state === "done") {
-            const msg =
-              job.kind === "audition"
-                ? "音色试听对比已生成"
-                : job.kind === "bilibili_publish"
-                  ? `B 站投稿完成：${job.result?.bvid || job.result?.aid || "已提交"}`
-                  : job.kind === "ai_generate"
-                    ? `提示词创作完成：${job.result?.episode_id || job.episode_id}`
-                    : "科普动画渲染与混音完成";
-            notice(msg);
-            shouldRefreshList = true;
-            const targetId = job.result?.episode_id || job.episode_id;
-            if (
-              targetId === explainerCurrentIdRef.current ||
-              !explainerCurrentIdRef.current
-            ) {
-              loadTargetId = targetId;
-              loadPreserveScript =
-                Boolean(explainerScriptRef.current) && explainerDirtyRef.current;
-            }
-          }
-
-          if (wasLive && job.state === "failed") {
-            notice(`科普任务失败：${job.error || "请展开日志查看原因"}`);
-            if (isExplainerScriptReady(job) && !isPersisted) {
-              shouldRefreshList = true;
-              if (explainerCurrentIdRef.current === job.episode_id) {
-                loadTargetId = job.episode_id;
-                loadPreserveScript = false;
-              }
-            }
-          }
-        }
-
-        if (shouldRefreshList) {
-          try {
-            const list = await explainerApi<{
-              episodes: ExplainerEpisodeSummary[];
-              jobs: ExplainerJob[];
-              series?: ExplainerSeries[];
-            }>("episodes");
-            if (mountedRef.current) {
-              const nextEpisodes = list.episodes || [];
-              explainerEpisodesRef.current = nextEpisodes;
-              setExplainerEpisodes(nextEpisodes);
-              if (list.series && list.series.length > 0) {
-                setExplainerSeries(list.series);
-              }
-            }
-          } catch {
-            // Non-fatal; loadTargetId may still update the episode
-          }
-        }
-
-        if (
-          loadTargetId &&
-          mountedRef.current &&
-          (!explainerCurrentIdRef.current ||
-            explainerCurrentIdRef.current === loadTargetId)
-        ) {
-          try {
-            await loadExplainerEpisode(loadTargetId, {
-              preserveScript: loadPreserveScript,
-            });
-          } catch (e) {
-            // Mid-flight 404/transient errors shouldn't kill polling; retry on next tick
-            if (!shouldKeepPolling && mountedRef.current && e instanceof Error) {
-              notice(e.message);
-            }
-          }
-        }
-      } catch {
-        // Ignore transient network glitches and retry with backoff
-        shouldKeepPolling = explainerJobsRef.current.some(isExplainerJobLive);
-        pollDelay = 2500;
-      } finally {
-        inFlight = false;
-        if (!cancelled && shouldKeepPolling) {
-          schedule(pollDelay);
-        }
-      }
-    };
-
-    const onVis = () => {
-      if (!document.hidden && !cancelled && !inFlight) {
-        schedule(0);
-      }
-    };
-    document.addEventListener("visibilitychange", onVis);
-    schedule(900);
-    return () => {
-      cancelled = true;
-      if (timer) window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVis);
-    };
-  }, [liveExpJobIdsKey, loadExplainerEpisode, notice]);
+  // Keep Explainer job graduation handled cleanly by `reconcileExplainerJobs` via SSE above.
 
   // Hashchange listener
   useEffect(() => {
@@ -2312,6 +2429,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     explainerJobs,
     explainerSidebarItems,
     dismissExplainerJob,
+    cancelExplainerJob,
+    deleteExplainerJob,
     explainerPromptIntent,
     triggerExplainerPrompt,
     explainerAdvancedOpen,

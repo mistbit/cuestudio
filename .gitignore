@@ -15,3 +15,6 @@ output/
 /assets/narrator.wav
 explainer_studio/public/preview_audio.wav
 explainer_studio/public/episode_media/
+explainer/episodes/*.json
+!explainer/episodes/ep01_pilot.json
+!explainer/episodes/ep02_vibe_coding.json

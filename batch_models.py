@@ -187,7 +187,7 @@ class BatchItemTemplate(BaseModel):
     episode_id: str | None = Field(default=None, max_length=64)
     target_duration_sec: int = Field(default=180, ge=20, le=600)
     speaker: str | None = Field(default=None, max_length=120)
-    tts_provider: Literal["volc", "mlx"] | None = None
+    tts_provider: Literal["volc", "mlx", "edge", "openai", "http"] | None = None
     auto_source_media: bool = True
     capture_screenshot: bool = True
     auto_build: bool = True

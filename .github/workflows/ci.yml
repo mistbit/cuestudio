@@ -35,12 +35,15 @@ jobs:
       - name: Lint with Ruff
         run: uv run ruff check .
 
-      - name: Build Web Console and check syntax
+      - name: Build Web Console, check Remotion Studio, and check syntax
         run: |
           npm --prefix web ci
           npm --prefix web run typecheck
           npm --prefix web run build
+          npm --prefix explainer_studio ci
+          npm --prefix explainer_studio run typecheck
           node --check hex_evidence.cjs
+          node --check explainer_studio/scripts/batch_render.mjs
           sh -n studio
           bash -n studio-ui.sh
           bash -n studio-schedule.sh
@@ -54,5 +57,4 @@ jobs:
 
       - name: Run unit tests
         run: |
-          mkdir -p .cache/tmp
-          TMPDIR="$PWD/.cache/tmp" uv run python -m unittest discover -s tests -v
+          uv run pytest -v --basetemp=/tmp/cuestudio-pytest

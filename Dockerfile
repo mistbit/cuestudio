@@ -10,6 +10,11 @@ RUN npm ci --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 
+FROM node:22-bookworm-slim AS explainer_deps
+WORKDIR /src/explainer_studio
+COPY explainer_studio/package.json explainer_studio/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+
 FROM python:3.12-slim-bookworm
 
 COPY --from=uv_bin /uv /uvx /usr/local/bin/
@@ -45,7 +50,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH="/app/.venv/bin:/app/.tools/playwright-cli/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 COPY pyproject.toml uv.lock .python-version ./
-RUN uv sync --frozen --no-dev --no-cache --extra edge-tts
+RUN uv sync --frozen --no-dev --no-cache --extra edge-tts --extra media
 
 RUN mkdir -p /app/.tools/playwright-cli \
     && npm_config_cache=/tmp/npm-cache npm install --no-save --prefix /app/.tools/playwright-cli @playwright/cli \
@@ -53,6 +58,7 @@ RUN mkdir -p /app/.tools/playwright-cli \
 
 COPY . .
 COPY --from=web_builder /src/editor_ui/dist /app/editor_ui/dist
+COPY --from=explainer_deps /src/explainer_studio/node_modules /app/explainer_studio/node_modules
 
 RUN chmod +x /app/studio /app/studio-ui.sh /app/studio-schedule.sh /app/install.sh \
     && mkdir -p /app/output /app/.cache \

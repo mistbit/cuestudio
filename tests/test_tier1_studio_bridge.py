@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from datetime import date
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -13,7 +12,11 @@ import numpy as np
 from broadcast import Clip
 from editorial import Beat, Brief, Copy, Script, Source
 from explainer import alignment, planner, render
-from explainer.schema import ExplainerScript, REGISTERED_COMPONENTS, validate_scene_props
+from explainer.schema import (
+    REGISTERED_COMPONENTS,
+    ExplainerScript,
+    validate_scene_props,
+)
 from program_audio import ProgramSettings
 from studio_remotion_bridge import build_studio_timeline
 
@@ -289,6 +292,7 @@ def test_render_incremental_uses_per_scene_cache_and_xfade_when_transitions_enab
 def test_real_ffmpeg_xfade_preserves_exact_duration(tmp_path: Path):
     """Real FFmpeg xfade test ensuring 3 padded clips stitch to exact target duration."""
     import subprocess
+
     from media_utils import resolve_ffmpeg, resolve_ffprobe
 
     ff = resolve_ffmpeg()

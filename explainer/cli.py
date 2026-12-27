@@ -15,17 +15,12 @@ from explainer.bilibili import (
     BilibiliUploadRequest,
     publish_explainer_to_bilibili,
 )
+from explainer.github_ingest import fetch_github_dossier, parse_github_repo_url
 from explainer.localize import (
     DEFAULT_EN_SERIES_TITLE,
     DEFAULT_EN_VOLC_SPEAKER,
     translate_episode_to_english,
 )
-from explainer.youtube import (
-    YouTubePublishError,
-    build_explainer_youtube_payload,
-    publish_explainer_to_youtube,
-)
-from explainer.github_ingest import fetch_github_dossier, parse_github_repo_url
 from explainer.planner import (
     DEFAULT_GITHUB_DURATION_SEC,
     DEFAULT_GITHUB_SERIES_TITLE,
@@ -35,7 +30,12 @@ from explainer.planner import (
 )
 from explainer.providers import generate_voice_auditions, synthesize_script_lines
 from explainer.render import render_episode_incremental
-from explainer.schema import ExplainerScript, load_script
+from explainer.schema import VALID_EXPLAINER_TTS_PROVIDERS, ExplainerScript, load_script
+from explainer.youtube import (
+    YouTubePublishError,
+    build_explainer_youtube_payload,
+    publish_explainer_to_youtube,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -399,9 +399,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_aud.add_argument("script", type=Path, help="脚本 JSON 路径")
     p_aud.add_argument(
         "--provider",
-        choices=("volc", "mlx"),
+        choices=VALID_EXPLAINER_TTS_PROVIDERS,
         default=None,
-        help="配音后端（volc 豆包 / mlx 本机）",
+        help="配音后端（volc 豆包 / mlx 本机 / edge 免 Key / openai / http）",
     )
     p_aud.add_argument(
         "--speakers",
@@ -423,9 +423,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_bld.add_argument("script", type=Path, help="脚本 JSON 路径")
     p_bld.add_argument(
         "--provider",
-        choices=("volc", "mlx"),
+        choices=VALID_EXPLAINER_TTS_PROVIDERS,
         default=None,
-        help="配音后端（volc 豆包 / mlx 本机）",
+        help="配音后端（volc 豆包 / mlx 本机 / edge 免 Key / openai / http）",
     )
     p_bld.add_argument("--speaker", type=str, default=None, help="指定配音音色 ID")
     p_bld.add_argument(
@@ -516,7 +516,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="栏目叙事预设（默认按系列名自动识别：counterintuitive 反直觉科普 / oss_alt 开源平替）",
     )
     p_plan.add_argument("--duration", type=int, default=60, help="目标时长（秒）")
-    p_plan.add_argument("--provider", choices=("volc", "mlx"), default="volc", help="配音后端")
+    p_plan.add_argument(
+        "--provider",
+        choices=VALID_EXPLAINER_TTS_PROVIDERS,
+        default="volc",
+        help="配音后端",
+    )
     p_plan.add_argument("--speaker", type=str, default=None, help="默认音色 ID")
     p_plan.add_argument("--episodes-dir", type=Path, default=None, help="脚本输出目录")
     p_plan.add_argument("--auto-build", action="store_true", help="生成脚本后立即渲染 1080p 成片")
@@ -545,7 +550,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_GITHUB_DURATION_SEC,
         help="目标时长（秒，默认 180）",
     )
-    p_gh.add_argument("--provider", choices=("volc", "mlx"), default="volc", help="配音后端")
+    p_gh.add_argument(
+        "--provider",
+        choices=VALID_EXPLAINER_TTS_PROVIDERS,
+        default="volc",
+        help="配音后端",
+    )
     p_gh.add_argument("--speaker", type=str, default=None, help="默认音色 ID")
     p_gh.add_argument("--episodes-dir", type=Path, default=None, help="脚本输出目录")
     p_gh.add_argument("--out-dir", type=Path, default=None, help="成片与截图输出目录")

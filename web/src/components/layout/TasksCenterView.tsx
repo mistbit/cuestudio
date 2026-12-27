@@ -234,6 +234,8 @@ export function TasksCenterView() {
     syncNewsTasks,
     syncExplainerJobs,
     deleteNewsTask,
+    cancelExplainerJob,
+    deleteExplainerJob,
     setSelectedTarget,
     switchLang,
     reloadEdition,
@@ -904,16 +906,40 @@ export function TasksCenterView() {
                     >
                       前往剧集工作台
                     </Button>
-                    {job.state === "failed" && job.kind === "build" && (
+                    {isExplainerJobLive(job) ? (
                       <Button
                         size="sm"
-                        variant="secondary"
+                        variant="danger"
                         pill
-                        onClick={() => void handleRebuildExplainer(job)}
+                        onClick={() => void cancelExplainerJob(job.job_id)}
                       >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        重试构建
+                        <StopCircle className="h-3.5 w-3.5" />
+                        取消任务
                       </Button>
+                    ) : (
+                      <>
+                        {(job.state === "failed" || job.state === "cancelled") &&
+                          job.kind === "build" && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              pill
+                              onClick={() => void handleRebuildExplainer(job)}
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              重试构建
+                            </Button>
+                          )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          pill
+                          onClick={() => void deleteExplainerJob(job.job_id)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          删除记录
+                        </Button>
+                      </>
                     )}
                   </div>
                 </div>

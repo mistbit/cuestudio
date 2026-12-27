@@ -24,6 +24,7 @@ export const EXPLAINER_STAGE_NAMES: Record<string, string> = {
   bili_submit: "提交稿件信息",
   done: "已完成",
   failed: "执行失败",
+  cancelled: "已取消",
 };
 
 export const EXPLAINER_STAGE_SHORT: Record<string, string> = {
@@ -50,6 +51,7 @@ export const EXPLAINER_STAGE_SHORT: Record<string, string> = {
   bili_submit: "提交稿件",
   done: "已完成",
   failed: "失败",
+  cancelled: "已取消",
 };
 
 export const EXPLAINER_POST_SCRIPT_STAGES = new Set<string>([
@@ -90,6 +92,7 @@ export function extractEpisodeNumber(
 }
 
 export function formatExplainerJobBadge(job: ExplainerJob): string {
+  if (job.state === "cancelled") return "已取消";
   if (job.state === "failed") return "失败";
   if (job.state === "queued") return "排队中";
   if (job.state === "done") return "已完成";
@@ -118,6 +121,7 @@ export function formatExplainerJobBadge(job: ExplainerJob): string {
 }
 
 export function formatExplainerTopbarLabel(job: ExplainerJob): string {
+  if (job.state === "cancelled") return "科普任务已取消";
   if (job.state === "failed") return "科普任务异常";
   if (job.state === "queued") return "科普排队中";
   const stage = job.progress?.stage || "";
@@ -131,7 +135,7 @@ export function formatExplainerTopbarLabel(job: ExplainerJob): string {
 
 export function getExplainerJobPercent(job: ExplainerJob): number | null {
   if (job.state === "done") return 100;
-  if (job.state === "failed") return null;
+  if (job.state === "failed" || job.state === "cancelled") return null;
 
   const stage = job.progress?.stage || "starting";
   const cur = job.progress?.current || 0;

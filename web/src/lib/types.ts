@@ -711,13 +711,20 @@ export interface ExplainerExtractedVideo {
   page_url: string;
 }
 
+export type ExplainerTtsProvider = "volc" | "mlx" | "edge" | "openai" | "http";
+
 export interface ExplainerMeta {
   components: Record<string, ExplainerComponentMeta>;
   sfx_list: { id: string; label: string }[];
   volc_speakers: ExplainerSpeaker[];
   mlx_speakers: ExplainerSpeaker[];
+  edge_speakers?: ExplainerSpeaker[];
+  openai_speakers?: ExplainerSpeaker[];
+  http_speakers?: ExplainerSpeaker[];
   studio_characters?: StudioCharacterOption[];
   volc_configured: boolean;
+  edge_available?: boolean;
+  default_tts_provider?: ExplainerTtsProvider;
   default_tts_context: string;
   llm: {
     ready: boolean;
@@ -804,7 +811,7 @@ export interface ExplainerScript {
   fps: number;
   width: number;
   height: number;
-  tts_provider: "volc" | "mlx";
+  tts_provider: ExplainerTtsProvider;
   default_speaker: string;
   speech_rate: number;
   tts_context: string;
@@ -847,7 +854,7 @@ export interface ExplainerEpisodeSummary {
   series_title: string;
   episode_number: string;
   title: string;
-  tts_provider: "volc" | "mlx";
+  tts_provider: ExplainerTtsProvider;
   default_speaker: string;
   speech_rate: number;
   scenes_count: number;
@@ -903,7 +910,7 @@ export interface ExplainerJob {
   job_id: string;
   episode_id: string;
   kind: "ai_generate" | "audition" | "build" | "bilibili_publish" | string;
-  state: "queued" | "running" | "done" | "failed" | string;
+  state: "queued" | "running" | "done" | "failed" | "cancelled" | string;
   mode?: "new" | "revise" | string;
   episode_number?: string;
   series_title?: string;
@@ -980,6 +987,115 @@ export interface ExplainerBilibiliPreviewResponse {
   missing_reason: string;
   preview: ExplainerBilibiliPreviewPayload | null;
   history: BilibiliPublishReceipt[];
+}
+
+// ── AI Hotspot Topic Radar Types ────────────────────────────────────────────
+
+export type ExplainerTopicStrategy = "balanced" | "trending" | "evergreen";
+export type ExplainerTopicCategory =
+  | "hot_trend"
+  | "viral_evergreen"
+  | "contrarian"
+  | "tool_pick";
+
+export interface ExplainerHotSignal {
+  id: string;
+  source_id: string;
+  source_name: string;
+  title: string;
+  url: string;
+  summary: string;
+  metric: string;
+  heat_raw: number;
+  published_at: string;
+  language: "zh" | "en" | string;
+  repo_full_name?: string;
+  repo_stars?: number | null;
+  repo_language?: string;
+}
+
+export interface ExplainerTopicSourceStat {
+  id: string;
+  name: string;
+  count: number;
+  status: "ok" | "error" | "empty" | string;
+  error: string;
+}
+
+export interface ExplainerTopicSignalsResponse {
+  profile: string;
+  status: "live" | "partial" | "ai_only" | string;
+  fetched_at: string;
+  cache_hit: boolean;
+  total_signals: number;
+  source_stats: ExplainerTopicSourceStat[];
+  signals: ExplainerHotSignal[];
+}
+
+export interface ExplainerTopicCluster {
+  label: string;
+  heat: "high" | "medium" | "low" | string;
+  signal_count: number;
+  insight: string;
+}
+
+export interface ExplainerTopicAnalysis {
+  summary: string;
+  clusters: ExplainerTopicCluster[];
+}
+
+export interface ExplainerTopicSourceRef {
+  id: string;
+  source_id: string;
+  source_name: string;
+  title: string;
+  url: string;
+  metric: string;
+}
+
+export interface ExplainerTopicItem {
+  id: string;
+  title: string;
+  hook: string;
+  category: ExplainerTopicCategory;
+  viral_score: number;
+  trend_score: number;
+  combined_score: number;
+  score_breakdown: {
+    curiosity: number;
+    utility: number;
+    timeliness: number;
+    competition_gap: number;
+  };
+  why_viral: string;
+  trend_signal: string;
+  sources: ExplainerTopicSourceRef[];
+  repo_url: string;
+  repo_stars?: number | null;
+  repo_language?: string;
+  prompt: string;
+  recommended_duration_sec: number;
+  tags: string[];
+  already_covered: boolean;
+}
+
+export interface ExplainerTopicRecommendResponse {
+  series_id: string;
+  series_title: string;
+  language: "zh" | "en" | string;
+  strategy: ExplainerTopicStrategy;
+  focus: string;
+  generated_at: string;
+  model: string;
+  signals_status: "live" | "partial" | "ai_only" | string;
+  signals_fetched_at: string;
+  cache_hit: boolean;
+  total_signals: number;
+  source_stats: ExplainerTopicSourceStat[];
+  signals: ExplainerHotSignal[];
+  analysis: ExplainerTopicAnalysis;
+  topics: ExplainerTopicItem[];
+  existing_titles_count: number;
 }
 
 // ── Batch Studio Types ───────────────────────────────────────────────────────
@@ -1076,7 +1192,7 @@ export interface BatchItemTemplate {
   episode_id?: string | null;
   target_duration_sec: number;
   speaker?: string | null;
-  tts_provider?: "volc" | "mlx" | null;
+  tts_provider?: ExplainerTtsProvider | null;
   auto_source_media: boolean;
   capture_screenshot: boolean;
   auto_build: boolean;

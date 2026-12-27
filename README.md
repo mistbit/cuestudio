@@ -64,15 +64,16 @@ https://github.com/user-attachments/assets/e7b0de1f-3324-4240-aeb3-ca368ab7b41f
 
 ## 双核心制片工坊
 
-### 科普动画工坊（Explainer Studio）—— 一句话，直出 3–7 分钟硬核手记科普长片
+### 科普动画工坊（Explainer Studio）—— 一句话，直出 3–7 分钟精装演播室与手记科普长片
 
-输入一句你想讲清楚的问题或技术原理，AI 导演直接完成从大纲规划、深度剧本扩写、分镜视觉组件映射、中英术语注音到音画渲染的全流程：
+输入一句你想讲清楚的问题、GitHub 仓库链接，或从内置 **AI 热点选题雷达** 一键选题，AI 导演直接完成从大纲规划、深度剧本扩写、分镜视觉组件映射、中英术语注音到音画渲染与 B 站 / YouTube 双端直传的全流程：
 
-- **一句话 AI 导演 & 两步可控编排**：自动规划 **3–7 分钟**结构化深度科普剧本（`explainer/planner.py`），默认「**先出剧本**」核对分镜后再渲染（也可切换「**直接出片**」）；支持**前置备料直通 AI 导演**——通过「+ 新建 → 创建并先备素材」预制草稿或在底部导演条附件 / `⌘V` 贴图，自动生成视觉摘要并结合「AI 用途备注」注入剧本规划，同时对引用路径执行防幻觉校验，并支持用自然语言对已有分镜做局部改写。
-- **Audio-First 毫秒级音画咬合**：集成 **火山引擎豆包 Seed-TTS V3** 与 **Apple Silicon 本机 MLX** 双引擎配音，经词级对齐后，在念到关键词的瞬间精确触发动画状态与 **9 种程序化文具拟音**（翻页、荧光笔划重点、铅笔圈选、打字机、轻敲等），并自动混入 **105 BPM 立体声氛围科技 BGM**。
-- **Remotion 4 参数化暖白手记组件库**：内置 10 大工程与实景动画模板（`ChatBugScene`、`TitleRevealScene`、`TokenSplitScene`、`AlgoStepBoardScene`、`BarDistributionScene`、`TakeawaySheetScene`、`RepoHeroScene`、`TerminalDemoScene`、`CompareMatrixScene` 以及支持图片与静音循环 `<OffthreadVideo>` 的 **`MediaShowcaseScene`** 实拍/录屏分镜），配以自动高清封面生成器 `CoverStill`。
-- **多源素材库、AI 视觉选片导演与视频切片工作台**（`explainer/media_assets.py`、`explainer/media_director.py`）：免 Key 实时检索 **Openverse**、**Wikimedia Commons**（图文 + 开源视频）、**NASA 影像库**、**Internet Archive** 与 **arXiv 论文原页**（并支持可选 **Pexels / Pixabay** Key）；内置 Playwright 网页高清截图、3–8 秒平滑滚动录屏 MP4、网页内嵌 `<video>` 自动嗅探、`yt-dlp` + FFmpeg 公开视频按起止秒裁切、拖拽 / `⌘V` 粘贴上传。开启「AI 自动搜配素材」后，规划阶段自动为视觉关键幕产出 `media_intent`，抓取结果拼成 2×3 编号联系表交由多模态视觉模型（OpenAI / Anthropic / Gemini，非视觉模型降级为清晰度与相关性启发式评分）选片并智能框选 `focusRegion`、保留 Top-3 备选；剧本大纲支持单幕「换备选」与「AI 重搜」，分镜栏内支持视频裁切区间与「分栏 / 全屏」版式一键切换。
-- **SHA-256 分镜级增量缓存 & 一键直传**：每个分镜独立计算 SHA-256 缓存键（组件源码或绑定图/视频素材变更自动失效），局部修稿秒级刷新；自动输出 B 站章节时间轴与 SRT 字幕，控制台或 CLI 一键投稿。
+- **AI 热点选题雷达 & 多栏目预设**：内置实时聚合 **B 站热搜、掘金、V2EX、IT 之家、少数派、Hacker News、GitHub 飙升库与 Hugging Face 论文** 的选题雷达（`explainer/topics.py`），支持免 Key 浏览实时热榜信号、四维爆款潜力评分与推荐快照持久化；开箱内置 **AI 黑盒手记**、**3 分钟开源拆解**、**反直觉科普**、**开源平替** 及 **英文 YouTube 栏目**。
+- **一句话 AI 导演 & 两步可控编排**：自动规划 **45 秒～7 分钟**结构化深度科普剧本（`explainer/planner.py`），默认「**先出剧本**」核对分镜后再渲染（也可切换「**直接出片**」）；支持前置备料直通 AI 导演（附件 / `⌘V` 贴图自动生成视觉摘要注入规划、防幻觉校验）、自然语言局部改稿，以及**一键中译英结构化改编（`translate-en`）**。
+- **Audio-First 全平台五引擎配音 & 毫秒级音画咬合**：原生打通 **火山引擎豆包 Seed-TTS V3**、**微软 Edge-TTS（免 Key 跨平台 + 原生 `WordBoundary` 词边界对齐）**、**Apple Silicon 本机离线 MLX**、**OpenAI 兼容语音** 与 **自定义 HTTP 语音** 五大后端；念到关键词的瞬间精确触发动画状态与 **15 种程序化拟音**，并自动混入 **105 BPM 立体声氛围科技 BGM**。
+- **Remotion 4 精装动漫演播室 & 16 大参数化模板**：内置 **2.5D 分层立绘虚拟主播 Momo**（`TalkingHostScene`，支持声学共振峰实时口型同步、呼吸眨眼与角落 Q 版情绪贴纸）及 16 大工程与实景动画模板（含 `ChalkboardDiagramScene` 黑板推演、`ThreeDMetricScene` 3D 指标塔、`InteractiveRouterScene`、`ScrapbookDeskScene`、`KineticTitleScene`、`ChatBugScene`、`TitleRevealScene`、`TokenSplitScene`、`AlgoStepBoardScene`、`BarDistributionScene`、`TakeawaySheetScene`、`RepoHeroScene`、`TerminalDemoScene`、`CompareMatrixScene` 与支持静音循环 `<OffthreadVideo>` 的 **`MediaShowcaseScene`** 实拍/录屏分镜），配以高点击率封面生成器 `CoverStill`。
+- **多源素材库、AI 视觉选片导演与视频切片工作台**（`explainer/media_assets.py`、`explainer/media_director.py`）：免 Key 实时检索 **Openverse**、**Wikimedia Commons**、**NASA 影像库**、**Internet Archive** 与 **arXiv 论文原页**（并支持可选 **Pexels / Pixabay** Key）；内置 Playwright 网页高清截图、平滑滚动录屏 MP4、网页内嵌 `<video>` 嗅探与 `yt-dlp` 视频裁切，由多模态视觉模型在 2×3 联系表上自动挑片并智能框选 `focusRegion`。
+- **磁盘级 Bundle 缓存 + SHA-256 分镜增量渲染 + 双端直传**：Webpack Bundle 按源码摘要跨任务持久化复用，分镜独立计算 SHA-256 缓存键（改哪一镜只重渲那一镜），后台任务 SQLite 持久化并支持中途随时取消；自动输出章节时间轴与 SRT 字幕，一键投稿 **B 站** 或上传 **YouTube**。
 
 ```sh
 # 一句话让 AI 导演规划 4 分钟深度科普剧本并自动渲染 1080p 成片（也可在 Web 控制台顶部 AI 导演条直接输入）
@@ -90,10 +91,11 @@ https://github.com/user-attachments/assets/e7b0de1f-3324-4240-aeb3-ca368ab7b41f
 
 | 工坊 / 出口 | 内容形态与语言 | 画幅规格 | 交付物与发布 |
 | :--- | :--- | :--- | :--- |
-| **科普动画 · B 站** | Prompt / GitHub 驱动暖白手记科普长片（中文解说 + Remotion 工程/网页实拍/视频混排 + 拟音混音） | `16:9 · 1920 × 1080` | `1080p MP4`、封面 JPG、SRT、章节时间轴、一键投稿 B 站 |
-| **资讯简报 · B 站** | 完整中文日报 / 6 源 10 榜大模型周报数据动画（共享选题与原文证据） | `16:9 · 1920 × 1080` | `1080p MP4`、封面 JPG、SRT、发布文案、一键投稿 B 站 |
-| **资讯简报 · YouTube** | 完整英文日报（独立英文口播稿、英文配音与英文字幕） | `16:9 · 1920 × 1080` | `1080p MP4`、英文封面/文案、SRT、OAuth 私密上传与断点续传 |
+| **科普动画 · B 站 / YouTube** | Prompt / GitHub / 热点雷达驱动演播室与手记科普长片（中/英文独立解说 + 16 大 Remotion 模板 + 拟音混音） | `16:9 · 1920 × 1080` | `1080p MP4`、封面 JPG、SRT、章节时间轴、B 站 / YouTube 一键直传 |
+| **资讯简报 · B 站** | 完整中文日报 / 6 源 10 榜大模型周报数据动画（共享选题与原文证据，支持 Tier-1 Remotion 演播室渲染） | `16:9 · 1920 × 1080` | `1080p MP4`、封面 JPG、SRT、发布文案、一键投稿 B 站 |
+| **资讯简报 · YouTube** | 完整英文日报（独立英文口播稿、英文配音与英文字幕） | `16:9 · 1920 × 1080` | `1080p MP4`、英文封面/文案、SRT、OAuth 上传与断点续传 |
 | **资讯简报 · 抖音** | 中文竖屏快讯（取中文审稿前 3 条未跳过新闻，独立竖屏安全区重构） | `9:16 · 1080 × 1920` | `1080p 竖屏 MP4`、封面 JPG、可复制发布文案 |
+| **批量工作台（Batch Studio）** | 跨频道资讯、大模型周榜与科普剧集串行编排（支持步骤级暂停/恢复/重试与错峰定时发布） | `16:9 / 9:16` | 多任务无人值守队列、实时进度追踪与一键批量分发 |
 
 ---
 
@@ -115,7 +117,7 @@ flowchart LR
 ## 硬核工程底座
 
 - **广播级视听母带与原子质检**：全线成片统一输出 **`30fps BT.709`** 视频与 **`48 kHz` 立体声**音频，资讯工坊执行 **`-14.2 LUFS`（横屏）/ `-13.2 LUFS`（抖音竖屏）**、科普工坊执行 **`-13.0 LUFS`** 响度校准及 **`-1 dBTP`** 真峰值限幅；所有成片先在临时目录编码并通过解码、规格与章节校验，合格后再原子切换指针，绝不产出半残文件。
-- **Apple 专业工作室风 Web 控制台**（`React 19 + TypeScript + Tailwind CSS v4`）：支持浅色 / 深色工作室主题、`⌘K` 全局指令面板、逐句波形试听与审稿、全站统一 SQLite 持久化后台任务队列抽屉，以及可视化环境与多频道订阅管理。
+- **Apple 专业工作室风 Web 控制台**（`React 19 + TypeScript + Tailwind CSS v4`）：支持浅色 / 深色工作室主题、`⌘K` 全局指令面板、逐句波形试听与审稿、单路 SSE 实时事件流与全站 SQLite 持久化后台任务中心（含批量工作台与任务取消），以及分组式设置与多频道订阅管理。
 - **Apple Silicon 原生满血加速 + 跨平台部署**：Mac 上本地运行 **MLX `Qwen3-TTS` / `Qwen3-ForcedAligner`** 与 **VideoToolbox** 硬件编码，零云端配音成本；Linux / Intel Mac / NAS / Windows WSL2 提供一键安装脚本与多阶段 `Docker Compose`。
 - **本地优先 · 零供应商锁定**：文稿与 AI 导演支持 **OpenAI / Claude / Gemini / DeepSeek / OpenRouter / 硅基流动 / 本地 Ollama** 热切换；语音支持 **MLX / 火山引擎 Seed-TTS V3 / OpenAI / Edge-TTS / HTTP**；依赖、模型权重、Playwright 与 `biliup` 全部隔离在项目目录内。
 
@@ -384,6 +386,7 @@ node --check hex_evidence.cjs
 
 ## 相关文档与致谢
 
+- **Agent 插件与技能包**：[cuestudio-skill](https://github.com/mistbit/cuestudio-skill)（独立拆分的 `cuestudio-voiceover` 配音工坊、`cuestudio-open-director` 自由导演、`cuestudio-publisher` B 站 / YouTube 发布助手）
 - **文档**：[三平台出片技术方案与 UI 设计](docs/delivery-design.md) · [资讯采集与 X 接入说明](NEWS_INTAKE.md) · [更新日志](CHANGELOG.md)
 - **日报数据源**：感谢 **justlovemaki 和 Hextra-AI-Insight-Daily 的贡献者** 持续整理并开源「何夕 2077」AI 日报（[Hextra-AI-Insight-Daily](https://github.com/justlovemaki/Hextra-AI-Insight-Daily) · [何夕 2077 日报](https://hex2077.dev/)）
 - **开源项目与素材**：

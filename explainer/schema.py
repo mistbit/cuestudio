@@ -7,6 +7,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+ExplainerTTSProvider = Literal["volc", "mlx", "edge", "openai", "http"]
+VALID_EXPLAINER_TTS_PROVIDERS: tuple[str, ...] = ("volc", "mlx", "edge", "openai", "http")
+
 REGISTERED_COMPONENTS: dict[str, dict[str, Any]] = {
     "ChatBugScene": {
         "label": "对比翻车现场",
@@ -699,7 +702,7 @@ class ExplainerScript(BaseModel):
     fps: int = Field(default=30, ge=15, le=60)
     width: int = Field(default=1920, ge=640, le=3840)
     height: int = Field(default=1080, ge=480, le=2160)
-    tts_provider: Literal["volc", "mlx"] = "volc"
+    tts_provider: ExplainerTTSProvider = "volc"
     default_speaker: str = Field(default="zh_female_tianmeixiaoyuan_uranus_bigtts", min_length=1)
     speech_rate: int = Field(default=12, ge=-50, le=100)
     tts_context: str = ""
